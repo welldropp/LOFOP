@@ -7,6 +7,78 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Apache-2.0 RT-DETR and RF-DETR behind `LOFOP(...)`** (`lofop/models/adapters.py`).
+  - RT-DETR through `transformers`: `rtdetr-l`, `rtdetr-x`, `rtdetr-v2-s`,
+    `rtdetr-v2-m`, `rtdetr-v2-l` (plus `rtdetr-r18/r34/r50/r101` and
+    `rtdetr-v2-x`). `rtdetr-l`/`-x` load the `PekingU/rtdetr_r50vd` /
+    `rtdetr_r101vd` checkpoints, the transformers releases closest in size
+    and accuracy to the paper's L/X models. `weights=` loads a fine-tuned
+    checkpoint instead.
+  - RF-DETR through `rfdetr`: `rfdetr-nano`, `-small`, `-medium`, `-large`
+    and `rfdetr-seg-nano`, `-small`, `-medium`, `-large`.
+  - Both support `predict` (including `stream`, `save`, per-class `conf`),
+    `track` and `export`, and return the unified `Results` (`boxes`,
+    `scores`, `labels`, `names`, `masks`, `speed`, `plot`, `save`,
+    `to_supervision`).
+  - **Licence guardrail.** The rfdetr[plus] models (`rfdetr-atto`, `-femto`,
+    `-pico`, `-xl`, `-2xl`) are under Roboflow's Platform Model License, so
+    they are refused with a `ModelError` that names the Apache-2.0
+    alternatives. The check runs on the name before any model library is
+    imported, again on the rfdetr class, and again on the licence the
+    loaded model reports.
+  - Exports run on the torch-free runtime. An RT-DETR export goes through
+    LOFOP's own exporters; an RF-DETR export uses rfdetr's exporters (ONNX,
+    TensorRT, OpenVINO, LiteRT) and gets LOFOP's metadata added. Verified
+    with a real (randomly initialised) RF-DETR Nano and Seg-Nano: the
+    runtime reproduces the PyTorch boxes, scores and masks.
+- **Two-pillar model names** (`lofop/zoo.py`, torch-free).
+  - Detection: `lofop-n`, `lofop-s`, `lofop-m`, `lofop-ex`.
+  - Segmentation: `lofop-seg` (alias `lofop-n-seg`), `lofop-s-seg`,
+    `lofop-ex-seg`.
+  - Pose: `lofop-pos` / `lofop-pose` (alias `lofop-n-pose`), `lofop-s-pose`,
+    `lofop-ex-pose`.
+  - Every `lofop-detect-*` name and short form (`s`, `n-seg`) still works.
+  - `LOFOP("lofop-n.pt")` / `LOFOP("lofop-n.onnx")` load the file when it
+    exists. Otherwise they build the variant from its config and log that
+    its weights are untrained.
+  - `lofop.list_models()` lists every accepted name. `LOFOP()` now defaults
+    to `lofop-s`.
+- **Segmentation and pose export (audit finding A11).**
+  - ONNX graphs for `lofop-seg` add `coefficients` and `prototypes`
+    outputs; graphs for `lofop-pos` add decoded `keypoints`.
+  - The torch-free runtime builds masks and skeletons for the detections NMS
+    keeps, so `LOFOP("seg.onnx")` returns `Results.masks` and
+    `LOFOP("pose.onnx")` returns `Results.keypoints`.
+  - Measured against PyTorch: masks identical pixel for pixel, keypoints and
+    boxes within 3e-5 px.
+  - The NMS-free `q-*` variants still cannot be exported.
+- **New exporters in the `EXPORTERS` registry.**
+  - `openvino`: IR from the verified ONNX graph, with FP16 weights via
+    `half`.
+  - `litert` (alias `tflite`): through `litert-torch` (formerly
+    `ai-edge-torch`).
+  - `torchscript`: traced and checked against the eager model; LibTorch C++
+    can load it.
+  - Formats are also inferred from the suffixes `.xml`, `.tflite` and
+    `.torchscript`.
+- **Self-describing exports.** Every export records `class_names`,
+  `image_size`, `task`, `version` and a preprocessing/output contract:
+  - in ONNX `metadata_props`;
+  - in OpenVINO `rt_info`;
+  - in a TorchScript `lofop.json` extra file;
+  - in a `<name>.lofop.json` file next to a LiteRT model.
+
+  The runtime reads the contract, so one `OnnxModel` serves LOFOP dense
+  graphs (letterbox + NMS) and DETR query graphs (stretch resize + top-k),
+  including the export's own detection cap.
+- Torch-free helpers in `lofop.deploy.postprocess`: `select_dense`,
+  `assemble_masks`, `unletterbox_keypoints` and `postprocess_query`.
+  `lofop.runtime.detector.stretch_image` matches torch's bilinear resize to
+  1e-7.
+- `lofop.deploy.exporters.prepare_export` resolves `export()` arguments the
+  same way for every model family.
+- `Detector(..., class_names=[...])` sizes the head from the names when
+  `num_classes` is not given.
 - **`LOFOP(...)`, one entry point for every model.** It is exported lazily
   from `lofop`, so `import lofop` stays torch-free.
   - A variant name, config, or `.pt` checkpoint returns a PyTorch `Detector`.
@@ -138,6 +210,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
   to make `soft_nms` class-aware).
 ### Changed
+- **`pip install lofop` installs the whole framework.** The default install
+  now includes `torch`, `torchvision`, `onnx`, `onnxruntime`,
+  `opencv-python-headless`, `numpy`, `transformers` and `rfdetr`.
+  - Optional extras: `edge` (TensorRT, OpenVINO, LiteRT), `tensorrt`,
+    `openvino`, `litert`, `tensorboard`, `supervision`, `dev`.
+  - The `models`, `deploy` and `tracking` extras still exist but are empty,
+    so existing install commands keep working.
+  - Imports stay lazy: `import lofop` and `LOFOP("model.onnx")` never load
+    torch, transformers or rfdetr. A subprocess test enforces this.
+- **Python 3.10 or newer is required** (rfdetr needs it; Python 3.9 has been
+  end-of-life since October 2025). CI now tests 3.10, 3.11, 3.12 and 3.13.
+  This replaces the 3.9 job, which could no longer start on GitHub's runners
+  (audit finding A23).
+- `runtime.Detector`/`OnnxModel` `max_detections` defaults to the cap stored
+  in the export, else 300.
+- ONNX export verification compares every graph output, not just boxes and
+  scores.
 - `Detector(num_classes=..., image_size=...)` now default to `None`. They
   still mean 80 classes and 640 px unless a checkpoint provides values.
 - `lofop export --format onnx --fp16` now fails with a clear error. It used

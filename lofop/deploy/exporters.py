@@ -20,20 +20,41 @@ and a plugin adds one without touching LOFOP::
             ...  # convert with OpenVINO, write `path`
             return path
 
-Built in: ``onnx`` and ``tensorrt`` (alias ``engine``). This module is
-torch-free; each exporter imports its toolchain inside :meth:`Exporter.export`.
+Built in:
+
+========================  =========  ==========================================
+format (aliases)          suffix     toolchain
+========================  =========  ==========================================
+``onnx``                  .onnx      onnx + onnxruntime (installed by default)
+``tensorrt`` (``engine``) .engine    ``pip install "lofop[tensorrt]"``, NVIDIA GPU
+``openvino``              .xml       ``pip install "lofop[openvino]"``
+``litert`` (``tflite``)   .tflite    ``pip install "lofop[litert]"``
+``torchscript``           .torchscript  PyTorch (LibTorch C++ loads the file)
+========================  =========  ==========================================
+
+Every format records the model's contract -- task, class names, image size,
+preprocessing, LOFOP version -- where the format can hold it: ONNX
+``metadata_props``, OpenVINO ``rt_info``, a TorchScript extra file
+(``lofop.json``), and a ``<name>.lofop.json`` file next to a LiteRT model.
+
+This module is torch-free; each exporter imports its toolchain inside
+:meth:`Exporter.export`.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+import json
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
-from lofop.core.exceptions import LofopError
+from lofop.core.exceptions import LofopError, missing_dependency
 from lofop.registries import EXPORTERS
 
-__all__ = ["ExportConfig", "Exporter", "OnnxExporter", "TensorRTExporter", "get_exporter"]
+__all__ = [
+    "ExportConfig", "Exporter", "OnnxExporter", "TensorRTExporter", "OpenVinoExporter",
+    "LiteRTExporter", "TorchScriptExporter", "get_exporter", "exporter_for_path",
+]
 
 
 @dataclass
@@ -139,6 +160,134 @@ class TensorRTExporter(Exporter):
         )
 
 
+def _import(module: str, package: str, extra: str, fmt: str) -> Any:
+    import importlib
+
+    try:
+        return importlib.import_module(module)
+    except ModuleNotFoundError as exc:
+        raise missing_dependency(package, extra, feature=f"{fmt} export") from exc
+
+
+def _contract(model: Any, metadata: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """``(export module, full metadata)`` for ``model``."""
+    from lofop.deploy.onnx_export import as_export_module
+
+    module = as_export_module(model).cpu().eval()
+    return module, {**module.contract(), **metadata}
+
+
+@EXPORTERS.register(name="openvino")
+class OpenVinoExporter(Exporter):
+    """OpenVINO IR (``.xml`` + ``.bin``) for Intel CPUs, iGPUs and NPUs.
+
+    Converted from the verified ONNX graph, so the IR has the same outputs
+    and contract; ``half=True`` stores FP16 weights.
+    """
+
+    format = "openvino"
+    suffix = ".xml"
+    supports_half = True
+    supports_dynamic = True
+
+    def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
+        openvino = _import("openvino", "OpenVINO", "openvino", self.format)
+        from lofop.deploy.onnx_export import export_onnx
+
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _, full = _contract(model, metadata)
+        extra = dict(config.extra)
+        keep_onnx = bool(extra.pop("keep_onnx", False))
+        onnx_path = path.with_suffix(".onnx")
+        export_onnx(
+            model, onnx_path, image_size=config.image_size or 640, opset=config.opset,
+            dynamic=config.dynamic, verify=config.verify, metadata=metadata or None, **extra,
+        )
+        try:
+            converted = openvino.convert_model(str(onnx_path))
+            for key, value in full.items():
+                converted.set_rt_info(json.dumps(value), ["lofop", key])
+            openvino.save_model(converted, str(path), compress_to_fp16=config.half)
+        finally:
+            if not keep_onnx:
+                onnx_path.unlink(missing_ok=True)
+        return path
+
+
+@EXPORTERS.register(name="litert", aliases=("tflite",))
+class LiteRTExporter(Exporter):
+    """LiteRT (TensorFlow Lite) flatbuffer for Android, iOS and ARM NPUs.
+
+    Converted straight from PyTorch with Google's ``litert-torch``
+    (formerly ``ai-edge-torch``); the contract is written next to the model
+    as ``<name>.lofop.json``, since ``.tflite`` files have no metadata slot
+    LiteRT runtimes read.
+    """
+
+    format = "litert"
+    suffix = ".tflite"
+
+    def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
+        try:
+            converter = _import("litert_torch", "litert-torch", "litert", self.format)
+        except LofopError:
+            converter = _import("ai_edge_torch", "litert-torch", "litert", self.format)
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        module, full = _contract(model, metadata)
+        example = module.example(config.image_size or 640)
+        try:
+            converter.convert(module, (example,)).export(str(path))
+        except Exception as exc:
+            raise LofopError(f"LiteRT conversion failed: {exc}",
+                             context={"target": str(path)}) from exc
+        sidecar = path.with_name(f"{path.stem}.lofop.json")
+        sidecar.write_text(json.dumps(full, indent=2))
+        return path
+
+
+@EXPORTERS.register(name="torchscript")
+class TorchScriptExporter(Exporter):
+    """TorchScript module for LibTorch (C++) and PyTorch Mobile.
+
+    Traced at a fixed input size and checked against the eager module; the
+    contract is stored in the archive as the extra file ``lofop.json``
+    (``torch::jit::load(path, device, extra_files)`` reads it).
+    """
+
+    format = "torchscript"
+    suffix = ".torchscript"
+
+    def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
+        import torch
+
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        module, full = _contract(model, metadata)
+        example = module.example(config.image_size or 640)
+        try:
+            with torch.no_grad():
+                traced = torch.jit.trace(module, (example,), check_trace=False, strict=False)
+            torch.jit.save(traced, str(path), _extra_files={"lofop.json": json.dumps(full)})
+        except Exception as exc:
+            raise LofopError(f"TorchScript export failed: {exc}",
+                             context={"target": str(path)}) from exc
+        if config.verify:
+            tolerance = float(config.extra.get("tolerance", module.tolerance))
+            loaded = torch.jit.load(str(path))
+            probe = module.example(config.image_size or 640)
+            with torch.no_grad():
+                expected, actual = module(probe), loaded(probe)
+            expected = expected if isinstance(expected, (tuple, list)) else (expected,)
+            actual = actual if isinstance(actual, (tuple, list)) else (actual,)
+            diff = max(float((a - b).abs().max()) for a, b in zip(expected, actual))
+            if diff > tolerance:
+                raise LofopError("TorchScript outputs diverge from eager outputs",
+                                 context={"max_diff": diff, "tolerance": tolerance})
+        return path
+
+
 def get_exporter(name: str) -> Exporter:
     """An instance of the exporter registered as ``name``.
 
@@ -149,6 +298,46 @@ def get_exporter(name: str) -> Exporter:
     if key not in EXPORTERS:
         raise LofopError(f"Unknown export format {name!r}", context={"known": sorted(EXPORTERS)})
     return EXPORTERS.get(key)()
+
+
+def prepare_export(
+    path: str | Path | None,
+    *,
+    format: str | None = None,
+    half: bool | None = None,
+    int8: bool | None = None,
+    dynamic: bool | None = None,
+    config: ExportConfig | None = None,
+    default_image_size: int | None = None,
+    **kwargs: Any,
+) -> tuple[Exporter, ExportConfig, Path]:
+    """Resolve ``export()`` arguments into ``(exporter, config, target path)``.
+
+    The format comes from ``format``, else ``config.format``, else the path
+    suffix, else ONNX. ``image_size``/``opset``/``verify`` keywords set the
+    config fields, ``fp16`` aliases ``half``, and anything else goes to the
+    exporter through ``config.extra``. Options the format cannot honour are
+    rejected here, before any work.
+    """
+    cfg = replace(config) if config is not None else ExportConfig()
+    cfg.extra = dict(cfg.extra)
+    if "fp16" in kwargs:
+        half = bool(kwargs.pop("fp16")) if half is None else half
+    for name in ("image_size", "opset", "verify"):
+        if name in kwargs:
+            setattr(cfg, name, kwargs.pop(name))
+    cfg.extra.update(kwargs)
+    for name, value in (("half", half), ("int8", int8), ("dynamic", dynamic)):
+        if value is not None:
+            setattr(cfg, name, bool(value))
+    fmt = format or (config.format if config is not None else None)
+    fmt = fmt or (exporter_for_path(path) if path is not None else None) or "onnx"
+    exporter = get_exporter(fmt)
+    cfg.format = exporter.format
+    cfg.image_size = cfg.image_size or default_image_size
+    exporter.check(cfg)
+    target = Path(path) if path is not None else Path("runs/export") / f"model{exporter.suffix}"
+    return exporter, cfg, target
 
 
 def exporter_for_path(path: str | Path) -> str | None:

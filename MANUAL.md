@@ -300,7 +300,9 @@ The SDK trains them exactly like detection -- mask/keypoint targets are read
 automatically from the dataset's annotations. Note: horizontal-flip
 augmentation is disabled for pose training (flipping would need left/right
 keypoint swapping), and `strong_augment` is not yet supported for seg/pose.
-ONNX export currently covers detection models only.
+Seg and pose models export like detection (`model.export("seg.onnx")`); the
+torch-free runtime (`LOFOP("seg.onnx")`) returns their masks and keypoints.
+The NMS-free query variants are not exportable yet.
 
 ### NMS-free query variants
 

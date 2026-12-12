@@ -125,8 +125,11 @@ The exported graph includes box decoding and is verified numerically against
 the torch model at export time, so the handoff between languages is a tested
 contract rather than an assumption.
 
-Segmentation and pose variants are not exportable to ONNX yet, so the SDK
-covers detection models.
+Segmentation and pose variants now export to ONNX too (extra `coefficients` /
+`prototypes` or `keypoints` outputs after `boxes` and `scores`). The Python
+runtime (`LOFOP("seg.onnx")`) assembles their masks and keypoints; the C++ SDK
+reads the leading `boxes`/`scores` outputs of any of these graphs and returns
+detections only.
 
 ## API
 

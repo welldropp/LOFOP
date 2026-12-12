@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/tedo001/LOFOP/actions/workflows/ci.yml/badge.svg)](https://github.com/tedo001/LOFOP/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/lofop.svg)](https://pypi.org/project/lofop/)
-[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 
 **LOFOP** is a modular, enterprise-grade computer vision framework built on PyTorch, with its own
@@ -87,21 +87,43 @@ your first detection through tracking, NMS-free models, deployment and extending
 ## Installation
 
 ```bash
-pip install lofop            # from PyPI
+pip install lofop            # the whole framework, from PyPI
 yay -S lofop                 # Arch Linux (AUR)
 ```
 
-Optional feature sets (extras):
+`pip install lofop` brings the training engine (PyTorch, torchvision), ONNX
+export and the torch-free runtime (onnx, onnxruntime, numpy, OpenCV), and the
+Apache-2.0 RT-DETR / RF-DETR adapters (transformers, rfdetr). Heavy libraries
+load lazily: `import lofop` and `LOFOP("model.onnx")` never import torch or
+transformers.
+
+```python
+from lofop import LOFOP, list_models
+
+model = LOFOP("lofop-s")             # native: lofop-n/s/m/ex, lofop-seg, lofop-pos, ...
+model = LOFOP("rtdetr-l")            # RT-DETR (transformers, Apache-2.0)
+model = LOFOP("rfdetr-seg-small")    # RF-DETR (rfdetr, Apache-2.0)
+model = LOFOP("runs/export/model.onnx")   # any export, torch-free
+print(list_models())
+```
+
+The non-Apache rfdetr[plus] models (`rfdetr-atto`, `-femto`, `-pico`, `-xl`,
+`-2xl`) are refused by design, so everything `LOFOP(...)` loads stays
+Apache-2.0. The earlier `lofop-detect-*` variant names keep working.
+
+Optional extras:
 
 ```bash
-pip install "lofop[models]"      # + PyTorch, for lofop.models / lofop.training
-pip install "lofop[deploy]"      # + onnx, onnxruntime, for ONNX export
+pip install "lofop[edge]"        # TensorRT + OpenVINO + LiteRT toolchains
+pip install "lofop[openvino]"    # OpenVINO only (also: tensorrt, litert)
 pip install "lofop[tensorboard]" # + tensorboard, for the training hook
-pip install "lofop[tracking]"    # + numpy, for Detector.track and lofop.tracking
 pip install "lofop[supervision]" # + supervision, for the ecosystem bridge
-pip install "lofop[all]"         # models + deploy + tensorboard in one go
 python -c "from lofop.ops import build_native; build_native()"   # optional C++ fast path
 ```
+
+Export formats: `onnx` (default), `tensorrt`/`engine`, `openvino`,
+`litert`/`tflite`, `torchscript` -- for detection, segmentation and pose
+models. Every export records its class names, image size, task and version.
 
 From a source checkout instead:
 
@@ -109,9 +131,9 @@ From a source checkout instead:
 pip install -e ".[dev]"          # framework + dev tools (pytest, ruff, build, twine)
 ```
 
-Requires Python 3.9+. The core and data layers run without PyTorch (edge/CI friendly); torch
-attaches only to the model and training subsystems. Maintainer release steps live in
-[`docs/packaging.md`](docs/packaging.md).
+Requires Python 3.10+. The core, data, runtime and ops layers stay torch-free
+at import, so an inference host can run exported models without loading
+PyTorch. Maintainer release steps live in [`docs/packaging.md`](docs/packaging.md).
 
 ## Quickstart
 
@@ -238,7 +260,7 @@ python benchmarks/bench_detect.py                  # detector params + latency
 python benchmarks/run_suite.py                     # full suite -> results.md/.csv/.json
 ```
 
-Every push and pull request runs the full test suite (Python 3.9/3.11/3.12, native C++ ops
+Every push and pull request runs the full test suite (Python 3.10/3.11/3.12/3.13, native C++ ops
 built), lint, a version-consistency check, and a distribution build check via GitHub Actions
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), so `main` stays releasable.
 

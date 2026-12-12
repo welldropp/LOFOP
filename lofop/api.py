@@ -3,7 +3,7 @@
 ``LOFOP(...)`` opens whatever it is given and returns a model with the same
 inference interface either way:
 
-* a variant name (``"lofop-detect-s"``), a config YAML, or a ``.pt``
+* a variant name (``"lofop-s"``), a config YAML, or a ``.pt``
   checkpoint builds a PyTorch :class:`lofop.Detector` -- train, evaluate,
   export, predict;
 * an exported ``.onnx`` file opens an :class:`OnnxModel` on the torch-free
@@ -66,7 +66,7 @@ class LOFOP:
     def __new__(cls, *args: Any, **kwargs: Any) -> LOFOP:
         if cls is not LOFOP:
             return super().__new__(cls)
-        model = args[0] if args else kwargs.get("model", "lofop-detect-s")
+        model = args[0] if args else kwargs.get("model", "lofop-s")
         return super().__new__(_model_class(model))
 
     # -- subclass contract -------------------------------------------------------
@@ -359,7 +359,8 @@ class OnnxModel(LOFOP):
         model: Path to the ``.onnx`` file.
         score_threshold: Default confidence threshold.
         nms_iou: IoU threshold for class-aware NMS.
-        max_detections: Cap on detections per image.
+        max_detections: Cap on detections per image (default: the export's
+            own, else 300).
         class_names: Class names; defaults to those the export stored.
         image_size: Input side; read from the graph when fixed.
         device: ``"cpu"`` or ``"cuda"``; picks ONNX Runtime providers.
@@ -374,7 +375,7 @@ class OnnxModel(LOFOP):
         *,
         score_threshold: float = 0.25,
         nms_iou: float = 0.6,
-        max_detections: int = 300,
+        max_detections: int | None = None,
         class_names: list[str] | None = None,
         image_size: int | None = None,
         device: str | None = None,
@@ -446,11 +447,20 @@ class OnnxModel(LOFOP):
 
 
 def _model_class(model: Any) -> type[LOFOP]:
-    """The LOFOP subclass that opens ``model``."""
+    """The LOFOP subclass that opens ``model``.
+
+    Only name checks run here: an existing ``.onnx`` file opens on the
+    torch-free runtime without importing torch, and the RT-DETR / RF-DETR
+    adapters (and their libraries) load only when one of them is named.
+    """
+    from lofop.zoo import adapter_spec, is_adapter_name, native_variant
+
     if isinstance(model, (str, Path)):
-        suffix = Path(str(model)).suffix.lower()
+        path = Path(str(model))
+        suffix = path.suffix.lower()
         if suffix == ".onnx":
-            return OnnxModel
+            if path.is_file() or native_variant(model) is None:
+                return OnnxModel  # a missing, unknown file errors there
         if suffix in (".engine", ".plan", ".trt"):
             raise LofopError(
                 "Running TensorRT engines from Python is not supported yet; "
@@ -459,6 +469,11 @@ def _model_class(model: Any) -> type[LOFOP]:
                 "'CUDAExecutionProvider'])",
                 context={"model": str(model)},
             )
+        if is_adapter_name(str(model)):
+            spec = adapter_spec(str(model))  # licence guardrail, before any import
+            from lofop.models.adapters import adapter_class
+
+            return adapter_class(spec)
     from lofop.sdk import Detector
 
     return Detector
