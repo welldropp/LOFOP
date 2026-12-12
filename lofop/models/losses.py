@@ -7,6 +7,8 @@ docs/lofop-detect.md section 2.5.
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn.functional as F
 from torch import Tensor
@@ -67,3 +69,69 @@ def giou_loss(pred: Tensor, target: Tensor) -> Tensor:
     hull = (hull_wh[:, 0] * hull_wh[:, 1]).clamp(min=1e-7)
     giou = iou - (hull - union) / hull
     return 1.0 - giou
+
+
+def ciou_loss(pred: Tensor, target: Tensor, eps: float = 1e-7) -> Tensor:
+    """Per-pair Complete-IoU loss (no reduction). Shapes (N,4) x (N,4), xyxy.
+
+    ``1 - CIoU`` with ``CIoU = IoU - rho^2 / c^2 - alpha * v``: ``rho`` is the
+    distance between box centres, ``c`` the diagonal of the smallest enclosing
+    box, and ``v`` measures aspect-ratio disagreement,
+    ``(4 / pi^2) * (atan(w_t / h_t) - atan(w_p / h_p))^2``, weighted by
+    ``alpha = v / (1 - IoU + v)``. Unlike GIoU, the centre term still pulls
+    when one box contains the other, and the aspect term shapes the box once
+    the centres agree. ``alpha`` is treated as a constant (no gradient), as in
+    the original formulation.
+    """
+    pred_wh = (pred[:, 2:] - pred[:, :2]).clamp(min=0)
+    target_wh = (target[:, 2:] - target[:, :2]).clamp(min=0)
+    lt = torch.max(pred[:, :2], target[:, :2])
+    rb = torch.min(pred[:, 2:], target[:, 2:])
+    inter_wh = (rb - lt).clamp(min=0)
+    inter = inter_wh[:, 0] * inter_wh[:, 1]
+    union = pred_wh[:, 0] * pred_wh[:, 1] + target_wh[:, 0] * target_wh[:, 1] - inter
+    iou = inter / union.clamp(min=eps)
+
+    hull_wh = torch.max(pred[:, 2:], target[:, 2:]) - torch.min(pred[:, :2], target[:, :2])
+    diagonal = (hull_wh ** 2).sum(dim=1).clamp(min=eps)
+    centre_pred = (pred[:, :2] + pred[:, 2:]) / 2
+    centre_target = (target[:, :2] + target[:, 2:]) / 2
+    rho = ((centre_pred - centre_target) ** 2).sum(dim=1)
+
+    aspect_pred = torch.atan(pred_wh[:, 0] / pred_wh[:, 1].clamp(min=eps))
+    aspect_target = torch.atan(target_wh[:, 0] / target_wh[:, 1].clamp(min=eps))
+    v = (4.0 / math.pi ** 2) * (aspect_target - aspect_pred) ** 2
+    with torch.no_grad():
+        alpha = v / (1.0 - iou + v).clamp(min=eps)
+    return 1.0 - (iou - rho / diagonal - alpha * v)
+
+
+def dfl_loss(logits: Tensor, target: Tensor) -> Tensor:
+    """Distribution Focal Loss per box (no reduction across boxes).
+
+    Each box side is predicted as a distribution over integer bins
+    ``0..reg_max``; a continuous target ``t`` sits between bins ``floor(t)``
+    and ``floor(t) + 1``. The loss is the cross-entropy towards both
+    neighbours, weighted by proximity, so the distribution concentrates
+    around ``t`` and its expectation can represent any value in between.
+
+    Args:
+        logits: (N, 4, reg_max + 1) raw bin logits per side.
+        target: (N, 4) target distances in bin units, clamped internally to
+            ``[0, reg_max - 0.01]``.
+
+    Returns:
+        (N,) loss per box, averaged over its four sides.
+    """
+    reg_max = logits.shape[-1] - 1
+    target = target.clamp(min=0.0, max=reg_max - 0.01)
+    left = target.floor().long()
+    right = left + 1
+    weight_left = right.to(target.dtype) - target
+    weight_right = 1.0 - weight_left
+    log_probs = F.log_softmax(logits, dim=-1)
+    loss = -(
+        log_probs.gather(-1, left.unsqueeze(-1)).squeeze(-1) * weight_left
+        + log_probs.gather(-1, right.unsqueeze(-1)).squeeze(-1) * weight_right
+    )
+    return loss.mean(dim=-1)

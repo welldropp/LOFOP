@@ -1,15 +1,15 @@
-# LOFOP-Detect ex: the ~20M-parameter variant for higher-accuracy GPU
+# LOFOP-Detect ex: the ~22M-parameter variant for higher-accuracy GPU
 # deployments. Same architecture as every other variant -- only widths,
-# depths, and tower depth change. Measured 20.1M parameters at 80 classes.
+# depths, and tower depth change. Measured 21.69M parameters at 80 classes.
 extends: [base.yaml]
 
 model:
   backbone:
-    widths: [96, 192, 384, 768]
+    base_width: 80              # stage widths 80 / 160 / 320 / 640
     depths: [2, 3, 7, 3]
   neck:
-    in_channels: [192, 384, 768]
-    width: 192
+    in_channels: [160, 320, 640]
+    width: 160
   head:
-    width: 192
+    width: 160
     num_convs: 3

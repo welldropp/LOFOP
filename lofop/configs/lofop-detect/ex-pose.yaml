@@ -6,5 +6,5 @@ model:
   type: model/LofopPose
   keypoint_head:
     type: head/VertexHead
-    width: 192
+    width: 160
     num_keypoints: ${num_keypoints}

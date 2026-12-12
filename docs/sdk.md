@@ -52,11 +52,16 @@ Detector(
 
 | Variant | Parameters | Intended use |
 |---|---|---|
-| `lofop-detect-n` | 1.3M | fast CPU inference, embedded |
-| `lofop-detect-s` | 3.8M | general-purpose default |
-| `lofop-detect-ex` | 20.1M | higher-accuracy GPU deployments |
+| `lofop-detect-mb-n` | 0.9M | NPUs and microcontroller-class edge devices |
+| `lofop-detect-mb-s` | 3.5M | mobile and edge |
+| `lofop-detect-n` | 1.8M | fast CPU inference, embedded |
+| `lofop-detect-s` | 5.1M | general-purpose default |
+| `lofop-detect-m` | 11.0M | balanced GPU deployments |
+| `lofop-detect-ex` | 21.7M | higher-accuracy GPU deployments |
 
-All variants share one architecture; only widths/depths differ. Checkpoints load with
+Each family shares one architecture (RidgeNetV2 for `n`/`s`/`m`/`ex`, SwiftNetV2 for `mb-*`);
+only widths/depths differ. The LOFOP 1.2 models are kept as `*-v1` (for example
+`Detector("n-v1")`). `det.fuse()` folds BatchNorm into convolutions for deployment. Checkpoints load with
 `Detector("ex", checkpoint="best.pt")` — EMA weights are picked automatically when present.
 
 ## Inference: `predict()`

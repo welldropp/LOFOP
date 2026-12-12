@@ -1,0 +1,11 @@
+# LOFOP-Detect ex + keypoint estimation (VertexHead offsets).
+# v1 (LOFOP 1.2) architecture, frozen so existing checkpoints keep loading.
+extends: [ex-v1.yaml]
+num_keypoints: 17
+
+model:
+  type: model/LofopPose
+  keypoint_head:
+    type: head/VertexHead
+    width: 192
+    num_keypoints: ${num_keypoints}

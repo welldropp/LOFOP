@@ -1,0 +1,44 @@
+# MS COCO 2017 training recipe for the LOFOP-Detect v2 family.
+#
+# Point the data.* paths at your COCO download, pick a variant in `extends`
+# (mb-n, mb-s, n, s, m or ex), then run on one GPU:
+#
+#     lofop train --config configs/train/coco.yaml
+#
+# or on 8 GPUs of one machine (each process takes batch_size images; the
+# trainer joins the process group itself and syncs BatchNorm across GPUs):
+#
+#     torchrun --nproc_per_node 8 -m lofop train --config configs/train/coco.yaml
+#
+# Effective batch = batch_size x grad_accum_steps x number of GPUs. The values
+# below give 64 on a single GPU (16 x 4) and 128 on 8 GPUs (16 x 1 x 8, after
+# setting grad_accum_steps: 1). Keep the effective batch roughly constant when
+# changing hardware: raise grad_accum_steps when you have fewer or smaller GPUs.
+
+extends: [../../lofop/configs/lofop-detect/s.yaml]
+
+num_classes: 80
+
+data:
+  format: coco
+  train_source: /path/to/coco/annotations/instances_train2017.json
+  val_source: /path/to/coco/annotations/instances_val2017.json
+  image_root: /path/to/coco/images          # holds train2017/ and val2017/
+  image_size: 640
+  strong_augment: true                      # mosaic + colour jitter + flip
+
+training:
+  epochs: 300
+  batch_size: 16                            # per GPU
+  grad_accum_steps: 4                       # single GPU: effective batch 64
+  lr: 0.01
+  optimizer: SGD                            # SGD | AdamW
+  weight_decay: 0.0005
+  warmup_epochs: 3
+  scheduler: warmup_cosine
+  close_mosaic_epochs: 15                   # finish on un-mosaicked images
+  sync_batchnorm: true                      # multi-GPU CUDA only
+  amp: true
+  workers: 8
+  patience: 50                              # early stop after 50 flat epochs
+  checkpoint_dir: runs/coco

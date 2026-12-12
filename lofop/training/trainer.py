@@ -7,11 +7,19 @@ LOFOP event bus (``train.start``, ``train.epoch_end``, ``eval.end``,
 ``checkpoint.saved``, ``train.end``) so trackers and plugins observe training
 without the trainer knowing about them.
 
-Multi-GPU: when ``torch.distributed`` is initialized (torchrun sets
-WORLD_SIZE), the model is wrapped in DistributedDataParallel and the sampler
-is sharded. This code path follows the standard recipe but is not exercised
-by CI in this repository yet -- treat the first multi-GPU run as
-verification.
+Scaling out:
+
+* **Gradient accumulation** (``grad_accum_steps``): gradients of several
+  micro-batches are summed before one optimizer step, so a single GPU trains
+  with the effective batch of a larger machine.
+* **Multi-GPU** (``torchrun``): when launched under torchrun (``WORLD_SIZE`` >
+  1) the trainer joins the process group itself, pins each process to its
+  ``LOCAL_RANK`` GPU, converts BatchNorm to SyncBatchNorm (CUDA only), shards
+  the data with a DistributedSampler and wraps the loss computation in
+  DistributedDataParallel. Only rank 0 evaluates, writes checkpoints and logs
+  metrics; the validation metric is broadcast so every rank takes the same
+  early-stopping decision. The test suite runs this path on CPU with two gloo
+  processes.
 """
 
 from __future__ import annotations
@@ -19,6 +27,7 @@ from __future__ import annotations
 import math
 import os
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import torch
@@ -39,6 +48,73 @@ logger = get_logger(__name__)
 if "SGD" not in OPTIMIZERS:
     OPTIMIZERS.register(torch.optim.SGD, name="SGD", aliases=("sgd",))
     OPTIMIZERS.register(torch.optim.AdamW, name="AdamW", aliases=("adamw",))
+
+
+class _LossModule(nn.Module):
+    """Routes ``compute_losses`` through ``forward``.
+
+    DistributedDataParallel synchronizes gradients only for computations that
+    go through the wrapped module's ``forward``; calling ``compute_losses`` on
+    the bare model would silently skip the all-reduce.
+    """
+
+    def __init__(self, model: nn.Module) -> None:
+        super().__init__()
+        self.model = model
+
+    def forward(self, images, targets):
+        return self.model.compute_losses(images, targets)
+
+
+def setup_distributed(device: str | None = None) -> tuple[bool, int, torch.device | None]:
+    """Join the torchrun process group when launched under torchrun.
+
+    Returns ``(distributed, rank, device)``: ``device`` is this process's GPU
+    (``cuda:LOCAL_RANK``) when CUDA is used, else ``None``. A process group
+    that is already initialized is reused as is.
+    """
+    dist = torch.distributed
+    if not dist.is_available():
+        return False, 0, None
+    world = int(os.environ.get("WORLD_SIZE", "1"))
+    if not dist.is_initialized():
+        if world <= 1:
+            return False, 0, None
+        use_cuda = torch.cuda.is_available() and (device is None or device.startswith("cuda"))
+        dist.init_process_group("nccl" if use_cuda else "gloo")
+    use_cuda = torch.cuda.is_available() and (device is None or device.startswith("cuda"))
+    local_device = None
+    if use_cuda:
+        local_device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", "0")))
+        torch.cuda.set_device(local_device)
+    return True, dist.get_rank(), local_device
+
+
+def revert_sync_batchnorm(module: nn.Module) -> nn.Module:
+    """Replace every SyncBatchNorm in ``module`` by an equivalent BatchNorm2d.
+
+    Inverse of ``nn.SyncBatchNorm.convert_sync_batchnorm``: parameters and
+    running statistics are kept, so the model evaluates, fuses and exports
+    exactly like one trained without synchronization.
+    """
+    converted = module
+    if isinstance(module, nn.SyncBatchNorm):
+        converted = nn.BatchNorm2d(
+            module.num_features, module.eps, module.momentum, module.affine,
+            module.track_running_stats,
+        ).to(next(iter(module.buffers()), torch.empty(0)).device)
+        if module.affine:
+            with torch.no_grad():
+                converted.weight.copy_(module.weight)
+                converted.bias.copy_(module.bias)
+        if module.track_running_stats:
+            converted.running_mean = module.running_mean
+            converted.running_var = module.running_var
+            converted.num_batches_tracked = module.num_batches_tracked
+        converted.train(module.training)
+    for name, child in module.named_children():
+        converted.add_module(name, revert_sync_batchnorm(child))
+    return converted
 
 
 def warmup_cosine_lr(step: int, *, warmup_steps: int, total_steps: int) -> float:
@@ -75,7 +151,21 @@ class Trainer:
             improvement (``None`` disables early stopping).
         min_delta: Minimum metric gain that counts as an improvement.
         events: Event bus (defaults to the framework bus).
-        device: Compute device; auto-selects CUDA when available.
+        device: Compute device; auto-selects CUDA when available. Under
+            torchrun with CUDA each process uses ``cuda:LOCAL_RANK``.
+        grad_accum_steps: Micro-batches whose gradients are summed per
+            optimizer step; the effective batch is ``batch_size x
+            grad_accum_steps x world size``. Each micro-batch loss is divided
+            by its group size, so the update matches one large batch whose
+            loss is the mean of the micro-batch losses.
+        close_mosaic_epochs: Turn mosaic off for this many final epochs (sets
+            the training dataset's ``mosaic_probability`` to 0), so the model
+            finishes on images that look like deployment input.
+        sync_batchnorm: Under multi-GPU CUDA training, convert BatchNorm to
+            SyncBatchNorm so statistics span the global batch (reverted to
+            BatchNorm2d when training ends). Ignored on CPU and single GPU.
+        find_unused_parameters: Passed to DistributedDataParallel; needed
+            only for models with branches that skip some parameters.
     """
 
     def __init__(
@@ -99,16 +189,35 @@ class Trainer:
         min_delta: float = 0.0,
         events: EventBus | None = None,
         device: str | None = None,
+        grad_accum_steps: int = 1,
+        close_mosaic_epochs: int = 0,
+        sync_batchnorm: bool = True,
+        find_unused_parameters: bool = False,
     ) -> None:
-        self.device = torch.device(
+        if grad_accum_steps < 1:
+            raise ValueError(f"grad_accum_steps must be >= 1, got {grad_accum_steps}")
+        self.distributed, self.rank, local_device = setup_distributed(device)
+        self.device = local_device or torch.device(
             device or ("cuda" if torch.cuda.is_available() else "cpu")
         )
-        self.distributed = torch.distributed.is_available() and torch.distributed.is_initialized()
+        self.grad_accum_steps = grad_accum_steps
+        self.close_mosaic_epochs = close_mosaic_epochs
+        self._sync_bn = (
+            self.distributed and sync_batchnorm and self.device.type == "cuda"
+        )
+        if self._sync_bn:
+            model = nn.SyncBatchNorm.convert_sync_batchnorm(model)
         self.model = model.to(self.device)
+        self._engine: nn.Module = _LossModule(self.model)
         if self.distributed:
-            self.model = nn.parallel.DistributedDataParallel(self.model)
+            self._engine = nn.parallel.DistributedDataParallel(
+                self._engine,
+                device_ids=[self.device.index] if self.device.type == "cuda" else None,
+                find_unused_parameters=find_unused_parameters,
+            )
         self.epochs = epochs
         self.events = events or EVENTS
+        self.train_data = train_data
 
         sampler = distributed.DistributedSampler(train_data) if self.distributed else None
         drop_last = len(train_data) > batch_size
@@ -122,7 +231,7 @@ class Trainer:
         self.optimizer = OPTIMIZERS.get(optimizer)(
             self._unwrapped.parameters(), lr=lr, weight_decay=weight_decay, **opt_kwargs
         )
-        steps_per_epoch = max(len(self.train_loader), 1)
+        steps_per_epoch = max(math.ceil(len(self.train_loader) / grad_accum_steps), 1)
         self.scheduler = build_scheduler(
             scheduler, self.optimizer,
             warmup_steps=int(warmup_epochs * steps_per_epoch),
@@ -139,7 +248,8 @@ class Trainer:
 
     @property
     def _unwrapped(self) -> nn.Module:
-        return self.model.module if self.distributed else self.model
+        """The detector being trained (kept for callers of the old name)."""
+        return self.model
 
     def resume(self, path: str | Path | None = None) -> int:
         """Restore model/EMA/optimizer state; returns the epoch to resume at."""
@@ -156,15 +266,30 @@ class Trainer:
     def fit(self) -> DetectionMetrics | None:
         """Run the training loop; returns the final evaluation metrics."""
         self.events.emit("train.start", epochs=self.epochs, device=str(self.device))
+        try:
+            metrics = self._fit_epochs()
+        finally:
+            if self._sync_bn:
+                revert_sync_batchnorm(self.model)
+                revert_sync_batchnorm(self.ema.module)
+        self.events.emit("train.end", metrics=metrics.__dict__ if metrics else None)
+        return metrics
+
+    def _fit_epochs(self) -> DetectionMetrics | None:
         metrics: DetectionMetrics | None = None
         best_value = -math.inf
         epochs_without_gain = 0
         for epoch in range(self.start_epoch, self.epochs):
             if self.distributed:
                 self.train_loader.sampler.set_epoch(epoch)
+            self._maybe_close_mosaic(epoch)
             epoch_loss = self._train_epoch(epoch)
-            metrics = self.evaluate() if self.val_data is not None else None
+            metrics = None
+            if self.val_data is not None and self._is_main_process:
+                metrics = self.evaluate()
             metric_value = metrics.map50_95 if metrics else -epoch_loss
+            if self.distributed:
+                metric_value = self._broadcast(metric_value)
             if self._is_main_process:
                 path = self.checkpoints.save(
                     self._unwrapped, epoch=epoch, optimizer=self.optimizer,
@@ -186,37 +311,66 @@ class Trainer:
                 )
                 self.events.emit("train.early_stop", epoch=epoch, best=best_value)
                 break
-        self.events.emit("train.end", metrics=metrics.__dict__ if metrics else None)
         return metrics
 
+    def _maybe_close_mosaic(self, epoch: int) -> None:
+        """Switch mosaic off for the last ``close_mosaic_epochs`` epochs."""
+        if self.close_mosaic_epochs <= 0 or epoch < self.epochs - self.close_mosaic_epochs:
+            return
+        if getattr(self.train_data, "mosaic_probability", 0.0) > 0.0:
+            self.train_data.mosaic_probability = 0.0
+            logger.info("Closing mosaic augmentation for the final %d epochs (from epoch %d)",
+                        self.close_mosaic_epochs, epoch)
+            self.events.emit("train.close_mosaic", epoch=epoch)
+
+    def _broadcast(self, value: float) -> float:
+        """Rank 0's value on every rank."""
+        tensor = torch.tensor([value], dtype=torch.float64, device=self.device)
+        torch.distributed.broadcast(tensor, src=0)
+        return float(tensor.item())
+
     def _train_epoch(self, epoch: int) -> float:
-        self.model.train()
+        self._engine.train()
         total, batches = 0.0, 0
+        num_batches = len(self.train_loader)
+        accum = self.grad_accum_steps
         start = time.perf_counter()
-        for images, targets in self.train_loader:
+        self.optimizer.zero_grad(set_to_none=True)
+        for index, (images, targets) in enumerate(self.train_loader):
             images = images.to(self.device, non_blocking=True)
             targets = [
                 {key: value.to(self.device) for key, value in target.items()}
                 for target in targets
             ]
-            self.optimizer.zero_grad(set_to_none=True)
-            with torch.autocast(self.device.type, enabled=self.amp):
-                loss = self._unwrapped.compute_losses(images, targets)["total"]
-            self.scaler.scale(loss).backward()
-            self.scaler.unscale_(self.optimizer)
-            nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=10.0)
-            self.scaler.step(self.optimizer)
-            self.scaler.update()
-            self.scheduler.step()
-            self.ema.update(self._unwrapped)
+            group_start = index - index % accum
+            group_size = min(accum, num_batches - group_start)
+            step_now = index - group_start == group_size - 1
+            # Skip the gradient all-reduce on all but the last micro-batch of
+            # a group: the sum is reduced once, when the optimizer steps.
+            sync = (
+                self._engine.no_sync() if self.distributed and not step_now else nullcontext()
+            )
+            with sync:
+                with torch.autocast(self.device.type, enabled=self.amp):
+                    loss = self._engine(images, targets)["total"]
+                self.scaler.scale(loss / group_size).backward()
+            if step_now:
+                self.scaler.unscale_(self.optimizer)
+                nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=10.0)
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+                self.optimizer.zero_grad(set_to_none=True)
+                self.scheduler.step()
+                self.ema.update(self.model)
             total += float(loss.detach())
             batches += 1
         mean_loss = total / max(batches, 1)
-        logger.info(
-            "epoch %d: loss %.4f (%d batches, %.1fs, lr %.5f)",
-            epoch, mean_loss, batches, time.perf_counter() - start,
-            self.optimizer.param_groups[0]["lr"],
-        )
+        if self._is_main_process:
+            logger.info(
+                "epoch %d: loss %.4f (%d batches, %.1fs, lr %.5f)",
+                epoch, mean_loss, batches, time.perf_counter() - start,
+                self.optimizer.param_groups[0]["lr"],
+            )
         return mean_loss
 
     @torch.no_grad()
@@ -241,4 +395,4 @@ class Trainer:
 
     @property
     def _is_main_process(self) -> bool:
-        return not self.distributed or int(os.environ.get("RANK", "0")) == 0
+        return self.rank == 0

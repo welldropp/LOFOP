@@ -36,8 +36,13 @@ class TestConstruction:
             assert det.model.head.num_classes == 3
 
     @staticmethod
-    def test_ex_variant_has_20m_parameters():
+    def test_ex_variant_has_22m_parameters():
         det = Detector("ex", num_classes=80, device="cpu")
+        assert 20_500_000 <= det.num_parameters <= 23_500_000
+
+    @staticmethod
+    def test_ex_v1_variant_keeps_its_20m_parameters():
+        det = Detector("ex-v1", num_classes=80, device="cpu")
         assert 19_000_000 <= det.num_parameters <= 21_000_000
 
     @staticmethod

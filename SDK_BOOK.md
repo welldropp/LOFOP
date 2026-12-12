@@ -302,31 +302,38 @@ sv = hit.to_supervision()                # chapter 13
 
 ## 5. Choosing a model
 
-Fourteen variants, all pure configuration. Measured parameter counts at 80 classes:
+Fifteen variants, all pure configuration. Measured parameter counts at 80 classes:
 
 | Variant | Class | Params | Task | Notes |
 |---|---|---:|---|---|
-| `n` | LofopDetect | 1.31M | detection | edge-first default |
-| `s` | LofopDetect | 3.84M | detection | reference variant |
-| `ex` | LofopDetect | 20.12M | detection | highest accuracy |
-| `n-seg` | LofopSegment | 1.46M | + masks | prototype mask branch |
-| `s-seg` | LofopSegment | 4.19M | + masks | |
-| `ex-seg` | LofopSegment | 21.48M | + masks | |
-| `n-pose` | LofopPose | 1.41M | + keypoints | 17 keypoints by default |
-| `s-pose` | LofopPose | 4.05M | + keypoints | |
-| `ex-pose` | LofopPose | 20.87M | + keypoints | |
+| `mb-n` | LofopDetect | 0.91M | detection | SwiftNetV2 backbone, smallest |
+| `mb-s` | LofopDetect | 3.46M | detection | SwiftNetV2 backbone |
+| `n` | LofopDetect | 1.79M | detection | edge-first default |
+| `s` | LofopDetect | 5.12M | detection | reference variant |
+| `m` | LofopDetect | 11.00M | detection | balanced GPU variant |
+| `ex` | LofopDetect | 21.69M | detection | highest accuracy |
+| `n-seg` | LofopSegment | 1.94M | + masks | prototype mask branch |
+| `s-seg` | LofopSegment | 5.47M | + masks | |
+| `ex-seg` | LofopSegment | 22.64M | + masks | |
+| `n-pose` | LofopPose | 1.89M | + keypoints | 17 keypoints by default |
+| `s-pose` | LofopPose | 5.33M | + keypoints | |
+| `ex-pose` | LofopPose | 22.22M | + keypoints | |
 | `q-n` | LofopQuery | 1.28M | detection | **NMS-free** |
 | `q-s` | LofopQuery | 3.84M | detection | **NMS-free** |
-| `mb-n` | LofopDetect | 0.89M | detection | SwiftNet backbone, smallest |
-| `mb-s` | LofopDetect | 3.39M | detection | SwiftNet backbone |
 | `mbq-n` | LofopQuery | 0.86M | detection | SwiftNet + NMS-free |
 
-Measured CPU latency at 640px, batch 1 (p50): `n` 39 ms, `s` 75 ms, `ex` 291 ms. The
+The detection, seg and pose variants use the v2 architecture (RidgeNetV2 or SwiftNetV2,
+DeltaFusionV2, a distribution head trained with CIoU + DFL; see `docs/lofop-detect.md`).
+The LOFOP 1.2 models stay available under `-v1` names (`n-v1` 1.31M, `s-v1` 3.84M,
+`ex-v1` 20.12M, `mb-n-v1`, `mb-s-v1`, `n-seg-v1`, ...) so older checkpoints keep loading.
+Call `det.fuse()` before deployment to fold BatchNorm into the convolutions.
+
+Measured CPU latency at 640px, batch 1 (p50), v1 models: `n` 39 ms, `s` 75 ms, `ex` 291 ms. The
 seg and pose branches add roughly 5&ndash;11% parameters and almost no latency, because
 their extra heads run only in training and in `predict`.
 
 **How to choose.** Start at `s`. Move to `n` or `mb-n` if CPU or NPU latency binds; move
-to `ex` if you have GPU budget and accuracy matters more than speed. Pick `-seg` or
+to `m` or `ex` if you have GPU budget and accuracy matters more than speed. Pick `-seg` or
 `-pose` when you need masks or keypoints. Pick `q-*` when post-processing cost or crowded
 scenes are the problem &mdash; but budget more training epochs, because set-prediction
 heads converge more slowly.
