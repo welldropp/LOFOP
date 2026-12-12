@@ -76,6 +76,24 @@ results = det.predict(frame_tensor, score_threshold=0.5) # per-call threshold
   clamped to the image bounds; detections lying wholly in the padding are dropped) — no
   manual rescaling.
 - `score_threshold=` overrides the model's confidence cut for that call only.
+- `save=True` draws the results (boxes with class names and scores, plus masks and
+  keypoints for task variants) onto copies of the original images and writes them to
+  `save_dir` (default `runs/predict`, created on demand). Existing files are never
+  overwritten: `a.jpg` becomes `a_1.jpg`, and so on. Each result's `save_path` holds
+  the file written. `show_labels=` / `show_conf=` control the captions.
+
+## Checking data: `preview_batch()`
+
+```python
+det.preview_batch("coco", "train.json", image_root="images/", batch_size=8)
+# -> Path("runs/preview/batch_preview.png")
+```
+
+Validates the dataset (logging a warning that lists any issues), builds the training
+dataset `train()` would use, and saves one augmented batch, with its ground-truth boxes,
+class names, masks and keypoints drawn on, as a grid image. `strong_augment=True` (default)
+previews mosaic and colour jitter. Segmentation and pose models need `strong_augment=False`,
+as in training.
 
 ## Training: `train()`
 
@@ -140,6 +158,7 @@ Chainable and in-place; see `LofopDetect.optimize_for_inference` for the measure
 ## Introspection
 
 ```python
+det.summary()          # Keras-style layer table + params, GFLOPs, FP32/INT8 size
 det.num_parameters     # e.g. 20_117_398 for "ex" at 80 classes
 det.model              # the underlying LofopDetect torch module
 det.class_names        # label names used by consumers of predict()

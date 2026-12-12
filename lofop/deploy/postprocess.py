@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from lofop.ops import batched_nms, class_offset_boxes, decode_dense, soft_nms
@@ -31,6 +32,8 @@ class Detections:
             ``None``.
         tracker_ids: Optional K persistent track identities, present when the
             detections came from :meth:`lofop.Detector.track`, else ``None``.
+        save_path: Where the rendered image was written, when produced by
+            :meth:`lofop.Detector.predict` with ``save=True``, else ``None``.
     """
 
     boxes: list[list[float]]
@@ -39,6 +42,7 @@ class Detections:
     masks: Any = None
     keypoints: Any = None
     tracker_ids: list[int] | None = None
+    save_path: Path | None = None
 
     def __len__(self) -> int:
         return len(self.scores)

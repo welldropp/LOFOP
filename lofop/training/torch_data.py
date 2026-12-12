@@ -13,6 +13,7 @@ the C++ SDK, gets bit-identical input tensors for the same image.
 
 from __future__ import annotations
 
+import ctypes
 import random
 
 import torch
@@ -38,6 +39,34 @@ def image_to_tensor(image: Image.Image) -> Tensor:
     rgb = image.convert("RGB")
     data = torch.frombuffer(bytearray(rgb.tobytes()), dtype=torch.uint8)
     return data.reshape(rgb.height, rgb.width, 3).permute(2, 0, 1).float() / 255.0
+
+
+def tensor_to_image(tensor: Tensor) -> Image.Image:
+    """Convert an image tensor back to a PIL image (inverse of :func:`image_to_tensor`).
+
+    Accepts ``(3, H, W)``, ``(1, H, W)``, ``(1, 3, H, W)`` or ``(H, W)``;
+    float values are read as ``[0, 1]`` intensities (clamped), bool values as
+    a binary mask. Three channels give an ``"RGB"`` image, one channel an
+    ``"L"`` image.
+    """
+    data = tensor.detach().cpu()
+    data = data[0] if data.ndim == 4 else data
+    data = data.unsqueeze(0) if data.ndim == 2 else data
+    if data.ndim != 3 or data.shape[0] not in (1, 3):
+        raise DataError("Expected a (C, H, W) image tensor with 1 or 3 channels",
+                        context={"shape": tuple(tensor.shape)})
+    if data.dtype == torch.bool:
+        pixels = data.to(torch.uint8) * 255
+    elif data.dtype == torch.uint8:
+        pixels = data
+    else:
+        pixels = (data.float().clamp(0.0, 1.0) * 255.0).round().to(torch.uint8)
+    channels, height, width = pixels.shape
+    pixels = pixels.permute(1, 2, 0).contiguous()
+    # Read the raw bytes straight from the tensor: no NumPy dependency and no
+    # per-element Python objects.
+    raw = ctypes.string_at(pixels.data_ptr(), pixels.numel())
+    return Image.frombytes("RGB" if channels == 3 else "L", (width, height), raw)
 
 
 def _exact_kernel_available() -> bool:

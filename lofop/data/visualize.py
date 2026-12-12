@@ -2,12 +2,15 @@
 
 Pillow only, so this runs anywhere the data subsystem does (edge devices, CI)
 without a deep-learning runtime. :func:`draw_boxes` is the generic primitive
-(used for both ground truth and predictions); :func:`render_sample` and
+(used for both ground truth and predictions), with :func:`draw_masks` and
+:func:`draw_keypoints` for segmentation and pose outputs and
+:func:`tile_images` for contact sheets; :func:`render_sample` and
 :func:`visualize_dataset` render a canonical :class:`~lofop.data.dataset.Dataset`.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -38,6 +41,7 @@ def draw_boxes(
     scores: Sequence[float] | None = None,
     class_names: Sequence[str] | None = None,
     width: int = 3,
+    show_labels: bool = True,
 ) -> Image.Image:
     """Return a copy of ``image`` with ``boxes`` drawn on it.
 
@@ -49,6 +53,9 @@ def draw_boxes(
         scores: Optional confidence per box, appended to the caption.
         class_names: Optional index -> name mapping for captions.
         width: Box outline thickness in pixels.
+        show_labels: Put the class name in the caption. With it off, the
+            caption is the score alone (or absent when ``scores`` is None);
+            boxes keep their class colors either way.
     """
     canvas = image.convert("RGB").copy()
     draw = ImageDraw.Draw(canvas)
@@ -58,10 +65,107 @@ def draw_boxes(
         color = _color_for(label)
         x1, y1, x2, y2 = (float(v) for v in box)
         draw.rectangle((x1, y1, x2, y2), outline=color, width=width)
-        caption = _caption(label, scores[i] if scores is not None else None, class_names)
+        score = scores[i] if scores is not None else None
+        if show_labels:
+            caption = _caption(label, score, class_names)
+        else:
+            caption = f"{score:.2f}" if score is not None else ""
         if caption:
             _draw_caption(draw, caption, x1, y1, color, font)
     return canvas
+
+
+def draw_masks(
+    image: Image.Image,
+    masks: Sequence[Image.Image],
+    *,
+    labels: Sequence[int] | None = None,
+    alpha: float = 0.45,
+) -> Image.Image:
+    """Return a copy of ``image`` with instance masks blended on in class colors.
+
+    Args:
+        image: Source PIL image (not mutated).
+        masks: One single-channel image per instance, the size of ``image``;
+            nonzero pixels belong to the instance.
+        labels: Optional class index per mask; drives the color (matching
+            :func:`draw_boxes`).
+        alpha: Opacity of the mask fill, in ``[0, 1]``.
+    """
+    canvas = image.convert("RGB").copy()
+    opacity = round(max(0.0, min(1.0, alpha)) * 255)
+    for i, mask in enumerate(masks):
+        if mask.size != canvas.size:
+            raise ValueError(f"mask {i} is {mask.size}, image is {canvas.size}")
+        color = _color_for(int(labels[i]) if labels is not None else i)
+        stencil = mask.convert("L").point(lambda v: opacity if v else 0)
+        canvas.paste(Image.new("RGB", canvas.size, color), (0, 0), stencil)
+    return canvas
+
+
+def draw_keypoints(
+    image: Image.Image,
+    keypoints: Sequence[Sequence[Sequence[float]]],
+    *,
+    labels: Sequence[int] | None = None,
+    radius: int = 3,
+    visibility_threshold: float = 0.0,
+) -> Image.Image:
+    """Return a copy of ``image`` with per-instance keypoints drawn as dots.
+
+    Args:
+        image: Source PIL image (not mutated).
+        keypoints: ``(instances, K, 3)`` rows of ``(x, y, visibility)`` in
+            image pixels.
+        labels: Optional class index per instance; drives the dot color.
+        radius: Dot radius in pixels.
+        visibility_threshold: Points with visibility at or below this are
+            skipped -- ``0`` for COCO-style ground truth (0 = unlabeled),
+            ``0.5`` for predicted visibility probabilities.
+    """
+    canvas = image.convert("RGB").copy()
+    draw = ImageDraw.Draw(canvas)
+    for i, points in enumerate(keypoints):
+        color = _color_for(int(labels[i]) if labels is not None else i)
+        for x, y, visibility in points:
+            if visibility <= visibility_threshold:
+                continue
+            draw.ellipse(
+                (x - radius, y - radius, x + radius, y + radius),
+                fill=color, outline=_text_color(color),
+            )
+    return canvas
+
+
+def tile_images(
+    images: Sequence[Image.Image],
+    *,
+    columns: int | None = None,
+    gap: int = 4,
+    background: str = "#202020",
+) -> Image.Image:
+    """Arrange images on one grid canvas, row by row.
+
+    Every cell is the size of the largest image; smaller images sit in the
+    top-left of their cell. ``columns`` defaults to the smallest square grid
+    that fits all images.
+    """
+    if not images:
+        raise ValueError("tile_images needs at least one image")
+    count = len(images)
+    columns = max(1, min(columns or math.ceil(math.sqrt(count)), count))
+    rows = math.ceil(count / columns)
+    cell_w = max(im.width for im in images)
+    cell_h = max(im.height for im in images)
+    sheet = Image.new(
+        "RGB",
+        (columns * cell_w + (columns + 1) * gap, rows * cell_h + (rows + 1) * gap),
+        background,
+    )
+    for i, im in enumerate(images):
+        row, col = divmod(i, columns)
+        sheet.paste(im.convert("RGB"), (gap + col * (cell_w + gap), gap + row * (cell_h + gap)))
+    return sheet
 
 
 def render_sample(dataset: Dataset, sample: Sample, *, width: int = 3) -> Image.Image:

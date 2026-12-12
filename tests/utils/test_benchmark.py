@@ -36,6 +36,31 @@ class TestFlops:
 
         assert count_flops(Tiny(), image_size=4) == 2 * 5 * 48
 
+    @staticmethod
+    def test_rectangular_input():
+        model = nn.Conv2d(3, 4, 3, padding=1)
+        assert count_flops(model, image_size=(6, 10)) == 2 * 4 * 6 * 10 * 9 * 3
+
+    @staticmethod
+    def test_custom_forward_counts_layers_the_plain_forward_skips():
+        class TwoHeads(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.main = nn.Conv2d(3, 4, 1)
+                self.extra = nn.Conv2d(4, 2, 1)
+
+            def forward(self, x):
+                return self.main(x)
+
+            def predict(self, x):
+                return self.extra(self.main(x))
+
+        model = TwoHeads()
+        plain = count_flops(model, image_size=4)
+        full = count_flops(model, image_size=4, forward=model.predict)
+        assert plain == 2 * 4 * 16 * 3
+        assert full == plain + 2 * 2 * 16 * 4
+
 
 class TestReportAndTable:
     @staticmethod

@@ -19,11 +19,13 @@ import io
 import json
 import statistics
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 from lofop.training.evaluator import DetectionMetrics
 
@@ -77,8 +79,24 @@ class ModelReport:
         }
 
 
-def count_flops(model: nn.Module, image_size: int = 640) -> int:
-    """Estimate forward FLOPs (2 x MACs) of conv and linear layers."""
+def count_flops(
+    model: nn.Module,
+    image_size: int | tuple[int, int] = 640,
+    *,
+    forward: Callable[[Tensor], Any] | None = None,
+    device: torch.device | str | None = None,
+) -> int:
+    """Estimate forward FLOPs (2 x MACs) of conv and linear layers.
+
+    Args:
+        model: Module whose ``Conv2d``/``Linear`` layers are counted.
+        image_size: Square side, or ``(height, width)``, of the dummy input.
+        forward: What to run on the dummy batch; defaults to ``model`` itself.
+            Pass e.g. ``model.predict`` to include task heads that the plain
+            forward skips (segmentation prototypes, pose keypoints).
+        device: Where the dummy batch is created; defaults to the device of
+            the model's first parameter (CPU for a parameterless model).
+    """
     totals: list[int] = []
     hooks = []
 
@@ -90,6 +108,8 @@ def count_flops(model: nn.Module, image_size: int = 640) -> int:
     def linear_hook(module: nn.Linear, _inputs, output) -> None:
         totals.append(2 * output.numel() * module.in_features)
 
+    height, width = (image_size, image_size) if isinstance(image_size, int) else image_size
+    target = torch.device(device) if device is not None else module_device(model)
     for module in model.modules():
         if isinstance(module, nn.Conv2d):
             hooks.append(module.register_forward_hook(conv_hook))
@@ -97,11 +117,20 @@ def count_flops(model: nn.Module, image_size: int = 640) -> int:
             hooks.append(module.register_forward_hook(linear_hook))
     try:
         with torch.inference_mode():
-            model(torch.randn(1, 3, image_size, image_size))
+            (forward or model)(torch.randn(1, 3, height, width, device=target))
     finally:
         for hook in hooks:
             hook.remove()
     return sum(totals)
+
+
+def module_device(model: nn.Module) -> torch.device:
+    """Device of the module's first parameter or buffer (CPU when it has none)."""
+    for tensor in model.parameters():
+        return tensor.device
+    for tensor in model.buffers():
+        return tensor.device
+    return torch.device("cpu")
 
 
 def measure_fps(
