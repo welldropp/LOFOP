@@ -80,6 +80,40 @@ private:
     std::vector<float> last_input_;
 };
 
+// Eighty-class dense output with two same-class duplicates (IoU ~0.82) of a
+// configurable class and one box of the next class. A fixed 1e7 * class_id
+// shift in float32 stopped suppressing such duplicates from class 14 upward;
+// the class-band shift must suppress them for every id. Mirrors
+// tests/deploy/test_postprocess.py.
+class HighClassEngine : public lofop::Engine {
+public:
+    HighClassEngine(int size, int label) : size_(size), label_(label) {}
+
+    lofop::DenseOutput run(const float*, std::size_t) override {
+        constexpr int kClasses = 80;
+        lofop::DenseOutput dense;
+        dense.num_candidates = 3;
+        dense.num_classes = kClasses;
+        dense.boxes = {
+            10.0f, 10.0f, 30.0f, 30.0f,
+            10.4f, 10.4f, 30.4f, 30.4f,
+            40.0f, 40.0f, 60.0f, 60.0f,
+        };
+        dense.scores.assign(static_cast<std::size_t>(3 * kClasses), 0.0f);
+        dense.scores[static_cast<std::size_t>(label_)] = 0.9f;
+        dense.scores[static_cast<std::size_t>(kClasses + label_)] = 0.8f;
+        dense.scores[static_cast<std::size_t>(2 * kClasses + (label_ + 1) % kClasses)] = 0.7f;
+        return dense;
+    }
+
+    int input_size() const override { return size_; }
+    std::string backend() const override { return "stub-80"; }
+
+private:
+    int size_;
+    int label_;
+};
+
 lofop::Options stub_options() {
     lofop::Options options;
     options.class_names = {"cat", "dog", "bird"};
@@ -187,6 +221,22 @@ void test_soft_nms_keeps_both() {
     check(results.size() >= 2, "soft-NMS retains decayed duplicates");
 }
 
+void test_high_class_ids() {
+    std::cout << "test_high_class_ids\n";
+    int failures = 0;
+    for (int label = 0; label < 80; ++label) {
+        lofop::Detector detector(
+            std::unique_ptr<lofop::Engine>(new HighClassEngine(64, label)), lofop::Options{});
+        const auto results = detector.predict(make_test_image());
+        const bool ok = results.size() == 2 && results[0].label == label &&
+                        results[1].label == (label + 1) % 80;
+        if (!ok) {
+            ++failures;
+        }
+    }
+    check(failures == 0, "same-class duplicates are suppressed for all 80 class ids");
+}
+
 void test_error_paths() {
     std::cout << "test_error_paths\n";
     bool threw = false;
@@ -252,6 +302,7 @@ int main() {
     test_predict_pipeline();
     test_threshold_and_names();
     test_soft_nms_keeps_both();
+    test_high_class_ids();
     test_error_paths();
     test_c_abi();
     std::cout << (g_failures == 0 ? "PASSED " : "FAILED ") << (g_checks - g_failures) << '/'

@@ -13,8 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from lofop.ops import batched_nms, decode_dense, soft_nms
-from lofop.ops.boxes import CLASS_OFFSET
+from lofop.ops import batched_nms, class_offset_boxes, decode_dense, soft_nms
 
 
 @dataclass(frozen=True)
@@ -85,10 +84,7 @@ def postprocess_dense(
     # in float32, and callers expect their exact values back.
     candidate_scores = [float(scores[i][lab]) for i, lab in zip(indices, candidate_labels)]
     if soft:
-        shifted = [
-            [v + CLASS_OFFSET * label for v in box]
-            for box, label in zip(candidate_boxes, candidate_labels)
-        ]
+        shifted = class_offset_boxes(candidate_boxes, candidate_labels)
         keep, kept_scores = soft_nms(
             shifted, candidate_scores, sigma=soft_sigma,
             score_threshold=score_threshold, max_keep=max_detections,

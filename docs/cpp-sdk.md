@@ -34,11 +34,21 @@ They are not two implementations. They are two thin bindings over one:
 | Execute the graph | ONNX Runtime | both |
 | Dense decode | `lofop_decode_dense` in `lofop/csrc/box_ops.cpp` | both |
 | NMS / Soft-NMS | `lofop_nms`, `lofop_soft_nms` in `box_ops.cpp` | both |
+| Class-aware shift | `class_offset_boxes` (Python) / `shift_by_class` (C++), one written spec | both |
 | Map boxes back | `lofop_unletterbox_boxes` in `preprocess.cpp` | both |
 
 Python reaches those kernels through `ctypes`; the C++ SDK compiles the same
 source files directly. Nothing numerical is written twice, so the runtimes
 cannot drift.
+
+The class-aware shift is the one small step written in both languages, because
+it runs on data each binding already holds. Its contract is spelled out in
+`lofop.ops.class_offset_boxes` and mirrored line for line in
+`cpp/src/detector.cpp`: subtract the smallest coordinate, then add
+`rank * (max - min + 1)`, where `rank` is the class's position among the
+distinct classes present, all in double precision before the float32 cast.
+Both suites check that same-class duplicates are suppressed for all 80 COCO
+class ids.
 
 The one exception is preprocessing, which additionally has a pure Python
 reference so LOFOP still runs where no compiler exists. That reference is the

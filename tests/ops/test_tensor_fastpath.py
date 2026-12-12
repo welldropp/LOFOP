@@ -6,8 +6,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from lofop.models.detector import class_offset_boxes as tensor_class_offset  # noqa: E402
 from lofop.ops import nms  # noqa: E402
-from lofop.ops.boxes import CLASS_OFFSET, batched_nms  # noqa: E402
+from lofop.ops.boxes import batched_nms, class_offset_boxes  # noqa: E402
 
 HAVE_COMPILER = shutil.which("g++") or shutil.which("clang++")
 
@@ -62,7 +63,7 @@ class TestTensorInputs:
     @staticmethod
     def test_offset_shift_matches_batched_nms():
         boxes, scores, labels = random_case(seed=3)
-        shifted = boxes + (labels.to(boxes.dtype) * CLASS_OFFSET).unsqueeze(1)
+        shifted = tensor_class_offset(boxes, labels)
         via_shift = nms(shifted.contiguous(), scores.contiguous(),
                         iou_threshold=0.5, native=False)
         via_batched = batched_nms(

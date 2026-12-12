@@ -19,7 +19,6 @@ from lofop.models.assigner import DynamicTopKAssigner
 from lofop.models.head import ApexHead
 from lofop.models.losses import giou_loss, sigmoid_focal_loss
 from lofop.ops import nms, soft_nms
-from lofop.ops.boxes import CLASS_OFFSET
 from lofop.registries import MODELS
 
 
@@ -34,6 +33,24 @@ def flatten_levels(maps: list[Tensor], channels: int) -> Tensor:
     return torch.cat(
         [level.permute(0, 2, 3, 1).reshape(batch, -1, channels) for level in maps], dim=1
     )
+
+
+def class_offset_boxes(boxes: Tensor, labels: Tensor) -> Tensor:
+    """Tensor form of :func:`lofop.ops.class_offset_boxes`.
+
+    Same band layout, computed in float64 and returned as contiguous float32,
+    so it produces exactly the coordinates the list version (and the C++ SDK)
+    hand to the native kernel. Runs on the CPU, where the suppression kernels
+    run, which also keeps float64 off devices without it (MPS).
+    """
+    if boxes.numel() == 0:
+        return boxes.detach().to("cpu", torch.float32).contiguous()
+    wide = boxes.detach().to("cpu", torch.float64)
+    lo = wide.min()
+    stride = wide.max() - lo + 1.0
+    _, rank = torch.unique(labels.detach().cpu(), sorted=True, return_inverse=True)
+    shifted = wide - lo + (rank.to(torch.float64) * stride).unsqueeze(1)
+    return shifted.to(torch.float32).contiguous()
 
 
 @MODELS.register()
@@ -265,7 +282,7 @@ class LofopDetect(nn.Module):
                 if self.max_detections > 0:
                     index = index[: self.max_detections]
             elif self.nms_mode == "soft":
-                shifted = boxes + (labels.to(boxes.dtype) * CLASS_OFFSET).unsqueeze(1)
+                shifted = class_offset_boxes(boxes, labels)
                 keep, kept_scores = soft_nms(
                     shifted.contiguous(), scores.contiguous(),
                     sigma=self.soft_nms_sigma, score_threshold=self.score_threshold,
@@ -281,11 +298,11 @@ class LofopDetect(nn.Module):
                 })
                 continue
             else:
-                # Class-aware NMS via the coordinate-offset shift done in
-                # tensor math; contiguous float32 tensors hit the zero-copy
-                # native path in lofop.ops instead of a per-element Python
-                # list conversion.
-                shifted = boxes + (labels.to(boxes.dtype) * CLASS_OFFSET).unsqueeze(1)
+                # Class-aware NMS via the class-band shift done in tensor
+                # math; contiguous float32 tensors hit the zero-copy native
+                # path in lofop.ops instead of a per-element Python list
+                # conversion.
+                shifted = class_offset_boxes(boxes, labels)
                 keep = nms(
                     shifted.contiguous(), scores.contiguous(),
                     iou_threshold=self.nms_iou, max_keep=self.max_detections,
