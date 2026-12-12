@@ -42,7 +42,8 @@ def _parse_boxes(boxes: BoxLike) -> list[tuple[float, float, float, float]]:
     for box in boxes:
         if len(box) != 4:
             raise LofopError("Boxes must be xyxy quadruples", context={"got": list(box)})
-        parsed.append(tuple(float(v) for v in box))
+        x1, y1, x2, y2 = box
+        parsed.append((float(x1), float(y1), float(x2), float(y2)))
     return parsed
 
 

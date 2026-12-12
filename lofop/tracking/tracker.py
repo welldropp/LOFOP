@@ -249,9 +249,10 @@ class LofopTracker:
             if self.weak_threshold <= score < self.strong_threshold
         ]
 
+        match_boxes = [list(box) for box in boxes]
         live = [t for t in self.tracks if t.phase is not TrackPhase.Ended]
         matched_pairs, unmatched_track_slots, unmatched_strong = self._match_tier(
-            live, strong, boxes, labels, self.max_cost
+            live, strong, match_boxes, labels, self.max_cost
         )
         for track_slot, detection_index in matched_pairs:
             live[track_slot].correct(
@@ -262,7 +263,7 @@ class LofopTracker:
         # a weak detection can never outbid a confident one.
         remaining = [live[slot] for slot in unmatched_track_slots]
         weak_pairs, still_unmatched_slots, _ = self._match_tier(
-            remaining, weak, boxes, labels, self.weak_max_cost
+            remaining, weak, match_boxes, labels, self.weak_max_cost
         )
         for track_slot, detection_index in weak_pairs:
             remaining[track_slot].correct(
