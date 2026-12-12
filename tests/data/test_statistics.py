@@ -5,7 +5,8 @@ from lofop.data.statistics import compute_stats
 
 
 class TestStats:
-    def test_counts(self, canonical_dataset):
+    @staticmethod
+    def test_counts(canonical_dataset):
         result = compute_stats(canonical_dataset)
         assert result.num_images == 2
         assert result.num_annotations == 3
@@ -15,7 +16,8 @@ class TestStats:
         assert result.images_without_annotations == 0
         assert result.image_sizes == {(100, 80): 1, (64, 64): 1}
 
-    def test_size_breakdown_follows_coco_convention(self):
+    @staticmethod
+    def test_size_breakdown_follows_coco_convention():
         ds = Dataset("t", [Category(1, "cat")])
         ds.add_sample(Sample(
             image="a.png", width=500, height=500,
@@ -28,7 +30,8 @@ class TestStats:
         result = compute_stats(ds)
         assert result.size_breakdown == {"small": 1, "medium": 1, "large": 1}
 
-    def test_empty_dataset(self):
+    @staticmethod
+    def test_empty_dataset():
         ds = Dataset("t", [Category(1, "cat")])
         result = compute_stats(ds)
         assert result.num_images == 0
@@ -36,7 +39,8 @@ class TestStats:
         assert result.box_area_mean == 0.0
         assert result.per_category == {"cat": 0}
 
-    def test_markdown_and_dict_render(self, canonical_dataset):
+    @staticmethod
+    def test_markdown_and_dict_render(canonical_dataset):
         result = compute_stats(canonical_dataset)
         md = result.to_markdown()
         assert "| cat | 2 |" in md

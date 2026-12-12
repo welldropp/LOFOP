@@ -56,8 +56,9 @@ def top_level_imports(path: Path) -> set[str]:
 
 
 class TestLazyOptionalDependencies:
+    @staticmethod
     @pytest.mark.parametrize("path", python_files(), ids=lambda p: str(p.name))
-    def test_no_optional_package_at_module_scope(self, path):
+    def test_no_optional_package_at_module_scope(path):
         offenders = top_level_imports(path) & OPTIONAL_PACKAGES
         assert not offenders, (
             f"{path.relative_to(PROJECT_ROOT)} imports {sorted(offenders)} at module "
@@ -65,7 +66,8 @@ class TestLazyOptionalDependencies:
             "keeps working"
         )
 
-    def test_torch_confined_to_its_subsystems(self):
+    @staticmethod
+    def test_torch_confined_to_its_subsystems():
         for path in python_files():
             if "torch" not in top_level_imports(path):
                 continue
@@ -76,7 +78,8 @@ class TestLazyOptionalDependencies:
                 f"torch subsystems {sorted(TORCH_SUBSYSTEMS)}"
             )
 
-    def test_tracking_package_imports_without_numpy(self):
+    @staticmethod
+    def test_tracking_package_imports_without_numpy():
         # Run in a subprocess with numpy blocked, so the guarantee is checked
         # even on a developer machine that happens to have numpy installed.
         script = (
@@ -110,6 +113,7 @@ class TestLazyOptionalDependencies:
         assert result.returncode == 0, result.stderr
         assert "ok" in result.stdout
 
+    @staticmethod
     @pytest.mark.parametrize(
         "statement, feature",
         [
@@ -119,7 +123,7 @@ class TestLazyOptionalDependencies:
             ("import lofop.training", "lofop.training"),
         ],
     )
-    def test_missing_torch_names_the_extra(self, statement, feature):
+    def test_missing_torch_names_the_extra(statement, feature):
         # Torch is blocked in a subprocess so the guarantee holds even where
         # torch is installed. The error must name the extra, be a LofopError,
         # and still be an ImportError for existing `except ImportError` code.
@@ -151,25 +155,29 @@ class TestLazyOptionalDependencies:
         assert result.returncode == 0, result.stderr
         assert "ok" in result.stdout
 
-    def test_association_needs_nothing_beyond_the_core(self):
+    @staticmethod
+    def test_association_needs_nothing_beyond_the_core():
         from lofop.tracking.association import associate
 
         pairs, _, _ = associate([[0, 0, 10, 10]], [[1, 1, 11, 11]])
         assert pairs == [(0, 0)]
 
-    def test_assignment_needs_nothing_beyond_the_core(self):
+    @staticmethod
+    def test_assignment_needs_nothing_beyond_the_core():
         from lofop.ops.assignment import optimal_assignment
 
         assert optimal_assignment([[1.0, 5.0], [5.0, 1.0]]) == [0, 1]
 
 
 class TestDeclaredExtras:
-    def test_optional_packages_have_an_extra(self):
+    @staticmethod
+    def test_optional_packages_have_an_extra():
         text = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         for extra in ("tracking", "supervision", "models", "deploy"):
             assert f"{extra} = [" in text, f"pyproject.toml is missing the {extra!r} extra"
 
-    def test_runtime_dependencies_stay_minimal(self):
+    @staticmethod
+    def test_runtime_dependencies_stay_minimal():
         text = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         runtime = text.split("dependencies = [", 1)[1].split("]", 1)[0]
         assert "numpy" not in runtime and "torch" not in runtime, (
@@ -215,7 +223,8 @@ class TestLicenceHygiene:
                     "naming fingerprint of a GPL-licensed tracker implementation"
                 )
 
-    def test_notice_file_exists_and_lists_extras(self):
+    @staticmethod
+    def test_notice_file_exists_and_lists_extras():
         notice = PROJECT_ROOT / "NOTICE"
         assert notice.is_file(), "Apache-2.0 projects should ship a NOTICE file"
         text = notice.read_text(encoding="utf-8")

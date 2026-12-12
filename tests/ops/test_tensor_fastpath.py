@@ -24,14 +24,16 @@ def random_case(n=200, seed=0):
 
 
 class TestTensorInputs:
-    def test_tensor_matches_list_python_path(self):
+    @staticmethod
+    def test_tensor_matches_list_python_path():
         boxes, scores, _ = random_case()
         from_tensor = nms(boxes, scores, iou_threshold=0.5, native=False)
         from_lists = nms(boxes.tolist(), scores.tolist(), iou_threshold=0.5, native=False)
         assert from_tensor == from_lists
 
     @pytest.mark.skipif(not HAVE_COMPILER, reason="no C++ compiler available")
-    def test_tensor_matches_list_native_path(self):
+    @staticmethod
+    def test_tensor_matches_list_native_path():
         from lofop.ops import build_native
         from lofop.ops.native import _reset_cache
 
@@ -44,7 +46,8 @@ class TestTensorInputs:
         assert from_tensor == from_lists
 
     @pytest.mark.skipif(not HAVE_COMPILER, reason="no C++ compiler available")
-    def test_noncontiguous_and_float64_fall_back_to_copy(self):
+    @staticmethod
+    def test_noncontiguous_and_float64_fall_back_to_copy():
         from lofop.ops import build_native
         from lofop.ops.native import _reset_cache
 
@@ -57,7 +60,8 @@ class TestTensorInputs:
         assert nms(noncontig, scores, iou_threshold=0.5, native=True) == expected
         assert nms(double, scores, iou_threshold=0.5, native=True) == expected
 
-    def test_offset_shift_matches_batched_nms(self):
+    @staticmethod
+    def test_offset_shift_matches_batched_nms():
         boxes, scores, labels = random_case(seed=3)
         shifted = tensor_class_offset(boxes, labels)
         via_shift = nms(shifted.contiguous(), scores.contiguous(),
@@ -68,7 +72,8 @@ class TestTensorInputs:
         )
         assert via_shift == via_batched
 
-    def test_tensor_shift_matches_list_shift_exactly(self):
+    @staticmethod
+    def test_tensor_shift_matches_list_shift_exactly():
         # The tensor helper (LofopDetect) and the list helper (runtime) must
         # hand the native kernel bit-identical float32 coordinates.
         boxes, _, _ = random_case(seed=4)
@@ -78,12 +83,14 @@ class TestTensorInputs:
         assert via_tensor.dtype == torch.float32 and via_tensor.is_contiguous()
         assert torch.equal(via_tensor, torch.tensor(via_list, dtype=torch.float32))
 
-    def test_tensor_shift_empty(self):
+    @staticmethod
+    def test_tensor_shift_empty():
         out = tensor_class_offset(torch.zeros((0, 4)), torch.zeros((0,), dtype=torch.long))
         assert out.shape == (0, 4)
 
+    @staticmethod
     @pytest.mark.parametrize("label", [0, 13, 14, 54, 79, 999])
-    def test_detector_suppresses_duplicates_for_any_class_id(self, label):
+    def test_detector_suppresses_duplicates_for_any_class_id(label):
         # Regression: a fixed 1e7 * label shift in float32 stopped
         # suppressing same-class duplicates from class 14 upward.
         boxes = torch.tensor([[100.0, 100.0, 150.0, 150.0], [102.0, 102.0, 152.0, 152.0],
@@ -94,5 +101,6 @@ class TestTensorInputs:
         keep = nms(shifted, scores.contiguous(), iou_threshold=0.6)
         assert keep == [0, 2]
 
-    def test_empty_tensor_input(self):
+    @staticmethod
+    def test_empty_tensor_input():
         assert nms(torch.zeros((0, 4)), torch.zeros((0,)), iou_threshold=0.5) == []

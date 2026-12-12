@@ -52,13 +52,14 @@ def iou_cost_matrix(
         return [[] for _ in track_boxes]
 
     overlaps = iou_matrix(track_boxes, detection_boxes)
-    class_aware = track_labels is not None and detection_labels is not None
     costs: list[list[float]] = []
     for row_index, row in enumerate(overlaps):
         costs.append(
             [
                 FORBIDDEN_COST
-                if class_aware and track_labels[row_index] != detection_labels[column_index]
+                if track_labels is not None
+                and detection_labels is not None
+                and track_labels[row_index] != detection_labels[column_index]
                 else 1.0 - float(overlap)
                 for column_index, overlap in enumerate(row)
             ]

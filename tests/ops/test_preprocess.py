@@ -45,41 +45,48 @@ def random_pixels(width: int, height: int, channels: int, seed: int) -> bytes:
 
 
 class TestGeometry:
-    def test_preserves_aspect_ratio_with_symmetric_padding(self):
+    @staticmethod
+    def test_preserves_aspect_ratio_with_symmetric_padding():
         # 128x96 is 4:3; at 64px the image occupies 64x48 with 8px bands.
         _, meta = letterbox(bytes(128 * 96 * 3), 128, 96, size=64)
         assert meta.scale == pytest.approx(0.5)
         assert (meta.pad_left, meta.pad_top) == (0.0, 8.0)
 
-    def test_pads_the_other_axis_for_tall_images(self):
+    @staticmethod
+    def test_pads_the_other_axis_for_tall_images():
         _, meta = letterbox(bytes(48 * 96 * 3), 48, 96, size=64)
         assert meta.scale == pytest.approx(64 / 96)
         assert meta.pad_top == 0.0
         assert meta.pad_left > 0.0
 
-    def test_square_image_needs_no_padding(self):
+    @staticmethod
+    def test_square_image_needs_no_padding():
         _, meta = letterbox(bytes(40 * 40 * 3), 40, 40, size=20)
         assert (meta.pad_left, meta.pad_top) == (0.0, 0.0)
         assert meta.scale == pytest.approx(0.5)
 
-    def test_output_is_chw_float_in_unit_range(self):
+    @staticmethod
+    def test_output_is_chw_float_in_unit_range():
         tensor, _ = letterbox(random_pixels(20, 12, 3, seed=1), 20, 12, size=16)
         assert len(tensor) == 3 * 16 * 16
         assert all(0.0 <= value <= 1.0 for value in tensor)
 
-    def test_padding_uses_the_requested_fill(self):
+    @staticmethod
+    def test_padding_uses_the_requested_fill():
         # A 32x8 source at size 16 leaves padded rows top and bottom.
         tensor, meta = letterbox(bytes(32 * 8 * 3), 32, 8, size=16, pad_value=0.25)
         assert meta.pad_top > 0
         assert tensor[0] == pytest.approx(0.25)  # first row is padding
 
-    def test_grayscale_is_broadcast_to_three_channels(self):
+    @staticmethod
+    def test_grayscale_is_broadcast_to_three_channels():
         pixels = random_pixels(8, 8, 1, seed=2)
         tensor, _ = letterbox(pixels, 8, 8, channels=1, size=8)
         plane = 8 * 8
         assert tensor[:plane] == tensor[plane:2 * plane] == tensor[2 * plane:]
 
-    def test_uniform_image_survives_the_round_trip(self):
+    @staticmethod
+    def test_uniform_image_survives_the_round_trip():
         # Every pixel 128 -> every non-padded output value 128/255.
         tensor, meta = letterbox(bytes([128]) * (16 * 16 * 3), 16, 16, size=8)
         assert all(value == pytest.approx(128 / 255, abs=1e-6) for value in tensor)
@@ -91,25 +98,30 @@ class TestValidation:
         "width,height,size",
         [(0, 10, 8), (10, 0, 8), (10, 10, 0), (-4, 10, 8)],
     )
-    def test_rejects_non_positive_dimensions(self, width, height, size):
+    @staticmethod
+    def test_rejects_non_positive_dimensions(width, height, size):
         with pytest.raises(DataError):
             letterbox(bytes(max(width, 1) * max(height, 1) * 3), width, height, size=size)
 
-    def test_rejects_unsupported_channel_counts(self):
+    @staticmethod
+    def test_rejects_unsupported_channel_counts():
         with pytest.raises(DataError):
             letterbox(bytes(4 * 4 * 4), 4, 4, channels=4, size=4)
 
-    def test_rejects_a_short_pixel_buffer(self):
+    @staticmethod
+    def test_rejects_a_short_pixel_buffer():
         with pytest.raises(DataError):
             letterbox(bytes(10), 8, 8, size=8)
 
-    def test_rejects_a_degenerate_meta_on_inverse(self):
+    @staticmethod
+    def test_rejects_a_degenerate_meta_on_inverse():
         with pytest.raises(DataError):
             unletterbox_boxes([[0, 0, 1, 1]], LetterboxMeta(0.0, 0.0, 0.0, 10, 10))
 
 
 class TestInverseMapping:
-    def test_maps_the_full_frame_back_to_the_original(self):
+    @staticmethod
+    def test_maps_the_full_frame_back_to_the_original():
         _, meta = letterbox(bytes(128 * 96 * 3), 128, 96, size=64)
         boxed = [[
             meta.pad_left, meta.pad_top,
@@ -117,17 +129,20 @@ class TestInverseMapping:
         ]]
         assert unletterbox_boxes(boxed, meta)[0] == pytest.approx([0, 0, 128, 96], abs=1e-3)
 
-    def test_clamps_boxes_to_the_image_bounds(self):
+    @staticmethod
+    def test_clamps_boxes_to_the_image_bounds():
         meta = LetterboxMeta(scale=0.5, pad_left=0.0, pad_top=8.0, width=128, height=96)
         # A box running off every edge must come back inside the image.
         result = unletterbox_boxes([[-50.0, -50.0, 500.0, 500.0]], meta)[0]
         assert result == pytest.approx([0.0, 0.0, 128.0, 96.0])
 
-    def test_empty_input_returns_empty(self):
+    @staticmethod
+    def test_empty_input_returns_empty():
         meta = LetterboxMeta(0.5, 0.0, 0.0, 10, 10)
         assert unletterbox_boxes([], meta) == []
 
-    def test_round_trips_an_interior_box(self):
+    @staticmethod
+    def test_round_trips_an_interior_box():
         _, meta = letterbox(bytes(200 * 100 * 3), 200, 100, size=64)
         original = [[20.0, 30.0, 90.0, 80.0]]
         boxed = [[
@@ -163,20 +178,23 @@ class TestNativeParity:
     ]
 
     @pytest.mark.parametrize("width,height,size,channels", CASES)
-    def test_pixels_match_the_reference(self, width, height, size, channels):
+    @staticmethod
+    def test_pixels_match_the_reference(width, height, size, channels):
         pixels = random_pixels(width, height, channels, seed=width * 31 + height)
         native, _ = letterbox(pixels, width, height, channels=channels, size=size)
         reference, _ = _letterbox_python(pixels, width, height, channels, size, 0.447)
         assert native.tobytes() == reference.tobytes()
 
     @pytest.mark.parametrize("width,height,size,channels", CASES)
-    def test_geometry_matches_the_reference(self, width, height, size, channels):
+    @staticmethod
+    def test_geometry_matches_the_reference(width, height, size, channels):
         pixels = random_pixels(width, height, channels, seed=7)
         _, native_meta = letterbox(pixels, width, height, channels=channels, size=size)
         _, reference_meta = _letterbox_python(pixels, width, height, channels, size, 0.447)
         assert native_meta == reference_meta
 
-    def test_inverse_mapping_matches_the_reference(self):
+    @staticmethod
+    def test_inverse_mapping_matches_the_reference():
         meta = LetterboxMeta(scale=0.375, pad_left=3.0, pad_top=11.0, width=90, height=70)
         boxes = [[4.0, 12.0, 40.0, 44.0], [-5.0, 0.0, 900.0, 900.0], [0.0, 0.0, 0.0, 0.0]]
         native = unletterbox_boxes(boxes, meta)

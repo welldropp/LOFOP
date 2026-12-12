@@ -28,14 +28,16 @@ def tiny_model():
 
 
 class TestArgumentValidation:
-    def test_int8_requires_calibration(self, tmp_path):
+    @staticmethod
+    def test_int8_requires_calibration(tmp_path):
         with pytest.raises(LofopError, match="calibration"):
             export_tensorrt(
                 tiny_model(), tmp_path / "m.engine", image_size=IMAGE_SIZE,
                 int8=True, calibration_inputs=None,
             )
 
-    def test_build_from_missing_onnx(self, tmp_path):
+    @staticmethod
+    def test_build_from_missing_onnx(tmp_path):
         if not HAVE_TENSORRT:
             pytest.skip("tensorrt not installed")
         with pytest.raises(LofopError, match="not found"):
@@ -44,7 +46,8 @@ class TestArgumentValidation:
 
 @pytest.mark.skipif(HAVE_TENSORRT, reason="exercises the no-TensorRT path")
 class TestWithoutTensorRT:
-    def test_export_produces_onnx_then_fails_clearly(self, tmp_path):
+    @staticmethod
+    def test_export_produces_onnx_then_fails_clearly(tmp_path):
         engine = tmp_path / "model.engine"
         with pytest.raises(LofopError, match="TensorRT is not installed"):
             export_tensorrt(
@@ -55,7 +58,8 @@ class TestWithoutTensorRT:
         # and is reusable even though the engine build could not proceed.
         assert (tmp_path / "model.onnx").is_file()
 
-    def test_build_engine_reports_missing_dependency(self, tmp_path):
+    @staticmethod
+    def test_build_engine_reports_missing_dependency(tmp_path):
         onnx = tmp_path / "m.onnx"
         onnx.write_bytes(b"not a real onnx")  # never parsed; import fails first
         with pytest.raises(LofopError, match="TensorRT is not installed"):
@@ -64,6 +68,7 @@ class TestWithoutTensorRT:
 
 @pytest.mark.skipif(not HAVE_TENSORRT, reason="requires TensorRT + CUDA GPU")
 class TestWithTensorRT:
-    def test_fp32_engine_builds(self, tmp_path):
+    @staticmethod
+    def test_fp32_engine_builds(tmp_path):
         engine = export_tensorrt(tiny_model(), tmp_path / "m.engine", image_size=IMAGE_SIZE)
         assert engine.is_file() and engine.stat().st_size > 0

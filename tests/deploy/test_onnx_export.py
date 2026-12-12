@@ -28,17 +28,20 @@ def exported(model, tmp_path_factory):
 
 
 class TestExport:
-    def test_file_written_and_verified(self, exported):
+    @staticmethod
+    def test_file_written_and_verified(exported):
         assert exported.is_file() and exported.stat().st_size > 1000
 
-    def test_wrapper_output_shapes(self, model):
+    @staticmethod
+    def test_wrapper_output_shapes(model):
         boxes, scores = DenseExportWrapper(model)(torch.randn(1, 3, IMAGE_SIZE, IMAGE_SIZE))
         locations = (8 * 8) + (4 * 4) + (2 * 2)  # 64px input over strides 8/16/32
         assert boxes.shape == (1, locations, 4)
         assert scores.shape == (1, locations, 3)
         assert (scores >= 0).all() and (scores <= 1).all()
 
-    def test_ort_matches_torch(self, model, exported):
+    @staticmethod
+    def test_ort_matches_torch(model, exported):
         example = torch.randn(1, 3, IMAGE_SIZE, IMAGE_SIZE)
         with torch.inference_mode():
             torch_boxes, torch_scores = DenseExportWrapper(model)(example)
@@ -49,7 +52,8 @@ class TestExport:
         assert float((torch_boxes - torch.from_numpy(ort_boxes)).abs().max()) < 1e-4
         assert float((torch_scores - torch.from_numpy(ort_scores)).abs().max()) < 1e-4
 
-    def test_verification_catches_divergence(self, model, tmp_path):
+    @staticmethod
+    def test_verification_catches_divergence(model, tmp_path):
         from lofop.core.exceptions import LofopError
         from lofop.deploy.onnx_export import verify_onnx
 
@@ -61,7 +65,8 @@ class TestExport:
                 torch.randn(1, 3, IMAGE_SIZE, IMAGE_SIZE), tolerance=-1.0,
             )
 
-    def test_dynamic_export_runs_at_unseen_sizes(self, model, tmp_path):
+    @staticmethod
+    def test_dynamic_export_runs_at_unseen_sizes(model, tmp_path):
         # Dynamic export is verified internally at two sizes; here we also run
         # a third, unseen resolution and assert the point count tracks it.
         path = tmp_path / "dynamic.onnx"
@@ -76,7 +81,8 @@ class TestExport:
 
 
 class TestPostprocess:
-    def test_thresholds_and_nms(self):
+    @staticmethod
+    def test_thresholds_and_nms():
         boxes = [[0, 0, 10, 10], [1, 1, 11, 11], [50, 50, 60, 60], [80, 80, 90, 90]]
         scores = [
             [0.9, 0.0], [0.8, 0.0],   # same class, overlapping: second suppressed
@@ -88,11 +94,13 @@ class TestPostprocess:
         assert result.labels == [0, 1]
         assert result.scores == [0.9, 0.7]
 
-    def test_empty_input(self):
+    @staticmethod
+    def test_empty_input():
         result = postprocess_dense([], [], score_threshold=0.25)
         assert len(result) == 0
 
-    def test_end_to_end_with_ort(self, exported):
+    @staticmethod
+    def test_end_to_end_with_ort(exported):
         session = onnxruntime.InferenceSession(
             str(exported), providers=["CPUExecutionProvider"]
         )

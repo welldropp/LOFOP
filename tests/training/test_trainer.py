@@ -29,7 +29,8 @@ def data(tmp_path_factory):
 
 
 class TestTrainer:
-    def test_fit_learns_checkpoints_and_events(self, data, tmp_path):
+    @staticmethod
+    def test_fit_learns_checkpoints_and_events(data, tmp_path):
         train_ds, val_ds = data
         bus = EventBus()
         seen = {"epochs": [], "checkpoints": 0}
@@ -52,7 +53,8 @@ class TestTrainer:
         assert (tmp_path / "run" / "best.pt").is_file()
         assert metrics is not None and 0.0 <= metrics.map50 <= 1.0
 
-    def test_resume_restores_epoch_and_weights(self, data, tmp_path):
+    @staticmethod
+    def test_resume_restores_epoch_and_weights(data, tmp_path):
         train_ds, _ = data
         torch.manual_seed(0)
         first = Trainer(
