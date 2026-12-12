@@ -173,7 +173,6 @@ def nms(
             keep_scores = c_scores
         keep = (ctypes.c_int32 * n)()
         kept = lib.lofop_nms(c_boxes, c_scores, n, float(iou_threshold), int(max_keep), keep)  # buffers alive through the native call
-        del keep_boxes, keep_scores
         return list(keep[:kept])
     if hasattr(boxes, "tolist"):
         boxes, scores = boxes.tolist(), [float(s) for s in scores]
