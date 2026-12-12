@@ -81,12 +81,16 @@ class TestLazyOptionalDependencies:
         # even on a developer machine that happens to have numpy installed.
         script = (
             "import sys\n"
+            # A PEP 451 finder (find_spec): the legacy find_module/load_module
+            # protocol is ignored by the import system from Python 3.12 on,
+            # which silently let numpy through and failed this test.
             "class Block:\n"
-            "    def find_module(self, name, path=None):\n"
-            "        return self if name.split('.')[0] == 'numpy' else None\n"
-            "    def load_module(self, name):\n"
-            "        raise ImportError('numpy blocked for this test')\n"
+            "    def find_spec(self, name, path=None, target=None):\n"
+            "        if name.split('.')[0] == 'numpy':\n"
+            "            raise ImportError('numpy blocked for this test')\n"
+            "        return None\n"
             "sys.meta_path.insert(0, Block())\n"
+            "assert 'numpy' not in sys.modules\n"
             "import lofop.tracking\n"
             "from lofop.tracking import associate\n"
             "assert associate([[0,0,10,10]], [[1,1,11,11]])[0] == [(0, 0)]\n"
@@ -97,6 +101,47 @@ class TestLazyOptionalDependencies:
             "    assert 'lofop[tracking]' in str(exc), str(exc)\n"
             "else:\n"
             "    raise AssertionError('expected a LofopError naming the extra')\n"
+            "print('ok')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script], cwd=PROJECT_ROOT,
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "ok" in result.stdout
+
+    @pytest.mark.parametrize(
+        "statement, feature",
+        [
+            ("from lofop import Detector", "lofop.Detector"),
+            ("import lofop.sdk", "lofop.Detector"),
+            ("import lofop.models", "lofop.models"),
+            ("import lofop.training", "lofop.training"),
+        ],
+    )
+    def test_missing_torch_names_the_extra(self, statement, feature):
+        # Torch is blocked in a subprocess so the guarantee holds even where
+        # torch is installed. The error must name the extra, be a LofopError,
+        # and still be an ImportError for existing `except ImportError` code.
+        script = (
+            "import sys\n"
+            "class Block:\n"
+            "    def find_spec(self, name, path=None, target=None):\n"
+            "        if name.split('.')[0] == 'torch':\n"
+            "            raise ModuleNotFoundError(\"No module named 'torch'\", name='torch')\n"
+            "        return None\n"
+            "sys.meta_path.insert(0, Block())\n"
+            "from lofop.core.exceptions import DependencyError, LofopError\n"
+            "try:\n"
+            f"    {statement}\n"
+            "except DependencyError as exc:\n"
+            "    assert isinstance(exc, LofopError) and isinstance(exc, ImportError)\n"
+            "    assert 'pip install \"lofop[models]\"' in str(exc), str(exc)\n"
+            f"    assert {feature!r} in str(exc), str(exc)\n"
+            "else:\n"
+            "    raise AssertionError('expected a DependencyError')\n"
+            "import lofop\n"
+            "from lofop.runtime import Detector  # torch-free path still works\n"
             "print('ok')\n"
         )
         result = subprocess.run(

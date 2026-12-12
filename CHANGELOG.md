@@ -17,8 +17,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   now shift each class into a band sized to the boxes themselves, numbered
   by the class's rank among those present and computed in float64, and the
   paths hand the kernel bit-identical coordinates.
+- `from lofop import Detector` (and `import lofop.models` /
+  `lofop.training`) without PyTorch now raises `DependencyError` naming
+  `pip install "lofop[models]"` and pointing at the torch-free
+  `lofop.runtime.Detector`, instead of a bare `ModuleNotFoundError`.
+- The C++ SDK reported version 1.2.1 (`lofop_version()`, CMake project);
+  it now matches the package at 1.2.2.
+- The numpy-blocking dependency-hygiene test used the
+  `find_module`/`load_module` import protocol, which Python 3.12 dropped, so
+  it failed on 3.12+. It now uses a `find_spec` finder.
 
 ### Added
+- `lofop.core.DependencyError` (a `LofopError` and an `ImportError`) and
+  `missing_dependency()`, the standard missing-extra error.
+- `scripts/check_version_sync.py` also checks `cpp/CMakeLists.txt` and
+  `lofop::kVersion`, so the C++ SDK version cannot drift again.
 - `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
   to make `soft_nms` class-aware).
 

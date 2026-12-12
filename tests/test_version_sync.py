@@ -23,3 +23,15 @@ def test_versions_agree():
 def test_check_passes():
     module = _load_script()
     assert module.main() == 0
+
+
+def test_cpp_sdk_versions_agree():
+    module = _load_script()
+    assert module._cmake_version() == module._cpp_header_version() == __version__
+
+
+def test_mismatch_is_reported(monkeypatch, capsys):
+    module = _load_script()
+    monkeypatch.setattr(module, "_cpp_header_version", lambda: "0.0.0")
+    assert module.main() == 1
+    assert "cpp/include/lofop/lofop.hpp : 0.0.0" in capsys.readouterr().err

@@ -1,6 +1,15 @@
 """LOFOP training subsystem: torch data bridge, trainer, EMA, checkpoints,
 and detection evaluation. Requires the ``lofop[models]`` extra (PyTorch)."""
 
+from lofop.core.exceptions import missing_dependency
+
+try:
+    import torch  # noqa: F401  (checked first so a missing extra gets a clear error)
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    raise missing_dependency("PyTorch", "models", feature="lofop.training") from exc
+
 from lofop.training.checkpoint import CheckpointManager
 from lofop.training.ema import ModelEMA
 from lofop.training.evaluator import DetectionMetrics, evaluate_detections

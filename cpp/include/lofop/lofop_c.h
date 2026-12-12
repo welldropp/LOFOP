@@ -78,7 +78,7 @@ int32_t lofop_detector_input_size(const lofop_detector* detector);
 /* Message describing the most recent failure on this thread; never NULL. */
 const char* lofop_last_error(void);
 
-/* SDK version string, e.g. "1.2.1". */
+/* SDK version string, e.g. "1.2.2"; always equals the Python package version. */
 const char* lofop_version(void);
 
 /* Non-zero when this build can load .onnx files by path. */

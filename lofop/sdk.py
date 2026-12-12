@@ -24,7 +24,15 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Union
 
-import torch
+from lofop.core.exceptions import missing_dependency
+
+try:
+    import torch  # checked first so a missing extra gets a clear error
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    raise missing_dependency("PyTorch", "models", feature="lofop.Detector") from exc
+
 from PIL import Image
 
 import lofop.models  # noqa: F401  (registers model components)

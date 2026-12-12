@@ -99,7 +99,13 @@ raises `LofopError` telling you the exact install command:
 >>> lofop.tracking.LofopTracker()
 LofopError: LOFOP tracking needs numpy for its motion model.
 Install the tracking extra:  pip install "lofop[tracking]"
+>>> from lofop import Detector     # without PyTorch
+DependencyError: lofop.Detector needs PyTorch, which is not installed. Install it with:
+pip install "lofop[models]"  (for deployment without PyTorch, use lofop.runtime.Detector)
 ```
+
+`DependencyError` is also an `ImportError`, so an existing `except ImportError` around an
+optional import keeps working.
 
 Optionally, compile the native ops for a 20&ndash;200&times; speedup on box operations. It is
 never required &mdash; there is a pure-Python fallback that produces identical results:
@@ -1286,8 +1292,9 @@ RUN pip install lofop && \
 
 ## 23. Troubleshooting
 
-**`LofopError: ... pip install "lofop[tracking]"`**
-Working as designed. Install the named extra.
+**`LofopError: ... pip install "lofop[tracking]"`** or **`DependencyError: ... pip install "lofop[models]"`**
+Working as designed. Install the named extra (or, for serving only, use the torch-free
+`lofop.runtime.Detector`).
 
 **`Unknown model 'lofop-detect-x'`**
 The error lists every valid variant. See chapter 5.
@@ -1393,7 +1400,8 @@ Preprocessing helpers live in `lofop.ops.preprocess`: `letterbox`,
 ### Exceptions
 
 All inherit from `LofopError` and carry a `context` dict: `ModelError`, `DataError`,
-`ConfigError`, `RegistryError`, `BuildError`.
+`ConfigError`, `RegistryError`, `BuildError`, and `DependencyError` (a missing extra;
+also an `ImportError`).
 
 ```python
 from lofop import LofopError

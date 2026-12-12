@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Fail if the package version is not consistent across its sources.
 
-The version lives in two places that must agree: ``lofop/version.py`` (the
-runtime source of truth, exposed as ``lofop.__version__``) and the
+The version lives in four places that must agree: ``lofop/version.py`` (the
+runtime source of truth, exposed as ``lofop.__version__``), the
 ``[project].version`` field in ``pyproject.toml`` (what the built wheel
-reports). This check keeps a release from shipping with a mismatch. Run it
-locally or in CI; it exits non-zero and prints the mismatch on failure.
+reports), and, for the C++ SDK, ``project(... VERSION ...)`` in
+``cpp/CMakeLists.txt`` and ``lofop::kVersion`` in ``cpp/include/lofop/lofop.hpp``
+(what ``lofop_version()`` returns). This check keeps a release from shipping
+with a mismatch. Run it locally or in CI; it exits non-zero and prints the
+mismatch on failure.
 """
 
 from __future__ import annotations
@@ -39,18 +42,40 @@ def _pyproject_version() -> str:
     return tomllib.loads(text)["project"]["version"]
 
 
+def _search(relative: str, pattern: str) -> str:
+    text = (ROOT / relative).read_text(encoding="utf-8")
+    match = re.search(pattern, text)
+    if not match:
+        raise SystemExit(f"could not find the version in {relative}")
+    return match.group(1)
+
+
+def _cmake_version() -> str:
+    return _search("cpp/CMakeLists.txt", r"project\(\s*lofop\s+VERSION\s+([0-9][^\s)]*)")
+
+
+def _cpp_header_version() -> str:
+    return _search("cpp/include/lofop/lofop.hpp", r'kVersion\s*=\s*"([^"]+)"')
+
+
+def collect() -> dict[str, str]:
+    """Every version source, keyed by where it lives."""
+    return {
+        "lofop/version.py": _version_py(),
+        "pyproject.toml": _pyproject_version(),
+        "cpp/CMakeLists.txt": _cmake_version(),
+        "cpp/include/lofop/lofop.hpp": _cpp_header_version(),
+    }
+
+
 def main() -> int:
-    runtime = _version_py()
-    packaged = _pyproject_version()
-    if runtime != packaged:
-        print(
-            "version mismatch:\n"
-            f"  lofop/version.py : {runtime}\n"
-            f"  pyproject.toml   : {packaged}",
-            file=sys.stderr,
-        )
+    versions = collect()
+    if len(set(versions.values())) != 1:
+        width = max(len(source) for source in versions)
+        lines = "\n".join(f"  {source:<{width}} : {value}" for source, value in versions.items())
+        print(f"version mismatch:\n{lines}", file=sys.stderr)
         return 1
-    print(f"version OK: {runtime}")
+    print(f"version OK: {versions['lofop/version.py']}")
     return 0
 
 
