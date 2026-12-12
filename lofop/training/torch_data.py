@@ -1,10 +1,14 @@
 """Bridge from the canonical LOFOP dataset model to PyTorch training data.
 
 `DetectionTorchDataset` wraps a :class:`lofop.data.Dataset`: it loads images
-with Pillow, resizes to a square training resolution (aspect distortion is
-accepted in v1 -- letterboxing is a planned refinement), scales boxes to
-match, and optionally applies horizontal-flip augmentation. Tensors only;
-no numpy dependency.
+with Pillow, letterboxes them to a square training resolution with the same
+kernel every inference path uses (:func:`lofop.ops.letterbox`), maps boxes,
+masks and keypoints through the same geometry, and optionally applies
+augmentation.
+
+Training and serving therefore see identical pixels: a model trained here,
+run through :meth:`lofop.Detector.predict`, :class:`lofop.runtime.Detector` or
+the C++ SDK, gets bit-identical input tensors for the same image.
 """
 
 from __future__ import annotations
@@ -12,12 +16,20 @@ from __future__ import annotations
 import random
 
 import torch
+import torch.nn.functional as F
 from PIL import Image, ImageDraw
 from torch import Tensor
 from torch.utils.data import Dataset as TorchDataset
 
 from lofop.core.exceptions import DataError
 from lofop.data.dataset import Dataset, Sample
+from lofop.ops.native import load_native
+from lofop.ops.preprocess import (
+    DEFAULT_PAD_VALUE,
+    LetterboxMeta,
+    letterbox,
+    letterbox_geometry,
+)
 from lofop.training.augment import color_jitter, horizontal_flip, mosaic
 
 
@@ -28,12 +40,83 @@ def image_to_tensor(image: Image.Image) -> Tensor:
     return data.reshape(rgb.height, rgb.width, 3).permute(2, 0, 1).float() / 255.0
 
 
+def _exact_kernel_available() -> bool:
+    """True when letterbox runs the C++ kernel or its NumPy replica.
+
+    Without either, the only exact path left is the pure Python reference,
+    which is far too slow for training-sized images; :func:`letterbox_image`
+    then falls back to :func:`letterbox_tensor` (same geometry, torch
+    resampling in float32).
+    """
+    lib = load_native()
+    if lib is not None and hasattr(lib, "lofop_letterbox"):
+        return True
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def letterbox_image(
+    image: Image.Image, size: int, *, pad_value: float = DEFAULT_PAD_VALUE
+) -> tuple[Tensor, LetterboxMeta]:
+    """Letterbox a PIL image into a ``(3, size, size)`` float tensor.
+
+    Runs :func:`lofop.ops.letterbox` -- the exact transform
+    :class:`lofop.runtime.Detector` and the C++ SDK apply -- and views its
+    float32 output as a tensor without copying.
+
+    Returns:
+        ``(tensor, meta)``: the CHW tensor in ``[0, 1]`` and the geometry
+        needed to map coordinates in either direction.
+    """
+    rgb = image.convert("RGB")
+    if not _exact_kernel_available():
+        return letterbox_tensor(image_to_tensor(rgb), size, pad_value=pad_value)
+    data, meta = letterbox(rgb.tobytes(), rgb.width, rgb.height, size=size,
+                           pad_value=pad_value)
+    return torch.frombuffer(data, dtype=torch.float32).reshape(3, size, size), meta
+
+
+def letterbox_tensor(
+    tensor: Tensor, size: int, *, pad_value: float = DEFAULT_PAD_VALUE
+) -> tuple[Tensor, LetterboxMeta]:
+    """Letterbox a CHW float tensor in ``[0, 1]`` (for callers holding tensors).
+
+    Uses the kernel's geometry (:func:`lofop.ops.letterbox_geometry`) and its
+    sampling convention -- bilinear, pixel centres mapped through the scale,
+    edges clamped -- via ``F.interpolate(align_corners=False)``, so the result
+    matches :func:`letterbox_image` to float32 rounding. Pass 8-bit images as
+    PIL images or paths when bit-exact parity with the deployment runtimes
+    matters.
+    """
+    tensor = tensor[0] if tensor.ndim == 4 else tensor
+    channels, height, width = tensor.shape
+    scale, new_w, new_h, pad_left, pad_top = letterbox_geometry(int(width), int(height), size)
+    if (new_h, new_w) != (height, width):
+        tensor = F.interpolate(
+            tensor.unsqueeze(0).float(), size=(new_h, new_w), mode="bilinear",
+            align_corners=False,
+        )[0]
+    canvas = torch.full((3, size, size), pad_value, dtype=torch.float32, device=tensor.device)
+    canvas[:, pad_top:pad_top + new_h, pad_left:pad_left + new_w] = tensor.expand(
+        3, new_h, new_w
+    ) if channels == 1 else tensor
+    return canvas, LetterboxMeta(scale, float(pad_left), float(pad_top), int(width), int(height))
+
+
+def _to_letterbox(x: float, y: float, meta: LetterboxMeta) -> tuple[float, float]:
+    """Map an original-image point into letterboxed pixels."""
+    return x * meta.scale + meta.pad_left, y * meta.scale + meta.pad_top
+
+
 class DetectionTorchDataset(TorchDataset):
     """Torch-facing view of a canonical detection dataset.
 
     Args:
         dataset: Canonical dataset (its ``image_root`` must resolve files).
-        image_size: Square side length images are resized to.
+        image_size: Side of the square, letterboxed training input.
         augment: Apply random horizontal flip (training) or nothing (eval).
         flip_probability: Chance of the horizontal flip when augmenting.
         strong_augment: Additionally apply mosaic (probability
@@ -46,13 +129,13 @@ class DetectionTorchDataset(TorchDataset):
             instance masks rasterized from each annotation's polygons (or its
             box when polygons are absent). For ``LofopSegment`` training.
         include_keypoints: Add ``"keypoints"`` targets -- (M, K, 3)
-            ``(x, y, visibility)`` in resized pixels (annotations without
+            ``(x, y, visibility)`` in letterboxed pixels (annotations without
             keypoints get all-zero rows). For ``LofopPose`` training.
             Disables the horizontal flip, which would need left/right
             keypoint-pair swapping.
 
     ``__getitem__`` returns ``(image, target)`` where ``image`` is (3, S, S)
-    and ``target`` is ``{"boxes": (M, 4) xyxy in resized pixels, "labels":
+    and ``target`` is ``{"boxes": (M, 4) xyxy in letterboxed pixels, "labels":
     (M,) contiguous class indices}`` plus any requested extras.
     """
 
@@ -86,14 +169,14 @@ class DetectionTorchDataset(TorchDataset):
         return len(self.dataset.samples)
 
     def __getitem__(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
-        image, boxes, labels = self._load_scaled(index)
+        image, boxes, labels, meta = self._load_letterboxed(index)
         if self.include_masks or self.include_keypoints:
             sample = self.dataset.samples[index]
             target: dict[str, Tensor] = {"boxes": boxes, "labels": labels}
             if self.include_masks:
-                target["masks"] = self._instance_masks(sample)
+                target["masks"] = self._instance_masks(sample, meta)
             if self.include_keypoints:
-                target["keypoints"] = self._scaled_keypoints(sample)
+                target["keypoints"] = self._scaled_keypoints(sample, meta)
             flip = (
                 self.augment and not self.include_keypoints
                 and random.random() < self.flip_probability
@@ -107,46 +190,48 @@ class DetectionTorchDataset(TorchDataset):
             if random.random() < self.mosaic_probability:
                 others = [random.randrange(len(self)) for _ in range(3)]
                 items = [(image, boxes, labels)]
-                items += [self._load_scaled(i) for i in others]
+                items += [self._load_letterboxed(i)[:3] for i in others]
                 image, boxes, labels = mosaic(items, self.image_size)
             image = color_jitter(image)
         if self.augment and random.random() < self.flip_probability:
             image, boxes = horizontal_flip(image, boxes, self.image_size)
         return image, {"boxes": boxes, "labels": labels}
 
-    def _load_scaled(self, index: int) -> tuple[Tensor, Tensor, Tensor]:
+    def _load_letterboxed(self, index: int) -> tuple[Tensor, Tensor, Tensor, LetterboxMeta]:
         sample = self.dataset.samples[index]
         path = self.dataset.image_path(sample)
         try:
             with Image.open(path) as img:
-                image = image_to_tensor(
-                    img.resize((self.image_size, self.image_size), Image.BILINEAR)
-                )
+                image, meta = letterbox_image(img, self.image_size)
         except OSError as exc:
             raise DataError(f"Cannot load image: {exc}", context={"path": str(path)}) from exc
-        boxes, labels = self._scaled_targets(sample)
-        return image, boxes, labels
+        boxes, labels = self._scaled_targets(sample, meta)
+        return image, boxes, labels, meta
 
-    def _scaled_targets(self, sample: Sample) -> tuple[Tensor, Tensor]:
+    def _scaled_targets(self, sample: Sample, meta: LetterboxMeta) -> tuple[Tensor, Tensor]:
         if not sample.annotations:
             return torch.zeros((0, 4)), torch.zeros((0,), dtype=torch.long)
-        scale_x = self.image_size / sample.width
-        scale_y = self.image_size / sample.height
-        boxes = torch.tensor(
-            [[b.bbox[0] * scale_x, b.bbox[1] * scale_y, b.bbox[2] * scale_x, b.bbox[3] * scale_y]
-             for b in sample.annotations],
-            dtype=torch.float32,
-        )
+        rows = []
+        for ann in sample.annotations:
+            x1, y1 = _to_letterbox(ann.bbox[0], ann.bbox[1], meta)
+            x2, y2 = _to_letterbox(ann.bbox[2], ann.bbox[3], meta)
+            rows.append([x1, y1, x2, y2])
+        boxes = torch.tensor(rows, dtype=torch.float32)
         labels = torch.tensor(
             [self.class_index[b.category_id] for b in sample.annotations], dtype=torch.long
         )
         return boxes, labels
 
-    def _instance_masks(self, sample: Sample) -> Tensor:
-        # Rasterized at the model's mask (prototype) resolution, stride 4.
+    def _instance_masks(self, sample: Sample, meta: LetterboxMeta) -> Tensor:
+        # Rasterized at the model's mask (prototype) resolution, stride 4,
+        # through the same letterbox geometry as the image.
         mask_size = self.image_size // 4
-        scale_x = mask_size / sample.width
-        scale_y = mask_size / sample.height
+        ratio = mask_size / self.image_size
+
+        def to_mask(x: float, y: float) -> tuple[float, float]:
+            lx, ly = _to_letterbox(x, y, meta)
+            return lx * ratio, ly * ratio
+
         masks = []
         for ann in sample.annotations:
             canvas = Image.new("L", (mask_size, mask_size), 0)
@@ -154,23 +239,21 @@ class DetectionTorchDataset(TorchDataset):
             if ann.segmentation:
                 for polygon in ann.segmentation:
                     points = [
-                        (polygon[i] * scale_x, polygon[i + 1] * scale_y)
+                        to_mask(polygon[i], polygon[i + 1])
                         for i in range(0, len(polygon) - 1, 2)
                     ]
                     if len(points) >= 3:
                         draw.polygon(points, fill=1)
             else:  # box-only annotation: the box itself is the best mask known
                 x1, y1, x2, y2 = ann.bbox
-                draw.rectangle(
-                    [x1 * scale_x, y1 * scale_y, x2 * scale_x, y2 * scale_y], fill=1
-                )
+                draw.rectangle([*to_mask(x1, y1), *to_mask(x2, y2)], fill=1)
             data = torch.frombuffer(bytearray(canvas.tobytes()), dtype=torch.uint8)
             masks.append(data.reshape(mask_size, mask_size).float())
         if not masks:
             return torch.zeros((0, mask_size, mask_size))
         return torch.stack(masks)
 
-    def _scaled_keypoints(self, sample: Sample) -> Tensor:
+    def _scaled_keypoints(self, sample: Sample, meta: LetterboxMeta) -> Tensor:
         counts = {len(a.keypoints) for a in sample.annotations if a.keypoints}
         if len(counts) > 1:
             raise DataError(
@@ -180,13 +263,15 @@ class DetectionTorchDataset(TorchDataset):
         num_kp = counts.pop() if counts else 0
         if num_kp == 0:
             return torch.zeros((len(sample.annotations), 0, 3))
-        scale_x = self.image_size / sample.width
-        scale_y = self.image_size / sample.height
         rows = []
         for ann in sample.annotations:
             if ann.keypoints:
+                # Unlabelled keypoints (visibility 0) stay at the origin: they
+                # are placeholders, not positions, and must not be shifted
+                # into the image by the padding offset.
                 rows.append([
-                    [x * scale_x, y * scale_y, float(v)] for x, y, v in ann.keypoints
+                    [*_to_letterbox(x, y, meta), float(v)] if v > 0 else [0.0, 0.0, 0.0]
+                    for x, y, v in ann.keypoints
                 ])
             else:
                 rows.append([[0.0, 0.0, 0.0]] * num_kp)

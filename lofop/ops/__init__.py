@@ -16,10 +16,18 @@ from lofop.ops.boxes import (
     soft_nms,
 )
 from lofop.ops.native import backend, build_native, find_library, load_native, load_native_cuda
-from lofop.ops.preprocess import LetterboxMeta, letterbox, unletterbox_boxes
+from lofop.ops.preprocess import (
+    DEFAULT_PAD_VALUE,
+    LetterboxMeta,
+    letterbox,
+    letterbox_geometry,
+    nonempty_boxes,
+    unletterbox_boxes,
+)
 
 __all__ = [
     "iou_matrix", "nms", "batched_nms", "class_offset_boxes", "soft_nms", "decode_dense",
-    "letterbox", "unletterbox_boxes", "LetterboxMeta",
+    "letterbox", "letterbox_geometry", "unletterbox_boxes", "nonempty_boxes",
+    "LetterboxMeta", "DEFAULT_PAD_VALUE",
     "backend", "build_native", "find_library", "load_native", "load_native_cuda",
 ]

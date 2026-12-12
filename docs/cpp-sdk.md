@@ -50,11 +50,33 @@ distinct classes present, all in double precision before the float32 cast.
 Both suites check that same-class duplicates are suppressed for all 80 COCO
 class ids.
 
-The one exception is preprocessing, which additionally has a pure Python
-reference so LOFOP still runs where no compiler exists. That reference is the
-specification, and `tests/ops/test_preprocess.py` asserts the kernel matches it
-to float32 epsilon across upscales, downscales, extreme aspect ratios, and
-grayscale input. If they ever disagree, CI fails.
+Preprocessing additionally has NumPy and pure Python replicas, so LOFOP runs
+where no compiler exists. They repeat the kernel's arithmetic step for step
+(float32 scale, double sampling, float32 rounding and division), and
+`tests/ops/test_preprocess.py` asserts **byte equality** with the kernel
+across upscales, downscales, extreme aspect ratios and grayscale input. Golden
+values for one test image are pinned in both that file and
+`cpp/tests/test_lofop.cpp`. Both builds compile with fused multiply-add off
+(`-ffp-contract=off`, `/fp:precise`), so ARM64 matches x86-64 exactly.
+
+PyTorch training and `lofop.Detector.predict` use the same kernel, so the C++
+SDK sees exactly the input the model was trained on. Every path also drops a
+detection whose box lies entirely in the padding, after mapping it back.
+
+### Cross-language parity test
+
+`tests/test_cross_path_parity.py` exports a model and runs it through
+`lofop.Detector`, `lofop.runtime.Detector` and the C++ SDK. Build the SDK with
+ONNX Runtime and point the test at its dump tool to include the C++ leg:
+
+```bash
+cmake -S cpp -B build -DLOFOP_WITH_ONNXRUNTIME=ON -DONNXRUNTIME_ROOT=/path/to/onnxruntime
+cmake --build build
+LD_LIBRARY_PATH=/path/to/onnxruntime/lib LOFOP_CPP_PARITY_DUMP=build/lofop_parity_dump \
+  python -m pytest tests/test_cross_path_parity.py
+```
+
+CI runs this on every push (the `parity` job).
 
 ## Building
 

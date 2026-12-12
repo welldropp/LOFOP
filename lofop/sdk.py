@@ -43,8 +43,14 @@ from lofop.data.dataset import Dataset
 from lofop.deploy.postprocess import Detections
 from lofop.models.detector import LofopDetect
 from lofop.models.query_detector import LofopQuery
+from lofop.ops.preprocess import (
+    LetterboxMeta,
+    letterbox_geometry,
+    nonempty_boxes,
+    unletterbox_boxes,
+)
 from lofop.registries import HUB
-from lofop.training.torch_data import image_to_tensor
+from lofop.training.torch_data import letterbox_image, letterbox_tensor
 
 _CONFIG_DIR = Path(__file__).resolve().parent / "configs" / "lofop-detect"
 _VARIANTS = (
@@ -116,8 +122,9 @@ class Detector:
             automatically when present.
         class_names: Optional label names, used to attach names to
             predictions; defaults to ``"class_<i>"``.
-        image_size: Inference resolution; images are resized to this square
-            and boxes are mapped back to original coordinates.
+        image_size: Inference resolution. Images are letterboxed to this
+            square -- the same transform training, ``lofop.runtime`` and the
+            C++ SDK use -- and results are mapped back to original pixels.
         device: ``"cpu"`` / ``"cuda"``; auto-selects CUDA when available.
         num_keypoints: Keypoints per instance for pose variants (default 17,
             the COCO person skeleton). Ignored by detection/segmentation
@@ -213,58 +220,46 @@ class Detector:
         return results
 
     def _predict_one(self, source: ImageSource) -> Detections:
-        tensor, (width, height) = self._load_image(source)
+        tensor, meta = self._load_image(source)
         raw = self.model.predict(tensor.unsqueeze(0).to(self.device))[0]
-        scale_x = width / self.image_size
-        scale_y = height / self.image_size
-        boxes = []
-        for x1, y1, x2, y2 in raw["boxes"].cpu().tolist():
-            boxes.append([
-                min(max(x1 * scale_x, 0.0), width),
-                min(max(y1 * scale_y, 0.0), height),
-                min(max(x2 * scale_x, 0.0), width),
-                min(max(y2 * scale_y, 0.0), height),
-            ])
+        # Same inverse geometry, same kernel, same zero-area rule as
+        # lofop.runtime and the C++ SDK.
+        mapped = unletterbox_boxes(raw["boxes"].cpu().tolist(), meta)
+        keep = nonempty_boxes(mapped)
+        boxes = [mapped[i] for i in keep]
+        index = torch.as_tensor(keep, dtype=torch.long)
+        scores = raw["scores"].cpu()[index].tolist()
+        labels = raw["labels"].cpu()[index].tolist()
+        width, height = meta.width, meta.height
+        _, new_w, new_h, pad_left, pad_top = letterbox_geometry(width, height, self.image_size)
         masks = None
-        if "masks" in raw:  # segmentation variant: resize to original pixels
-            masks = raw["masks"].cpu()
-            if masks.shape[0] and (height, width) != masks.shape[-2:]:
+        if "masks" in raw:  # segmentation: crop the padding, resize to original pixels
+            masks = raw["masks"].cpu()[index]
+            if masks.shape[0]:
+                content = masks[:, pad_top:pad_top + new_h, pad_left:pad_left + new_w]
                 masks = torch.nn.functional.interpolate(
-                    masks.unsqueeze(1).float(), size=(height, width), mode="nearest"
+                    content.unsqueeze(1).float(), size=(height, width), mode="nearest"
                 ).squeeze(1) > 0.5
-            elif not masks.shape[0]:
+            else:
                 masks = torch.zeros((0, height, width), dtype=torch.bool)
         keypoints = None
-        if "keypoints" in raw:  # pose variant: map to original pixels
-            keypoints = raw["keypoints"].cpu().clone()
-            keypoints[..., 0] *= scale_x
-            keypoints[..., 1] *= scale_y
+        if "keypoints" in raw:  # pose: undo padding and scale
+            keypoints = raw["keypoints"].cpu()[index].clone()
+            keypoints[..., 0] = (keypoints[..., 0] - meta.pad_left) / meta.scale
+            keypoints[..., 1] = (keypoints[..., 1] - meta.pad_top) / meta.scale
             keypoints = keypoints.tolist()
         return Detections(
-            boxes=boxes,
-            scores=raw["scores"].cpu().tolist(),
-            labels=raw["labels"].cpu().tolist(),
-            masks=masks,
-            keypoints=keypoints,
+            boxes=boxes, scores=scores, labels=labels, masks=masks, keypoints=keypoints,
         )
 
-    def _load_image(self, source: ImageSource) -> tuple[torch.Tensor, tuple[int, int]]:
+    def _load_image(self, source: ImageSource) -> tuple[torch.Tensor, LetterboxMeta]:
+        """Letterbox one input exactly as training and the deployment runtimes do."""
         if isinstance(source, torch.Tensor):
-            tensor = source[0] if source.ndim == 4 else source
-            height, width = tensor.shape[-2:]
-            if (height, width) != (self.image_size, self.image_size):
-                tensor = torch.nn.functional.interpolate(
-                    tensor.unsqueeze(0), size=(self.image_size, self.image_size),
-                    mode="bilinear", align_corners=False,
-                )[0]
-            return tensor, (width, height)
-        image = source if isinstance(source, Image.Image) else Image.open(source)
-        with image:
-            size = image.size
-            resized = image.convert("RGB").resize(
-                (self.image_size, self.image_size), Image.BILINEAR
-            )
-        return image_to_tensor(resized), size
+            return letterbox_tensor(source.detach().cpu(), self.image_size)
+        if isinstance(source, Image.Image):
+            return letterbox_image(source, self.image_size)
+        with Image.open(source) as image:
+            return letterbox_image(image, self.image_size)
 
     def track(
         self,

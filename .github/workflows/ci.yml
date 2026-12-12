@@ -89,6 +89,41 @@ jobs:
       - name: Test
         run: ctest --test-dir build --build-config Release --output-on-failure
 
+  # One exported model through all three inference paths -- PyTorch,
+  # lofop.runtime and the C++ SDK built against the official ONNX Runtime
+  # release -- with tests/test_cross_path_parity.py requiring identical
+  # detections.
+  parity:
+    runs-on: ubuntu-latest
+    env:
+      ORT_VERSION: "1.22.0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install CPU PyTorch
+        run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Install LOFOP with test extras
+        run: python -m pip install -e ".[dev,models,deploy]"
+      - name: Build native C++ ops
+        run: python -c "from lofop.ops import build_native; build_native()"
+      - name: Fetch ONNX Runtime (C++)
+        run: |
+          curl -sSL -o ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
+          tar xzf ort.tgz
+          echo "ORT_ROOT=$PWD/onnxruntime-linux-x64-${ORT_VERSION}" >> "$GITHUB_ENV"
+      - name: Build the C++ SDK with ONNX Runtime
+        run: |
+          cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release -DLOFOP_WITH_ONNXRUNTIME=ON -DONNXRUNTIME_ROOT="$ORT_ROOT"
+          cmake --build build
+          LD_LIBRARY_PATH="$ORT_ROOT/lib" ctest --test-dir build --output-on-failure
+      - name: Cross-path parity (PyTorch / runtime / C++)
+        run: |
+          LD_LIBRARY_PATH="$ORT_ROOT/lib" LOFOP_CPP_PARITY_DUMP="$PWD/build/lofop_parity_dump" \
+            python -m pytest tests/test_cross_path_parity.py -v
+
   package:
     runs-on: ubuntu-latest
     steps:

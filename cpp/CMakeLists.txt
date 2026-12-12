@@ -48,10 +48,13 @@ target_include_directories(lofop PUBLIC
   $<INSTALL_INTERFACE:include>
 )
 
+# No fused multiply-add: the kernels must stay bit-identical to LOFOP's Python
+# references (and to the Python package's own build), which FMA contraction --
+# on by default for ARM64 GCC/Clang -- would break in the last bit.
 if(MSVC)
-  target_compile_options(lofop PRIVATE /W4)
+  target_compile_options(lofop PRIVATE /W4 /fp:precise)
 else()
-  target_compile_options(lofop PRIVATE -Wall -Wextra)
+  target_compile_options(lofop PRIVATE -Wall -Wextra -ffp-contract=off)
 endif()
 
 if(LOFOP_WITH_ONNXRUNTIME)
@@ -94,6 +97,12 @@ if(LOFOP_BUILD_TESTS)
   add_executable(lofop_tests tests/test_lofop.cpp)
   target_link_libraries(lofop_tests PRIVATE lofop)
   add_test(NAME lofop_tests COMMAND lofop_tests)
+  if(LOFOP_WITH_ONNXRUNTIME)
+    # Driven by tests/test_cross_path_parity.py: point LOFOP_CPP_PARITY_DUMP at
+    # the built binary to include the C++ SDK in the Python parity suite.
+    add_executable(lofop_parity_dump tests/parity_dump.cpp)
+    target_link_libraries(lofop_parity_dump PRIVATE lofop)
+  endif()
 endif()
 
 if(LOFOP_BUILD_EXAMPLES)
