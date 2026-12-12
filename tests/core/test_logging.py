@@ -20,7 +20,8 @@ def reset_logging_state():
 
 
 class TestGetLogger:
-    def test_namespacing(self):
+    @staticmethod
+    def test_namespacing():
         assert get_logger().name == "lofop"
         assert get_logger("lofop").name == "lofop"
         assert get_logger("data.loader").name == "lofop.data.loader"
@@ -28,27 +29,32 @@ class TestGetLogger:
 
 
 class TestConfigureLogging:
-    def test_idempotent_without_force(self):
+    @staticmethod
+    def test_idempotent_without_force():
         logger = configure_logging(level="DEBUG", use_rich=False)
         count = len(logger.handlers)
         configure_logging(use_rich=False)
         assert len(logger.handlers) == count
         assert logger.level == logging.DEBUG
 
-    def test_force_reconfigures(self):
+    @staticmethod
+    def test_force_reconfigures():
         configure_logging(level="INFO", use_rich=False)
         logger = configure_logging(level="WARNING", use_rich=False, force=True)
         assert logger.level == logging.WARNING
 
-    def test_env_level(self, monkeypatch):
+    @staticmethod
+    def test_env_level(monkeypatch):
         monkeypatch.setenv("LOFOP_LOG_LEVEL", "ERROR")
         assert configure_logging(use_rich=False).level == logging.ERROR
 
-    def test_invalid_level_rejected(self):
+    @staticmethod
+    def test_invalid_level_rejected():
         with pytest.raises(ValueError):
             configure_logging(level="LOUD", use_rich=False)
 
-    def test_log_file_receives_records(self, tmp_path):
+    @staticmethod
+    def test_log_file_receives_records(tmp_path):
         log_file = tmp_path / "logs" / "run.log"
         configure_logging(level="INFO", log_file=log_file, use_rich=False)
         get_logger("test").debug("into the file")
@@ -58,18 +64,21 @@ class TestConfigureLogging:
 
 
 class TestExceptions:
-    def test_hierarchy(self):
+    @staticmethod
+    def test_hierarchy():
         assert issubclass(ConfigError, LofopError)
         with pytest.raises(LofopError):
             raise ConfigError("nope")
 
-    def test_context_rendered(self):
+    @staticmethod
+    def test_context_rendered():
         err = ConfigError("Missing key", context={"path": "model.depth"})
         assert "Missing key" in str(err)
         assert "model.depth" in str(err)
         assert err.context == {"path": "model.depth"}
 
-    def test_event_error_carries_failures(self):
+    @staticmethod
+    def test_event_error_carries_failures():
         failures = [("handler_a", RuntimeError("boom"))]
         err = EventError("failed", failures=failures)
         assert err.failures == failures

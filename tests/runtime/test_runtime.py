@@ -78,19 +78,23 @@ def frame() -> Image:
 
 
 class TestImage:
-    def test_from_pixels_reports_its_shape(self, frame):
+    @staticmethod
+    def test_from_pixels_reports_its_shape(frame):
         assert frame.size == (128, 96)
         assert frame.channels == 3
 
-    def test_rejects_a_mismatched_buffer(self):
+    @staticmethod
+    def test_rejects_a_mismatched_buffer():
         with pytest.raises(DataError):
             Image.from_pixels(bytes(10), 8, 8, 3)
 
-    def test_rejects_unsupported_channels(self):
+    @staticmethod
+    def test_rejects_unsupported_channels():
         with pytest.raises(DataError):
             Image.from_pixels(bytes(4 * 4 * 4), 4, 4, 4)
 
-    def test_loads_a_file(self, tmp_path):
+    @staticmethod
+    def test_loads_a_file(tmp_path):
         pil = pytest.importorskip("PIL.Image")
         path = tmp_path / "frame.png"
         pil.new("RGB", (32, 24), (10, 20, 30)).save(path)
@@ -98,88 +102,106 @@ class TestImage:
         assert image.size == (32, 24)
         assert image.channels == 3
 
-    def test_reports_a_missing_file_clearly(self, tmp_path):
+    @staticmethod
+    def test_reports_a_missing_file_clearly(tmp_path):
         with pytest.raises(DataError):
             Image.load(tmp_path / "nope.png")
 
 
 class TestDetector:
-    def test_reads_input_size_from_the_graph(self, stub_model):
+    @staticmethod
+    def test_reads_input_size_from_the_graph(stub_model):
         assert Detector(stub_model).image_size == SIZE
 
-    def test_rejects_a_missing_model(self, tmp_path):
+    @staticmethod
+    def test_rejects_a_missing_model(tmp_path):
         with pytest.raises(LofopError):
             Detector(tmp_path / "missing.onnx")
 
-    def test_suppresses_duplicates_and_weak_candidates(self, stub_model, frame):
+    @staticmethod
+    def test_suppresses_duplicates_and_weak_candidates(stub_model, frame):
         results = Detector(stub_model).predict(frame)
         # 4 candidates in: one duplicate suppressed by NMS, one below threshold.
         assert len(results) == 2
 
-    def test_maps_boxes_back_to_original_coordinates(self, stub_model, frame):
+    @staticmethod
+    def test_maps_boxes_back_to_original_coordinates(stub_model, frame):
         results = Detector(stub_model).predict(frame)
         # scale 0.5, pad_top 8: x_src = x / 0.5, y_src = (y - 8) / 0.5.
         assert results[0].box == pytest.approx((20.0, 4.0, 60.0, 44.0), abs=1e-3)
         # The second box runs past the bottom edge and must be clamped.
         assert results[1].box == pytest.approx((80.0, 64.0, 120.0, 96.0), abs=1e-3)
 
-    def test_orders_detections_by_confidence(self, stub_model, frame):
+    @staticmethod
+    def test_orders_detections_by_confidence(stub_model, frame):
         results = Detector(stub_model).predict(frame)
         assert results[0].score == pytest.approx(0.9, abs=1e-5)
         assert results[1].score == pytest.approx(0.7, abs=1e-5)
         assert results[0].score >= results[1].score
 
-    def test_confidence_aliases_score(self, stub_model, frame):
+    @staticmethod
+    def test_confidence_aliases_score(stub_model, frame):
         hit = Detector(stub_model).predict(frame)[0]
         assert hit.confidence == hit.score
 
-    def test_applies_class_names(self, stub_model, frame):
+    @staticmethod
+    def test_applies_class_names(stub_model, frame):
         detector = Detector(stub_model, class_names=["cat", "dog", "bird"])
         assert [hit.name for hit in detector.predict(frame)] == ["cat", "dog"]
 
-    def test_falls_back_to_indexed_names(self, stub_model, frame):
+    @staticmethod
+    def test_falls_back_to_indexed_names(stub_model, frame):
         assert Detector(stub_model).predict(frame)[0].name == "class_0"
 
-    def test_threshold_override_applies_per_call(self, stub_model, frame):
+    @staticmethod
+    def test_threshold_override_applies_per_call(stub_model, frame):
         detector = Detector(stub_model)
         assert len(detector.predict(frame, score_threshold=0.75)) == 1
         # The override must not persist into the next call.
         assert len(detector.predict(frame)) == 2
 
-    def test_constructor_threshold_is_respected(self, stub_model, frame):
+    @staticmethod
+    def test_constructor_threshold_is_respected(stub_model, frame):
         assert len(Detector(stub_model, score_threshold=0.95).predict(frame)) == 0
 
-    def test_accepts_an_image_path(self, stub_model, tmp_path):
+    @staticmethod
+    def test_accepts_an_image_path(stub_model, tmp_path):
         pil = pytest.importorskip("PIL.Image")
         path = tmp_path / "frame.png"
         pil.new("RGB", (128, 96), (40, 50, 60)).save(path)
         assert len(Detector(stub_model).predict(path)) == 2
 
-    def test_predict_batch_returns_one_list_per_image(self, stub_model, frame):
+    @staticmethod
+    def test_predict_batch_returns_one_list_per_image(stub_model, frame):
         results = Detector(stub_model).predict_batch([frame, frame])
         assert len(results) == 2
         assert all(len(item) == 2 for item in results)
 
-    def test_soft_nms_retains_decayed_duplicates(self, stub_model, frame):
+    @staticmethod
+    def test_soft_nms_retains_decayed_duplicates(stub_model, frame):
         results = Detector(stub_model, soft_nms=True).predict(frame)
         assert len(results) >= 2
 
-    def test_reports_its_backends(self, stub_model):
+    @staticmethod
+    def test_reports_its_backends(stub_model):
         detector = Detector(stub_model)
         assert any("CPU" in provider for provider in detector.providers)
         assert detector.ops_backend in {"cuda", "native", "python"}
 
-    def test_repr_is_informative(self, stub_model):
+    @staticmethod
+    def test_repr_is_informative(stub_model):
         assert "stub.onnx" in repr(Detector(stub_model))
 
 
 class TestDetection:
-    def test_is_immutable(self):
+    @staticmethod
+    def test_is_immutable():
         hit = Detection(box=(0.0, 0.0, 1.0, 1.0), score=0.5, label=0, name="cat")
         with pytest.raises(dataclasses.FrozenInstanceError):
             hit.score = 0.9
 
-    def test_repr_shows_name_and_score(self):
+    @staticmethod
+    def test_repr_shows_name_and_score():
         hit = Detection(box=(0.0, 0.0, 1.0, 1.0), score=0.5, label=0, name="cat")
         assert "cat" in repr(hit) and "0.500" in repr(hit)
 
@@ -187,7 +209,8 @@ class TestDetection:
 class TestIsolationFromTheTrainingApi:
     """The runtime must neither depend on, nor disturb, the PyTorch SDK."""
 
-    def test_importing_the_runtime_does_not_import_torch(self):
+    @staticmethod
+    def test_importing_the_runtime_does_not_import_torch():
         """Deployment images omit PyTorch entirely, so this must hold.
 
         Checked in a clean interpreter: asserting on ``sys.modules`` in-process
@@ -208,7 +231,8 @@ class TestIsolationFromTheTrainingApi:
         assert result.returncode == 0, result.stderr
         assert "clean" in result.stdout
 
-    def test_the_two_detectors_are_distinct_apis(self):
+    @staticmethod
+    def test_the_two_detectors_are_distinct_apis():
         """``lofop.Detector`` (training) and ``lofop.runtime.Detector`` (serving).
 
         Neither shadows the other: they live in different modules and are

@@ -37,12 +37,14 @@ def targets_with_extras(with_masks=False, with_keypoints=False, num_kp=17):
 
 
 class TestSegment:
-    def test_all_variants_build(self):
+    @staticmethod
+    def test_all_variants_build():
         for name in ("n-seg", "s-seg", "ex-seg"):
             model = build_variant(name)
             assert isinstance(model, LofopSegment)
 
-    def test_losses_include_mask_and_backward(self):
+    @staticmethod
+    def test_losses_include_mask_and_backward():
         model = build_variant("n-seg")
         losses = model.compute_losses(
             torch.rand(2, 3, 64, 64), targets_with_extras(with_masks=True)
@@ -53,38 +55,44 @@ class TestSegment:
         grads = [p.grad for p in model.mask_head.parameters() if p.grad is not None]
         assert grads  # the mask branch actually trains
 
-    def test_box_only_targets_still_train(self):
+    @staticmethod
+    def test_box_only_targets_still_train():
         # Datasets without polygons must not break segmentation training.
         model = build_variant("n-seg")
         losses = model.compute_losses(torch.rand(2, 3, 64, 64), targets_with_extras())
         assert losses["mask"].item() == 0.0
         losses["total"].backward()
 
-    def test_predict_attaches_masks(self):
+    @staticmethod
+    def test_predict_attaches_masks():
         model = build_variant("n-seg").eval()
         model.score_threshold = 0.0
         [result] = model.predict(torch.rand(1, 3, 64, 64))
         assert result["masks"].dtype == torch.bool
         assert result["masks"].shape == (result["boxes"].shape[0], 64, 64)
 
-    def test_wrong_head_type_rejected(self):
+    @staticmethod
+    def test_wrong_head_type_rejected():
         det = build_variant("n")
         with pytest.raises(ModelError):
             LofopSegment(det.backbone, det.neck, det.head, mask_head=det.head)
 
 
 class TestPose:
-    def test_all_variants_build(self):
+    @staticmethod
+    def test_all_variants_build():
         for name in ("n-pose", "s-pose", "ex-pose"):
             model = build_variant(name)
             assert isinstance(model, LofopPose)
             assert model.keypoint_head.num_keypoints == 17
 
-    def test_num_keypoints_override(self):
+    @staticmethod
+    def test_num_keypoints_override():
         model = build_variant("n-pose", num_keypoints=5)
         assert model.keypoint_head.num_keypoints == 5
 
-    def test_losses_include_kpt_and_backward(self):
+    @staticmethod
+    def test_losses_include_kpt_and_backward():
         model = build_variant("n-pose")
         losses = model.compute_losses(
             torch.rand(2, 3, 64, 64), targets_with_extras(with_keypoints=True)
@@ -95,7 +103,8 @@ class TestPose:
         grads = [p.grad for p in model.keypoint_head.parameters() if p.grad is not None]
         assert grads
 
-    def test_predict_attaches_keypoints(self):
+    @staticmethod
+    def test_predict_attaches_keypoints():
         model = build_variant("n-pose").eval()
         model.score_threshold = 0.0
         [result] = model.predict(torch.rand(1, 3, 64, 64))
@@ -105,7 +114,8 @@ class TestPose:
 
 
 class TestDetectionUnchanged:
-    def test_base_predict_has_no_extra_keys(self):
+    @staticmethod
+    def test_base_predict_has_no_extra_keys():
         model = build_variant("n").eval()
         model.score_threshold = 0.0
         [result] = model.predict(torch.rand(1, 3, 64, 64))

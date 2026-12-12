@@ -11,16 +11,19 @@ HAVE_GNU = shutil.which("g++") or shutil.which("clang++")
 
 
 class TestBackendReporting:
-    def test_backend_is_a_known_tier(self):
+    @staticmethod
+    def test_backend_is_a_known_tier():
         assert backend() in ("cuda", "native", "python")
 
-    def test_python_path_always_available(self):
+    @staticmethod
+    def test_python_path_always_available():
         # Regardless of backend, native=False must work everywhere.
         assert nms([[0, 0, 10, 10], [1, 1, 11, 11]], [0.9, 0.8],
                    iou_threshold=0.5, native=False) == [0]
 
+    @staticmethod
     @pytest.mark.skipif(not HAVE_GNU, reason="no g++/clang++ available")
-    def test_native_matches_python_when_built(self):
+    def test_native_matches_python_when_built():
         from lofop.ops import build_native
         from lofop.ops.native import _reset_cache
 
@@ -36,7 +39,8 @@ class TestCudaTier:
     """CPU-host behavior of the optional CUDA tier: everything must degrade
     gracefully when nvcc or a GPU is absent (the common case, including CI)."""
 
-    def test_build_without_nvcc_raises_cleanly(self, monkeypatch):
+    @staticmethod
+    def test_build_without_nvcc_raises_cleanly(monkeypatch):
         import shutil as sh
 
         from lofop.core.exceptions import LofopError
@@ -47,14 +51,16 @@ class TestCudaTier:
         with pytest.raises(LofopError, match="nvcc"):
             build_native(cuda=True)
 
-    def test_load_without_library_returns_none(self):
+    @staticmethod
+    def test_load_without_library_returns_none():
         from lofop.ops.native import _CUDA_LIB_STEM, find_library, load_native_cuda
 
         if find_library(_CUDA_LIB_STEM) is not None:
             pytest.skip("a CUDA library is actually built on this host")
         assert load_native_cuda() is None
 
-    def test_ops_work_regardless_of_cuda(self):
+    @staticmethod
+    def test_ops_work_regardless_of_cuda():
         # The dispatching ops must produce correct results whether or not the
         # CUDA tier is active.
         from lofop.ops import decode_dense, iou_matrix
@@ -66,26 +72,31 @@ class TestCudaTier:
 
 
 class TestCompilerSelection:
-    def test_explicit_compiler_wins(self):
+    @staticmethod
+    def test_explicit_compiler_wins():
         assert _compiler_candidates("my-cxx") == ["my-cxx"]
 
-    def test_env_cxx_used(self, monkeypatch):
+    @staticmethod
+    def test_env_cxx_used(monkeypatch):
         monkeypatch.setenv("CXX", "envcc")
         assert _compiler_candidates(None) == ["envcc"]
 
-    def test_default_candidates_nonempty(self, monkeypatch):
+    @staticmethod
+    def test_default_candidates_nonempty(monkeypatch):
         monkeypatch.delenv("CXX", raising=False)
         assert _compiler_candidates(None)
 
 
 class TestBuildCommands:
-    def test_gnu_command_shape(self, tmp_path):
+    @staticmethod
+    def test_gnu_command_shape(tmp_path):
         cmd, workdir = _build_command("g++", tmp_path / "src.cpp", tmp_path / "out.so")
         assert cmd[0] == "g++"
         assert "-std=c++17" in cmd and "-shared" in cmd
         assert workdir is None
 
-    def test_msvc_command_uses_temp_workdir(self, tmp_path):
+    @staticmethod
+    def test_msvc_command_uses_temp_workdir(tmp_path):
         cmd, workdir = _build_command("cl", tmp_path / "src.cpp", tmp_path / "out.dll")
         assert cmd[0] == "cl"
         assert "/LD" in cmd and any(a.startswith("/Fe:") for a in cmd)
@@ -93,7 +104,8 @@ class TestBuildCommands:
         import shutil as _sh
         _sh.rmtree(workdir, ignore_errors=True)
 
-    def test_msvc_detected_by_stem(self, tmp_path):
+    @staticmethod
+    def test_msvc_detected_by_stem(tmp_path):
         # A full path to cl.exe must still route to the MSVC branch.
         cmd, workdir = _build_command(
             r"C:\VS\cl.exe", tmp_path / "s.cpp", tmp_path / "o.dll"

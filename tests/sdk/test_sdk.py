@@ -28,38 +28,45 @@ def tiny_detector(**kwargs):
 
 
 class TestConstruction:
-    def test_variant_names_resolve(self):
+    @staticmethod
+    def test_variant_names_resolve():
         for name in ("lofop-detect-n", "n"):
             det = Detector(name, num_classes=3, device="cpu")
             assert isinstance(det.model, LofopDetect)
             assert det.model.head.num_classes == 3
 
-    def test_ex_variant_has_20m_parameters(self):
+    @staticmethod
+    def test_ex_variant_has_20m_parameters():
         det = Detector("ex", num_classes=80, device="cpu")
         assert 19_000_000 <= det.num_parameters <= 21_000_000
 
-    def test_unknown_variant_lists_options(self):
+    @staticmethod
+    def test_unknown_variant_lists_options():
         with pytest.raises(LofopError, match="lofop-detect-ex"):
             Detector("lofop-detect-zz", device="cpu")
 
-    def test_dict_config_and_module_inputs(self):
+    @staticmethod
+    def test_dict_config_and_module_inputs():
         det = tiny_detector()
         rewrapped = Detector(det.model, image_size=64, device="cpu")
         assert rewrapped.model is det.model
 
-    def test_class_names_validated_and_defaulted(self):
+    @staticmethod
+    def test_class_names_validated_and_defaulted():
         det = tiny_detector(class_names=["cat", "dog"])
         assert det.class_names == ["cat", "dog"]
         assert tiny_detector().class_names == ["class_0", "class_1"]
         with pytest.raises(ModelError):
             tiny_detector(class_names=["only-one"])
 
-    def test_repr_mentions_size(self):
+    @staticmethod
+    def test_repr_mentions_size():
         assert "parameters=" in repr(tiny_detector())
 
 
 class TestPredict:
-    def test_image_path_boxes_in_original_coordinates(self, tmp_path):
+    @staticmethod
+    def test_image_path_boxes_in_original_coordinates(tmp_path):
         # A 200x100 image: predict() must return boxes in 200x100 space,
         # clamped to the image, regardless of the 64px inference resolution.
         path = tmp_path / "img.png"
@@ -71,14 +78,16 @@ class TestPredict:
             assert 0 <= y1 <= 100 and 0 <= y2 <= 100
         assert len(result.boxes) == len(result.scores) == len(result.labels)
 
-    def test_accepts_pil_tensor_and_batch_list(self, tmp_path):
+    @staticmethod
+    def test_accepts_pil_tensor_and_batch_list(tmp_path):
         det = tiny_detector()
         pil = Image.new("RGB", (64, 64), (10, 10, 10))
         tensor = torch.rand(3, 64, 64)
         results = det.predict([pil, tensor])
         assert len(results) == 2
 
-    def test_score_threshold_override_is_temporary(self):
+    @staticmethod
+    def test_score_threshold_override_is_temporary():
         det = tiny_detector()
         before = det.model.score_threshold
         det.predict(torch.rand(3, 64, 64), score_threshold=0.9)
@@ -86,15 +95,17 @@ class TestPredict:
 
 
 class TestTrainEvaluateSaveExport:
+    @staticmethod
     @pytest.fixture(scope="class")
-    def shapes(self, tmp_path_factory):
+    def shapes(tmp_path_factory):
         root = tmp_path_factory.mktemp("sdk_shapes")
         return (
             generate_shapes_dataset(root / "train", num_images=12, image_size=64, seed=3),
             generate_shapes_dataset(root / "val", num_images=6, image_size=64, seed=4),
         )
 
-    def test_train_evaluate_roundtrip(self, shapes, tmp_path):
+    @staticmethod
+    def test_train_evaluate_roundtrip(shapes, tmp_path):
         train, val = shapes
         det = tiny_detector()
         metrics = det.train(
@@ -105,27 +116,32 @@ class TestTrainEvaluateSaveExport:
         again = det.evaluate(val)
         assert 0.0 <= again.map50 <= 1.0
 
-    def test_train_requires_data(self):
+    @staticmethod
+    def test_train_requires_data():
         with pytest.raises(LofopError, match="train_data"):
             tiny_detector().train(epochs=1)
 
-    def test_save_and_reload_weights(self, tmp_path):
+    @staticmethod
+    def test_save_and_reload_weights(tmp_path):
         det = tiny_detector()
         path = det.save(tmp_path / "w.pt")
         reloaded = Detector(TINY, image_size=64, device="cpu", checkpoint=path)
         key = next(iter(det.model.state_dict()))
         assert torch.equal(det.model.state_dict()[key], reloaded.model.state_dict()[key])
 
-    def test_export_onnx_by_suffix(self, tmp_path):
+    @staticmethod
+    def test_export_onnx_by_suffix(tmp_path):
         pytest.importorskip("onnxruntime")
         det = tiny_detector()
         out = det.export(tmp_path / "m.onnx")
         assert out.is_file() and out.stat().st_size > 1000
 
-    def test_export_unknown_format(self, tmp_path):
+    @staticmethod
+    def test_export_unknown_format(tmp_path):
         with pytest.raises(LofopError, match="Unknown export format"):
             tiny_detector().export(tmp_path / "m.bin", format="bin")
 
-    def test_optimize_chains(self):
+    @staticmethod
+    def test_optimize_chains():
         det = tiny_detector()
         assert det.optimize() is det and det.model._channels_last
