@@ -71,8 +71,10 @@ results = det.predict(frame_tensor, score_threshold=0.5) # per-call threshold
   mixed freely in a list.
 - **Output**: one `Detections` per image with three parallel lists — `boxes` (xyxy floats),
   `scores` (descending), `labels` (class indices; map to names via `det.class_names`).
-- **Coordinates come back in the ORIGINAL image space** (resized internally to `image_size`,
-  mapped back, clamped to the image bounds) — no manual rescaling.
+- **Coordinates come back in the ORIGINAL image space** (letterboxed internally to
+  `image_size` exactly as in training and in `lofop.runtime` / the C++ SDK, mapped back,
+  clamped to the image bounds; detections lying wholly in the padding are dropped) — no
+  manual rescaling.
 - `score_threshold=` overrides the model's confidence cut for that call only.
 
 ## Training: `train()`

@@ -14,7 +14,7 @@ modern computer-vision engineering practices while remaining self-contained.
 > C++ / optional CUDA), the LOFOP-Detect family (detection + segmentation + pose
 > variants), training engine (schedulers, early stopping, strong augmentation), full
 > CLI, Python SDK, and verified ONNX (fixed + dynamic shapes) / TensorRT export.
-> 446 tests passing with a coverage-gated CI. See
+> 597 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
@@ -215,7 +215,7 @@ docker/          # CPU, CUDA, and ONNX Runtime images
 docs/            # architecture, per-module references, LOFOP-Detect design doc
 benchmarks/      # reusable performance measurement scripts
 examples/        # end-to-end runnable demos
-tests/           # pytest suite mirroring the package layout (446 tests)
+tests/           # pytest suite mirroring the package layout (597 tests)
 ```
 
 ## Development
@@ -242,7 +242,7 @@ vulnerabilities. Bug reports and feature requests use the issue templates.
 ## Roadmap
 
 Ordered by expected return: published pretrained checkpoints (GPU training runs),
-letterboxing, mask/keypoint evaluation metrics, ONNX export for the query and
+mask/keypoint evaluation metrics, ONNX export for the query and
 segmentation/pose variants, then inference sources (video/RTSP/webcam), OpenVINO
 engines, and REST serving. The full
 subsystem map with per-phase status lives in [`docs/architecture.md`](docs/architecture.md).

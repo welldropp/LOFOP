@@ -26,11 +26,6 @@ from lofop.ops.native import load_native, load_native_cuda
 BoxLike = Sequence[Sequence[float]]
 IouMatrix = list[list[float]]
 
-# Class-aware NMS separates classes by shifting each class onto its own
-# coordinate island; the offset just needs to exceed any real coordinate.
-# Public so callers doing the shift themselves (e.g. in tensor math, to hit
-# the zero-copy nms path) stay consistent with batched_nms.
-CLASS_OFFSET = 1e7
 
 # Below this element count the host<->device copies cost more than the GPU
 # saves, so the CUDA tier only engages on larger problems.
@@ -172,11 +167,64 @@ def nms(
             c_scores = (ctypes.c_float * n)(*[float(s) for s in scores])
             keep_scores = c_scores
         keep = (ctypes.c_int32 * n)()
-        kept = lib.lofop_nms(c_boxes, c_scores, n, float(iou_threshold), int(max_keep), keep)  # buffers alive through the native call
+        kept = lib.lofop_nms(c_boxes, c_scores, n, float(iou_threshold), int(max_keep), keep)
+        del keep_boxes, keep_scores  # buffers alive through the native call
         return list(keep[:kept])
     if hasattr(boxes, "tolist"):
         boxes, scores = boxes.tolist(), [float(s) for s in scores]
     return _nms_python(boxes, scores, iou_threshold, max_keep)
+
+
+def class_offset_boxes(boxes: BoxLike, class_ids: Sequence[int]) -> list[list[float]]:
+    """Move each class onto its own coordinate island for class-aware NMS.
+
+    Suppression kernels are class-blind, so class awareness comes from
+    translating every class into a band of coordinates no other class reaches;
+    boxes of different classes then never overlap. Translation preserves IoU
+    within a class exactly.
+
+    The band layout is the contract shared by every LOFOP inference path (this
+    function, ``LofopDetect`` in tensor math, and ``cpp/src/detector.cpp``)::
+
+        lo, hi = min and max over every coordinate of every box
+        stride = hi - lo + 1
+        rank   = position of the box's class among the sorted distinct classes
+        out    = coordinate - lo + rank * stride      (in float64)
+
+    Sizing the bands to the data, and numbering them by rank rather than by
+    raw class id, keeps shifted coordinates around ``classes_present *
+    extent``. A fixed large offset would not: the native kernels work in
+    float32, whose spacing near ``1e7 * class_id`` reaches tens of pixels and
+    silently breaks suppression for high class ids.
+
+    Args:
+        boxes: N boxes, xyxy.
+        class_ids: N integer class ids.
+
+    Returns:
+        N shifted boxes, as float lists.
+    """
+    if len(boxes) != len(class_ids):
+        raise LofopError(
+            "boxes and class_ids must have equal length",
+            context={"boxes": len(boxes), "classes": len(class_ids)},
+        )
+    if len(boxes) == 0:
+        return []
+    if hasattr(boxes, "tolist"):
+        boxes = boxes.tolist()
+    if hasattr(class_ids, "tolist"):
+        class_ids = class_ids.tolist()
+    parsed = _parse_boxes(boxes)
+    lo = min(min(box) for box in parsed)
+    hi = max(max(box) for box in parsed)
+    stride = hi - lo + 1.0
+    labels = [int(c) for c in class_ids]
+    rank = {label: index for index, label in enumerate(sorted(set(labels)))}
+    return [
+        [v - lo + rank[label] * stride for v in box]
+        for box, label in zip(parsed, labels)
+    ]
 
 
 def batched_nms(
@@ -190,7 +238,7 @@ def batched_nms(
 ) -> list[int]:
     """Class-aware NMS: boxes only suppress boxes of the same class.
 
-    Implemented with the standard coordinate-offset trick, so one native NMS
+    Classes are separated with :func:`class_offset_boxes`, so one native NMS
     call handles all classes at once.
     """
     if not (len(boxes) == len(scores) == len(class_ids)):
@@ -198,10 +246,7 @@ def batched_nms(
             "boxes, scores, and class_ids must have equal length",
             context={"boxes": len(boxes), "scores": len(scores), "classes": len(class_ids)},
         )
-    shifted = [
-        [float(v) + CLASS_OFFSET * int(cls) for v in box]
-        for box, cls in zip(boxes, class_ids)
-    ]
+    shifted = class_offset_boxes(boxes, class_ids)
     return nms(shifted, scores, iou_threshold=iou_threshold, max_keep=max_keep, native=native)
 
 
@@ -268,8 +313,7 @@ def soft_nms(
             c_boxes, c_scores, n, float(iou_threshold), float(sigma), float(score_threshold),
             1 if method == "gaussian" else 0, int(max_keep), keep, out_scores,
         )
-        # buffers alive through the native call
-        _ = keep_boxes, keep_scores
+        del keep_boxes, keep_scores  # buffers alive through the native call
         return list(keep[:kept]), list(out_scores[:kept])
     if hasattr(boxes, "tolist"):
         boxes, scores = boxes.tolist(), [float(s) for s in scores]

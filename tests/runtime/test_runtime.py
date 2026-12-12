@@ -133,6 +133,22 @@ class TestDetector:
         assert results[1].box == pytest.approx((80.0, 64.0, 120.0, 96.0), abs=1e-3)
 
     @staticmethod
+    def test_drops_boxes_that_lie_in_the_padding(stub_model, frame):
+        # The 0.1-score class-2 candidate (0, 0, 5, 5) sits wholly in the 8 px
+        # top band of the 128x96 frame: with the threshold lowered so it
+        # survives NMS, it maps to a zero-height box and must be dropped, as
+        # lofop.Detector.predict and the C++ SDK drop it.
+        results = Detector(stub_model, score_threshold=0.05).predict(frame)
+        assert [hit.label for hit in results] == [0, 1]
+        assert all(hit.box[2] > hit.box[0] and hit.box[3] > hit.box[1] for hit in results)
+
+    @staticmethod
+    def test_custom_pad_value_reaches_the_kernel(stub_model, frame):
+        detector = Detector(stub_model, pad_value=0.0)
+        assert detector.pad_value == 0.0
+        assert len(detector.predict(frame)) == 2
+
+    @staticmethod
     def test_orders_detections_by_confidence(stub_model, frame):
         results = Detector(stub_model).predict(frame)
         assert results[0].score == pytest.approx(0.9, abs=1e-5)

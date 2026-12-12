@@ -11,23 +11,26 @@ from __future__ import annotations
 
 import random
 import struct
+from array import array
 
 import pytest
 
 from lofop.core.exceptions import DataError
 from lofop.ops.native import load_native
 from lofop.ops.preprocess import (
+    DEFAULT_PAD_VALUE,
     LetterboxMeta,
+    _letterbox_numpy,
     _letterbox_python,
     letterbox,
+    letterbox_geometry,
+    nonempty_boxes,
     unletterbox_boxes,
 )
 
-# The kernels compute in float32 while the Python reference computes in
-# float64, so agreement is expected to float32 epsilon (1.19e-7), not bit for
-# bit. Sampling positions are deliberately computed in double on both sides to
-# keep the gap this small even on heavy downscales.
-FLOAT32_EPS = 1.2e-07
+# The C++ kernel is the specification and both references (NumPy and pure
+# Python) replay its arithmetic, so every comparison below is exact: same bytes,
+# not "close". A tolerance here would hide the drift these tests exist to catch.
 
 
 def native_letterbox_available() -> bool:
@@ -180,9 +183,7 @@ class TestNativeParity:
         pixels = random_pixels(width, height, channels, seed=width * 31 + height)
         native, _ = letterbox(pixels, width, height, channels=channels, size=size)
         reference, _ = _letterbox_python(pixels, width, height, channels, size, 0.447)
-        assert len(native) == len(reference)
-        worst = max(abs(a - b) for a, b in zip(native, reference))
-        assert worst <= FLOAT32_EPS, f"C++ and Python diverged by {worst:.3e}"
+        assert native.tobytes() == reference.tobytes()
 
     @pytest.mark.parametrize("width,height,size,channels", CASES)
     @staticmethod
@@ -190,23 +191,145 @@ class TestNativeParity:
         pixels = random_pixels(width, height, channels, seed=7)
         _, native_meta = letterbox(pixels, width, height, channels=channels, size=size)
         _, reference_meta = _letterbox_python(pixels, width, height, channels, size, 0.447)
-        as_float32 = struct.unpack("f", struct.pack("f", reference_meta.scale))[0]
-        assert native_meta.scale == as_float32
-        assert native_meta.pad_left == reference_meta.pad_left
-        assert native_meta.pad_top == reference_meta.pad_top
+        assert native_meta == reference_meta
 
     @staticmethod
     def test_inverse_mapping_matches_the_reference():
         meta = LetterboxMeta(scale=0.375, pad_left=3.0, pad_top=11.0, width=90, height=70)
         boxes = [[4.0, 12.0, 40.0, 44.0], [-5.0, 0.0, 900.0, 900.0], [0.0, 0.0, 0.0, 0.0]]
         native = unletterbox_boxes(boxes, meta)
-        expected = []
-        for box in boxes:
-            expected.append([
-                min(max((box[0] - meta.pad_left) / meta.scale, 0.0), 90.0),
-                min(max((box[1] - meta.pad_top) / meta.scale, 0.0), 70.0),
-                min(max((box[2] - meta.pad_left) / meta.scale, 0.0), 90.0),
-                min(max((box[3] - meta.pad_top) / meta.scale, 0.0), 70.0),
-            ])
-        for actual, wanted in zip(native, expected):
-            assert actual == pytest.approx(wanted, abs=1e-4)
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr("lofop.ops.preprocess.load_native", lambda: None)
+        try:
+            fallback = unletterbox_boxes(boxes, meta)
+        finally:
+            monkeypatch.undo()
+        assert native == fallback  # float32 replay: exact, not approximate
+
+    def test_awkward_scale_inverse_matches(self):
+        # 1/3-style scales are where float32 and float64 division part ways.
+        meta = LetterboxMeta(scale=float(struct.unpack("f", struct.pack("f", 416 / 1250))[0]),
+                             pad_left=0.0, pad_top=37.0, width=1250, height=999)
+        rng = random.Random(3)
+        boxes = [[rng.uniform(-20, 430) for _ in range(4)] for _ in range(200)]
+        native = unletterbox_boxes(boxes, meta)
+        monkeypatch = pytest.MonkeyPatch()
+        monkeypatch.setattr("lofop.ops.preprocess.load_native", lambda: None)
+        try:
+            assert unletterbox_boxes(boxes, meta) == native
+        finally:
+            monkeypatch.undo()
+
+
+class TestReferencesAgree:
+    """NumPy and pure Python references must produce identical bytes.
+
+    Runs with or without the native library, so the guarantee holds on
+    machines without a compiler (where the NumPy path is what trains models).
+    """
+
+    CASES = TestNativeParity.CASES + [(448, 7, 416, 3), (333, 211, 97, 3), (64, 64, 64, 1)]
+
+    @pytest.mark.parametrize("width,height,size,channels", CASES)
+    def test_numpy_matches_python(self, width, height, size, channels):
+        np = pytest.importorskip("numpy")
+        pixels = random_pixels(width, height, channels, seed=width + 7 * height)
+        fast, fast_meta = _letterbox_numpy(np, pixels, width, height, channels, size, 0.447)
+        slow, slow_meta = _letterbox_python(pixels, width, height, channels, size, 0.447)
+        assert fast.tobytes() == slow.tobytes()
+        assert fast_meta == slow_meta
+
+    def test_auto_selection_without_native_uses_an_exact_reference(self, monkeypatch):
+        pixels = random_pixels(31, 17, 3, seed=5)
+        expected, _ = _letterbox_python(pixels, 31, 17, 3, 13, 0.447)
+        monkeypatch.setattr("lofop.ops.preprocess.load_native", lambda: None)
+        got, _ = letterbox(pixels, 31, 17, size=13)
+        assert got.tobytes() == expected.tobytes()
+
+
+class TestFloat32Geometry:
+    def test_scale_is_a_float32_quotient(self):
+        scale, *_ = letterbox_geometry(1250, 999, 416)
+        assert scale == struct.unpack("f", struct.pack("f", 416 / 1250))[0]
+
+    def test_regression_extent_follows_the_kernel(self):
+        # Finding A7: the old float64 geometry gave a 7-pixel-tall content
+        # strip here; the C++ kernel's float32 scale gives 6. All paths now
+        # agree with the kernel.
+        scale, new_w, new_h, pad_left, pad_top = letterbox_geometry(448, 7, 416)
+        assert (new_w, new_h) == (416, 6)
+        assert (pad_left, pad_top) == (0, 205)
+
+    @pytest.mark.skipif(not native_letterbox_available(), reason="native library not built")
+    def test_regression_matches_native_meta(self):
+        _, meta = letterbox(bytes(448 * 7 * 3), 448, 7, size=416)
+        assert meta == LetterboxMeta(*letterbox_geometry(448, 7, 416)[:1],
+                                     0.0, 205.0, 448, 7)
+
+
+class TestGoldenValues:
+    """Pinned outputs for the C++ test image (cpp/tests/test_lofop.cpp).
+
+    The C++ suite asserts these same numbers on its own build of the kernel,
+    so Python (every tier) and the C++ SDK are held to one set of values.
+    """
+
+    PIXELS = bytes(i % 251 for i in range(128 * 96 * 3))
+    SAMPLES = {
+        0: 0x3EE4DD2F,       # padding (0.447f)
+        512: 0x3E888889,     # first content row, x = 0, channel 0
+        517: 0x3EC4C4C5,
+        5409: 0x3E8D8D8E,    # channel 1
+        11775: 0x3F159596,   # channel 2, last content row
+        12287: 0x3EE4DD2F,   # bottom padding
+    }
+    SUM = 5887.3046384602785
+
+    def check(self, tensor):
+        for index, bits in self.SAMPLES.items():
+            assert struct.unpack("<I", struct.pack("<f", tensor[index]))[0] == bits, index
+        total = 0.0
+        for value in tensor:
+            total += value
+        assert total == self.SUM
+
+    def test_auto_selected_tier(self):
+        tensor, meta = letterbox(self.PIXELS, 128, 96, size=64)
+        assert meta == LetterboxMeta(0.5, 0.0, 8.0, 128, 96)
+        self.check(tensor)
+
+    def test_python_reference(self):
+        self.check(_letterbox_python(self.PIXELS, 128, 96, 3, 64, DEFAULT_PAD_VALUE)[0])
+
+
+class TestOutputBuffer:
+    def test_is_float32_array(self):
+        tensor, _ = letterbox(random_pixels(10, 6, 3, seed=9), 10, 6, size=8)
+        assert isinstance(tensor, array) and tensor.typecode == "f"
+        assert tensor.itemsize == 4 and len(tensor) == 3 * 8 * 8
+
+    def test_numpy_views_it_without_copying(self):
+        np = pytest.importorskip("numpy")
+        tensor, _ = letterbox(random_pixels(10, 6, 3, seed=9), 10, 6, size=8)
+        view = np.frombuffer(tensor, dtype=np.float32)
+        tensor[0] = 0.125
+        assert view[0] == np.float32(0.125)
+
+    def test_accepts_numpy_and_memoryview_pixels(self):
+        np = pytest.importorskip("numpy")
+        pixels = random_pixels(12, 9, 3, seed=4)
+        expected, _ = letterbox(pixels, 12, 9, size=8)
+        as_array = np.frombuffer(pixels, dtype=np.uint8).reshape(9, 12, 3)
+        assert letterbox(as_array, 12, 9, size=8)[0].tobytes() == expected.tobytes()
+        assert letterbox(memoryview(pixels), 12, 9, size=8)[0].tobytes() == expected.tobytes()
+
+
+class TestNonemptyBoxes:
+    def test_drops_zero_area_boxes(self):
+        boxes = [[0, 0, 10, 10], [5, 0, 5, 10], [0, 3, 10, 3], [1, 1, 2, 2], [4, 4, 3, 9]]
+        assert nonempty_boxes(boxes) == [0, 3]
+
+    def test_box_entirely_in_the_padding_is_dropped_after_mapping(self):
+        meta = LetterboxMeta(scale=0.5, pad_left=0.0, pad_top=8.0, width=128, height=96)
+        mapped = unletterbox_boxes([[10, 0, 20, 6], [10, 10, 20, 20]], meta)
+        assert nonempty_boxes(mapped) == [1]

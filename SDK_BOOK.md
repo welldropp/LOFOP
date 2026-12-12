@@ -99,7 +99,13 @@ raises `LofopError` telling you the exact install command:
 >>> lofop.tracking.LofopTracker()
 LofopError: LOFOP tracking needs numpy for its motion model.
 Install the tracking extra:  pip install "lofop[tracking]"
+>>> from lofop import Detector     # without PyTorch
+DependencyError: lofop.Detector needs PyTorch, which is not installed. Install it with:
+pip install "lofop[models]"  (for deployment without PyTorch, use lofop.runtime.Detector)
 ```
+
+`DependencyError` is also an `ImportError`, so an existing `except ImportError` around an
+optional import keeps working.
 
 Optionally, compile the native ops for a 20&ndash;200&times; speedup on box operations. It is
 never required &mdash; there is a pure-Python fallback that produces identical results:
@@ -216,8 +222,10 @@ det.predict("crowd.jpg", score_threshold=0.1)   # recall-first, more boxes
 det.predict("crowd.jpg", score_threshold=0.6)   # precision-first, fewer
 ```
 
-Boxes come back in the original image's coordinate system. LOFOP resizes internally to
-`image_size` and maps the boxes back, so you never do that arithmetic yourself.
+Boxes come back in the original image's coordinate system. LOFOP letterboxes internally
+to `image_size` (an aspect-preserving resize with grey padding, the same transform used in
+training and by every deployment runtime) and maps the boxes back, so you never do that
+arithmetic yourself. A prediction that lies entirely in the padding is dropped.
 
 ### Duplicate removal on dense variants
 
@@ -909,8 +917,9 @@ det = Detector("model.onnx", providers=["CUDAExecutionProvider", "CPUExecutionPr
 
 ### Letterboxing
 
-The runtime preprocesses with **letterbox** resizing, which preserves aspect
-ratio by padding rather than stretching, and maps boxes back afterwards:
+Every LOFOP path -- training, `lofop.Detector.predict`, `lofop.runtime` and the C++
+SDK -- preprocesses with **letterbox** resizing, which preserves aspect ratio by padding
+rather than stretching, and maps boxes back afterwards:
 
 ```python
 from lofop.ops.preprocess import letterbox, unletterbox_boxes
@@ -919,14 +928,16 @@ tensor, meta = letterbox(pixels, width, height, size=640, pad_value=0.447)
 boxes = unletterbox_boxes(boxes, meta)
 ```
 
-`letterbox` runs on the native C++ kernel when it is built and falls back to
-Python otherwise, like every other LOFOP op.
+`letterbox` runs on the native C++ kernel when it is built, and otherwise on a NumPy
+or pure Python replica of that kernel. All three produce the **same bytes**: the replicas
+repeat the kernel's float32 and double arithmetic step for step, and the test suite
+compares them byte for byte. `tensor` is a float32 `array.array`;
+`numpy.frombuffer(tensor, dtype=numpy.float32)` views it without a copy.
 
-This is worth knowing even if you never call it directly: the training path
-in Part II still resizes to a square and distorts aspect ratio, so a model
-trained through `Detector.train` and served through `lofop.runtime` sees
-slightly different geometry. Until letterboxing reaches the training path,
-prefer matching the two if you are measuring accuracy carefully.
+So a model sees exactly the same input tensor in training, in `Detector.predict`, in
+`lofop.runtime` and in the C++ SDK. `tests/test_cross_path_parity.py` runs one exported
+model through all three inference paths and requires the same detections (measured:
+boxes within 3e-5 px, scores within 1e-7).
 
 ### Images without Pillow
 
@@ -952,7 +963,7 @@ bit-identical to the Python path. See [`docs/cpp-sdk.md`](docs/cpp-sdk.md).
 | Input | checkpoints and configs | exported ONNX |
 | Batching | yes | one image at a time |
 | Returns | `list[Detections]` | `list[Detection]` |
-| Preprocessing | square resize | letterbox |
+| Preprocessing | letterbox | letterbox (identical) |
 | Use for | development, training, evaluation | serving, edge devices |
 
 ## 16. Experiment tracking
@@ -1009,14 +1020,23 @@ Every tier produces **identical results**; the test suite asserts it. If a tier 
 missing or a CUDA call fails, LOFOP falls back silently and correctly.
 
 ```python
-from lofop.ops import iou_matrix, nms, batched_nms, soft_nms, decode_dense
+from lofop.ops import iou_matrix, nms, batched_nms, class_offset_boxes, soft_nms, decode_dense
 
 iou_matrix(boxes_a, boxes_b)
 nms(boxes, scores, iou_threshold=0.5, max_keep=300)
 batched_nms(boxes, scores, class_ids, iou_threshold=0.5)
+shifted = class_offset_boxes(boxes, class_ids)   # class-aware input for soft_nms
 keep, decayed = soft_nms(boxes, scores, sigma=0.5, method="gaussian")
 indices, labels, best = decode_dense(class_scores, score_threshold=0.25)
 ```
+
+`batched_nms` makes the class-blind kernel class-aware by moving each class into its
+own band of coordinates. The bands are sized to the boxes themselves
+(`stride = max - min + 1`, numbered by the class's rank among the classes present), so
+shifted values stay small enough for the float32 kernels to resolve to well under a
+pixel whatever the class id. `class_offset_boxes` exposes that shift, for example to
+make `soft_nms` class-aware. The torch detector and the C++ SDK apply the identical
+shift.
 
 Measured speedups, C++ versus pure Python: NMS 38&ndash;145&times;, Soft-NMS 23&ndash;80&times;,
 IoU 22&ndash;25&times;, dense decode 35&ndash;48&times; on the zero-copy numpy path.
@@ -1277,8 +1297,9 @@ RUN pip install lofop && \
 
 ## 23. Troubleshooting
 
-**`LofopError: ... pip install "lofop[tracking]"`**
-Working as designed. Install the named extra.
+**`LofopError: ... pip install "lofop[tracking]"`** or **`DependencyError: ... pip install "lofop[models]"`**
+Working as designed. Install the named extra (or, for serving only, use the torch-free
+`lofop.runtime.Detector`).
 
 **`Unknown model 'lofop-detect-x'`**
 The error lists every valid variant. See chapter 5.
@@ -1361,7 +1382,8 @@ Detector(model="lofop-detect-s", *, num_classes=80, checkpoint=None, class_names
 
 ### lofop.ops
 
-`iou_matrix`, `nms`, `batched_nms`, `soft_nms`, `decode_dense`, `backend`,
+`iou_matrix`, `nms`, `batched_nms`, `class_offset_boxes`, `soft_nms`, `decode_dense`,
+`backend`,
 `build_native`, `find_library`, `load_native`, `load_native_cuda`,
 `assignment.optimal_assignment`, `assignment.greedy_assignment`
 
@@ -1373,8 +1395,10 @@ Detector(model="lofop-detect-s", *, num_classes=80, checkpoint=None, class_names
 ### lofop.runtime
 
 `Detector`, `Detection`, `Image` &mdash; the torch-free ONNX serving path.
-Preprocessing helpers live in `lofop.ops.preprocess`: `letterbox`,
-`unletterbox_boxes`, `LetterboxMeta`.
+Preprocessing helpers live in `lofop.ops.preprocess`: `letterbox`, `letterbox_geometry`,
+`unletterbox_boxes`, `nonempty_boxes`, `LetterboxMeta`, `DEFAULT_PAD_VALUE`. The torch
+equivalents for training code are `lofop.training.torch_data.letterbox_image` and
+`letterbox_tensor`.
 
 ### lofop.mlops
 
@@ -1383,7 +1407,8 @@ Preprocessing helpers live in `lofop.ops.preprocess`: `letterbox`,
 ### Exceptions
 
 All inherit from `LofopError` and carry a `context` dict: `ModelError`, `DataError`,
-`ConfigError`, `RegistryError`, `BuildError`.
+`ConfigError`, `RegistryError`, `BuildError`, and `DependencyError` (a missing extra;
+also an `ImportError`).
 
 ```python
 from lofop import LofopError
@@ -1402,8 +1427,6 @@ Stated plainly, so you can plan around it:
 
 - **No published pretrained checkpoints.** Every model trains from scratch today. This is
   LOFOP's largest gap and its top roadmap item.
-- **Letterboxing is serving-only.** `lofop.runtime` letterboxes, but the
-  training path still resizes to a square, so the two see different geometry.
 - **Box-only evaluation.** No mask mAP, no keypoint OKS.
 - **Export gaps.** ONNX and TensorRT cover dense detection only.
 - **Pose flip augmentation disabled**, pending left/right keypoint pair mapping.

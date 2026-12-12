@@ -6,6 +6,77 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **Training and PyTorch inference now letterbox**, with the same kernel as
+  `lofop.runtime` and the C++ SDK. `DetectionTorchDataset` and
+  `Detector.predict` used to stretch images to a square, so a model trained
+  in Python saw different pixels when served by the runtime or the C++ SDK.
+  Every path now feeds the network byte-identical input for the same image,
+  and boxes, masks and keypoints move through the same geometry.
+  `tests/test_cross_path_parity.py` (and a new `parity` CI job) runs one
+  exported model through all three inference paths: boxes agree within
+  3e-5 px, scores within 1e-7. *Migration:* checkpoints trained before this
+  change learned stretched geometry; fine-tune or retrain them to recover
+  full accuracy under letterboxing.
+- `lofop.ops.letterbox` returns a float32 `array.array` instead of a Python
+  `list` of 3 x size x size floats. It indexes and iterates like before,
+  and `numpy.frombuffer` / `torch.frombuffer` view it without a copy.
+  Code that compared the result to a `list` with `==` must wrap it in
+  `list(...)`.
+
+### Fixed
+- Letterbox parity is now exact rather than approximate. The Python
+  fallback computed the scale in float64 where the C++ kernel uses float32,
+  so some sizes got a different content extent: a 448x7 image at 416 px was
+  7 px tall in Python and 6 px in C++. The fallbacks (a new vectorised NumPy
+  one and the pure Python one) now repeat the kernel's arithmetic step for
+  step and match it byte for byte. `unletterbox_boxes` likewise computes in
+  float32 on every tier. Native builds (Python and CMake) disable
+  fused multiply-add so ARM64 matches x86-64 exactly.
+- `letterbox` is fast without the native library: about 28 ms for 1080p to
+  640 px on the NumPy path (7 ms native), where the old list-based path
+  allocated 1.2 million Python floats per image. `lofop.runtime` views the
+  buffer with no per-element conversion.
+- Detections that lie entirely in the letterbox padding map to zero-area
+  boxes after clamping; `Detector.predict`, `lofop.runtime` and the C++ SDK
+  now drop them instead of returning degenerate boxes.
+- Class-aware NMS no longer misses duplicates of high class ids. Classes
+  were separated by adding a fixed `1e7 * class_id` to box coordinates before
+  the float32 NMS kernels, where float32 spacing reaches 16 px at class 14
+  and 64 px at class 79. Same-class duplicates with IoU 0.82 then survived
+  NMS for 39 of the 80 COCO class ids. Affected `LofopDetect.predict`
+  (greedy and soft modes, including the seg/pose variants),
+  `postprocess_dense`, `lofop.runtime.Detector`, and the C++ SDK. All paths
+  now shift each class into a band sized to the boxes themselves, numbered
+  by the class's rank among those present and computed in float64, and the
+  paths hand the kernel bit-identical coordinates.
+- `from lofop import Detector` (and `import lofop.models` /
+  `lofop.training`) without PyTorch now raises `DependencyError` naming
+  `pip install "lofop[models]"` and pointing at the torch-free
+  `lofop.runtime.Detector`, instead of a bare `ModuleNotFoundError`.
+- The C++ SDK reported version 1.2.1 (`lofop_version()`, CMake project);
+  it now matches the package at 1.2.2.
+- The numpy-blocking dependency-hygiene test used the
+  `find_module`/`load_module` import protocol, which Python 3.12 dropped, so
+  it failed on 3.12+. It now uses a `find_spec` finder.
+
+### Added
+- `lofop.ops.letterbox_geometry`, `nonempty_boxes` and `DEFAULT_PAD_VALUE`;
+  `lofop.training.torch_data.letterbox_image` / `letterbox_tensor`;
+  `lofop.runtime.Detector(pad_value=...)`.
+- `cpp/tests/parity_dump.cpp` (`lofop_parity_dump`, built with ONNX
+  Runtime), driven by the cross-path parity test.
+- `lofop.core.DependencyError` (a `LofopError` and an `ImportError`) and
+  `missing_dependency()`, the standard missing-extra error.
+- `scripts/check_version_sync.py` also checks `cpp/CMakeLists.txt` and
+  `lofop::kVersion`, so the C++ SDK version cannot drift again.
+- `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
+  to make `soft_nms` class-aware).
+
+### Removed
+- `lofop.ops.boxes.CLASS_OFFSET`. A fixed offset cannot be precise in
+  float32; use `class_offset_boxes` instead.
+
 ## [1.2.2] - 2026-09-15
 
 ### Added

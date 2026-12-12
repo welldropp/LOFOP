@@ -1,0 +1,144 @@
+"""One model, three inference paths, the same detections.
+
+Exports a LOFOP-Detect model to ONNX, then runs the same images through
+
+* ``lofop.Detector.predict``      -- PyTorch,
+* ``lofop.runtime.Detector``      -- Python with ONNX Runtime, no torch,
+* ``lofop_parity_dump``           -- the C++ SDK (when built; see below),
+
+and requires the three to agree. They share every preprocessing and
+post-processing kernel (letterbox, dense decode, class-aware NMS, inverse
+mapping, zero-area filtering), so the only remaining difference is the
+network arithmetic itself: PyTorch versus ONNX Runtime kernels, a few float32
+ulps apart. The tolerances below bound exactly that.
+
+The C++ leg runs when ``LOFOP_CPP_PARITY_DUMP`` points at the binary built by
+``cmake -S cpp -B build -DLOFOP_WITH_ONNXRUNTIME=ON ...`` (it is
+``build/lofop_parity_dump``); otherwise those cases are skipped.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("onnx")
+pytest.importorskip("onnxruntime")
+pytest.importorskip("numpy")
+
+from PIL import Image  # noqa: E402
+
+from lofop import Detector  # noqa: E402
+from lofop.runtime import Detector as RuntimeDetector  # noqa: E402
+
+SIZE = 96
+THRESHOLD = 0.02
+MAX_DETECTIONS = 25
+BOX_TOLERANCE = 1e-3   # px in the original image; measured worst case 3e-5
+SCORE_TOLERANCE = 1e-6  # measured worst case 9e-8
+CPP_DUMP = os.environ.get("LOFOP_CPP_PARITY_DUMP")
+
+# Non-square on purpose: letterboxing (and its inverse) only does real work
+# when the aspect ratio differs from the model's square input.
+IMAGE_SHAPES = [(150, 90), (70, 130), (96, 96), (321, 47)]
+
+
+def make_image(width: int, height: int) -> Image.Image:
+    image = Image.new("RGB", (width, height))
+    image.putdata([
+        ((x * 7 + y * 3) % 256, (x * y) % 256, (255 - x * 2 + y) % 256)
+        for y in range(height) for x in range(width)
+    ])
+    return image
+
+
+@pytest.fixture(scope="module")
+def setup(tmp_path_factory):
+    root = tmp_path_factory.mktemp("parity")
+    torch.manual_seed(0)
+    detector = Detector("lofop-detect-n", num_classes=4, image_size=SIZE, device="cpu")
+    detector.model.score_threshold = THRESHOLD
+    detector.model.max_detections = MAX_DETECTIONS
+    model_path = detector.export(root / "model.onnx")
+    runtime = RuntimeDetector(
+        model_path, score_threshold=THRESHOLD, max_detections=MAX_DETECTIONS,
+    )
+    images = {}
+    for width, height in IMAGE_SHAPES:
+        path = root / f"image_{width}x{height}.ppm"  # PPM: readable by the C++ SDK too
+        make_image(width, height).save(path)
+        images[(width, height)] = path
+    return detector, runtime, model_path, images
+
+
+def from_torch(detector, path):
+    result = detector.predict(str(path))[0]
+    return [(label, score, box)
+            for box, score, label in zip(result.boxes, result.scores, result.labels)]
+
+
+def from_runtime(runtime, path):
+    return [(hit.label, hit.score, list(hit.box)) for hit in runtime.predict(str(path))]
+
+
+def from_cpp(model_path, path):
+    completed = subprocess.run(
+        [CPP_DUMP, str(model_path), str(path), str(THRESHOLD), str(MAX_DETECTIONS)],
+        capture_output=True, text=True, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    rows = []
+    for line in completed.stdout.splitlines():
+        label, score, *box = line.split()
+        rows.append((int(label), float(score), [float(v) for v in box]))
+    return rows
+
+
+def assert_same(left, right, *, box_tol, score_tol):
+    assert len(left) == len(right) > 0
+    for (l_label, l_score, l_box), (r_label, r_score, r_box) in zip(left, right):
+        assert l_label == r_label
+        assert l_score == pytest.approx(r_score, abs=score_tol)
+        assert l_box == pytest.approx(r_box, abs=box_tol)
+
+
+@pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_torch_matches_runtime(setup, shape):
+    detector, runtime, _, images = setup
+    assert_same(from_torch(detector, images[shape]), from_runtime(runtime, images[shape]),
+                box_tol=BOX_TOLERANCE, score_tol=SCORE_TOLERANCE)
+
+
+@pytest.mark.skipif(not CPP_DUMP, reason="set LOFOP_CPP_PARITY_DUMP to the C++ dump binary")
+@pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_cpp_matches_runtime(setup, shape):
+    # Same kernels on both sides; only the ONNX Runtime build may differ (the
+    # C++ SDK links whichever release it was built against), which moves
+    # outputs by float32 ulps. Measured: boxes 1.5e-5 px, scores 9e-8.
+    _, runtime, model_path, images = setup
+    assert_same(from_cpp(model_path, images[shape]), from_runtime(runtime, images[shape]),
+                box_tol=1e-3, score_tol=1e-6)
+
+
+def test_input_tensors_are_identical(setup):
+    """The PyTorch and runtime paths feed the network byte-identical input."""
+    np = pytest.importorskip("numpy")
+    from lofop.ops.preprocess import letterbox
+    from lofop.runtime import Image as RuntimeImage
+
+    detector, runtime, _, images = setup
+    path = images[(150, 90)]
+    torch_input, _ = detector._load_image(path)
+    pixels = RuntimeImage.load(path)
+    runtime_input, _ = letterbox(pixels.pixels, pixels.width, pixels.height, size=SIZE)
+    assert np.array_equal(torch_input.numpy().reshape(-1),
+                          np.frombuffer(runtime_input, dtype=np.float32))
+
+
+def test_exported_path_is_reported(setup):
+    _, _, model_path, _ = setup
+    assert Path(model_path).is_file()
