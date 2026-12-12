@@ -269,6 +269,7 @@ def soft_nms(
             1 if method == "gaussian" else 0, int(max_keep), keep, out_scores,
         )
         # buffers alive through the native call
+        _ = keep_boxes, keep_scores
         return list(keep[:kept]), list(out_scores[:kept])
     if hasattr(boxes, "tolist"):
         boxes, scores = boxes.tolist(), [float(s) for s in scores]
@@ -337,7 +338,7 @@ def decode_dense(
         raise LofopError("Native ops library is not built; run lofop.ops.native.build_native()")
     count = n * num_classes
     if lib is not None and hasattr(lib, "lofop_decode_dense"):
-        c_scores, keepalive = _c_float_view(class_scores, count)
+        c_scores, _keepalive = _c_float_view(class_scores, count)
         copied = c_scores is None or isinstance(c_scores, ctypes.Array)
         if copied and native is not True:
             # Measured: flattening N*C Python floats into a C buffer costs
@@ -352,7 +353,7 @@ def decode_dense(
             if len(flat) != count:
                 raise LofopError("class_scores rows must have equal length")
             c_scores = (ctypes.c_float * count)(*flat)
-            keepalive = c_scores
+            _keepalive = c_scores
     if lib is not None and hasattr(lib, "lofop_decode_dense"):
         idx = (ctypes.c_int32 * n)()
         labels = (ctypes.c_int32 * n)()
