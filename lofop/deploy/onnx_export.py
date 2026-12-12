@@ -17,7 +17,9 @@ so a graph that silently baked in one size cannot pass.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import torch
 from torch import Tensor, nn
@@ -72,6 +74,7 @@ def export_onnx(
     dynamic: bool = False,
     verify: bool = True,
     tolerance: float = 1e-4,
+    metadata: dict[str, Any] | None = None,
 ) -> Path:
     """Export a detector to ONNX and (optionally) verify it numerically.
 
@@ -88,6 +91,9 @@ def export_onnx(
             the torch outputs.
         tolerance: Maximum allowed absolute output difference during
             verification.
+        metadata: Values stored in the graph's ``metadata_props`` under
+            ``lofop.<key>`` (JSON-encoded), e.g. ``class_names``; read back
+            by :class:`lofop.runtime.Detector`. Needs the ``onnx`` package.
 
     Returns:
         The written path.
@@ -115,6 +121,8 @@ def export_onnx(
         raise LofopError(
             f"ONNX export failed: {exc}", context={"target": str(path)}
         ) from exc
+    if metadata:
+        _write_metadata(path, metadata)
     logger.info(
         "Exported ONNX model to %s (%.1f MB, dynamic=%s)",
         path, path.stat().st_size / 1e6, dynamic,
@@ -127,6 +135,20 @@ def export_onnx(
         max_diff = verify_onnx(wrapper, path, examples, tolerance=tolerance)
         logger.info("ONNX verification passed (max diff %.2e)", max_diff)
     return path
+
+
+def _write_metadata(path: Path, metadata: dict[str, Any]) -> None:
+    """Store ``metadata`` as ``lofop.<key>`` JSON entries in the graph's metadata_props."""
+    try:
+        import onnx
+    except ModuleNotFoundError:
+        logger.warning("onnx is not installed; the exported model carries no LOFOP metadata")
+        return
+    proto = onnx.load(str(path))
+    for key, value in metadata.items():
+        entry = proto.metadata_props.add()
+        entry.key, entry.value = f"lofop.{key}", json.dumps(value)
+    onnx.save(proto, str(path))
 
 
 def verify_onnx(

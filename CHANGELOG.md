@@ -7,6 +7,67 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **`LOFOP(...)`, one entry point for every model.** It is exported lazily
+  from `lofop`, so `import lofop` stays torch-free.
+  - A variant name, config, or `.pt` checkpoint returns a PyTorch `Detector`.
+  - An exported `.onnx` file returns an `OnnxModel` on the torch-free
+    runtime. A subprocess test with torch blocked shows this path never
+    imports PyTorch.
+  - Both are `LOFOP` instances and share one `predict`/`track`
+    implementation.
+  - A TensorRT `.engine` path raises an error that points to ONNX Runtime's
+    TensorRT provider.
+- **`Results`**: one result type for PyTorch, ONNX and tracking output, in
+  the torch-free `lofop.deploy.postprocess`. `Detections` is now an alias,
+  and the existing fields are unchanged.
+  - New fields: `class_names`, `orig_shape`, `speed` (`preprocess_ms`,
+    `inference_ms`, `postprocess_ms`, measured on both paths), `orig_img` and
+    `source`.
+  - New helpers: `names`, `xyxy`, `confidence`, `class_id` (numpy views),
+    `select`, `filter_by_class`, `to_dict`, `to_json`, `plot` and `save`.
+  - `to_supervision()` now carries class names.
+- `predict` changes:
+  - `stream=True` returns a lazy generator.
+  - New sources: folders, glob patterns, videos and stream URLs (via OpenCV
+    when installed), HWC arrays, and N-image batch tensors, which now give N
+    results. Previously a batch tensor silently gave one.
+  - Per-class thresholds: `conf={"person": 0.5}` or `conf={0: 0.5}`, with
+    `conf=0.3` as the single-threshold form.
+  - `model(source)` is the same as `model.predict(source)`.
+  - Source expansion is `lofop.runtime.sources.iter_sources`.
+- Self-describing checkpoints. `Detector.save()`, `Detector.train()` and
+  `lofop train` now store the model config, class names and image size next
+  to the weights. `LOFOP("best.pt")` / `Detector.load("best.pt")` rebuild
+  the model from the file alone. New `Trainer(checkpoint_extra=...)`.
+- `TrainConfig`: a typed dataclass of every training option, with defaults
+  that a test keeps equal to `Trainer`'s.
+  - `train()` takes a `TrainConfig`, flat keywords, or both.
+  - Aliases: `imgsz`, `batch`, `project`.
+  - New `data=` argument: a `Dataset`, or a `data:` mapping / YAML, as in
+    training configs.
+- `train()` adopts the dataset's class names when the model still has
+  placeholder names. A dataset with more classes than the head now fails up
+  front with a `ModelError`, instead of an `IndexError` mid-epoch.
+- `add_callback(event, fn)` on every model. Each model has its own event
+  bus, which forwards to `lofop.EVENTS`, so run tracking and TensorBoard
+  still see every model. Prediction emits `predict.start`,
+  `predict.result` and `predict.end`.
+- **`EXPORTERS` registry** (`lofop.registries`), with `Exporter` and
+  `ExportConfig` in the torch-free `lofop.deploy.exporters`.
+  - Built-in formats: `onnx` and `tensorrt` (alias `engine`). Plugins
+    register more, such as OpenVINO or LiteRT.
+  - New signature: `Detector.export(path=None, *, format=None, half=None,
+    int8=None, dynamic=None, config=None, **kwargs)`. An option a format
+    cannot honour is rejected before any work starts, and the error names
+    the formats that can.
+  - The CLI's `export --format` lists the registered formats.
+- ONNX exports store `class_names` and `image_size` in the file's metadata
+  (`export_onnx(metadata=...)`). `lofop.runtime.Detector` reads them, so
+  exported models name their detections without setup.
+- `lofop.runtime.Detector.predict_results()` returns `Results`. Its
+  `predict()` also accepts PIL images and HWC uint8 arrays.
+- `OnnxModel.summary()` lists the graph's inputs, outputs, parameter count,
+  opset and file size.
 - **LOFOP-Detect v2 architecture**, now the default for `n`, `s`, `ex`,
   `mb-n`, `mb-s` and the seg/pose variants:
   - `backbone/RidgeNetV2`: a 4x4 patchify stem, Fused-MBConv stages at
@@ -77,11 +138,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
   to make `soft_nms` class-aware).
 ### Changed
+- `Detector(num_classes=..., image_size=...)` now default to `None`. They
+  still mean 80 classes and 640 px unless a checkpoint provides values.
+- `lofop export --format onnx --fp16` now fails with a clear error. It used
+  to ignore the flag silently, because FP16 applies to TensorRT only.
 - **Migration: the default configs are now v2.** The LOFOP 1.2 models are
   frozen as `-v1` configs (`n-v1`, `s-v1`, `ex-v1`, `mb-n-v1`, `mb-s-v1`,
   `n-seg-v1`, ...; `base.yaml` became `base-v1.yaml`).
-  - Checkpoints store their config, so `Detector.load(path)` keeps working.
-  - Code that rebuilds an old checkpoint by name must use the `-v1` name.
+  - Checkpoints from 1.2 hold weights only, so they load with the `-v1` name:
+    `Detector("s-v1", checkpoint="best.pt", num_classes=N)`.
   - `ex-seg` and `ex-pose` now use width 160, to match the v2 `ex` neck.
 - **Training and PyTorch inference now letterbox**, with the same kernel as
   `lofop.runtime` and the C++ SDK. `DetectionTorchDataset` and

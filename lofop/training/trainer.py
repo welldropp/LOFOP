@@ -166,6 +166,9 @@ class Trainer:
             BatchNorm2d when training ends). Ignored on CPU and single GPU.
         find_unused_parameters: Passed to DistributedDataParallel; needed
             only for models with branches that skip some parameters.
+        checkpoint_extra: JSON-like data stored under ``"extra"`` in every
+            checkpoint. :class:`lofop.Detector` stores the model's config and
+            class names here, so ``LOFOP("best.pt")`` rebuilds the model.
     """
 
     def __init__(
@@ -193,9 +196,11 @@ class Trainer:
         close_mosaic_epochs: int = 0,
         sync_batchnorm: bool = True,
         find_unused_parameters: bool = False,
+        checkpoint_extra: dict | None = None,
     ) -> None:
         if grad_accum_steps < 1:
             raise ValueError(f"grad_accum_steps must be >= 1, got {grad_accum_steps}")
+        self.checkpoint_extra = dict(checkpoint_extra) if checkpoint_extra else None
         self.distributed, self.rank, local_device = setup_distributed(device)
         self.device = local_device or torch.device(
             device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -294,6 +299,7 @@ class Trainer:
                 path = self.checkpoints.save(
                     self._unwrapped, epoch=epoch, optimizer=self.optimizer,
                     ema_state=self.ema.state_dict(), metric=metric_value,
+                    extra=self.checkpoint_extra,
                 )
                 self.events.emit("checkpoint.saved", epoch=epoch, path=str(path))
             self.events.emit(

@@ -33,6 +33,8 @@ SCHEDULERS: Registry = HUB.new("scheduler")
 DATASETS: Registry = HUB.new("dataset")
 TRANSFORMS: Registry = HUB.new("transform")
 HOOKS: Registry = HUB.new("hook")
+# Export targets (``onnx``, ``tensorrt``, ...): see lofop.deploy.exporters.
+EXPORTERS: Registry = HUB.new("exporter")
 
 __all__ = [
     "HUB",
@@ -49,4 +51,5 @@ __all__ = [
     "DATASETS",
     "TRANSFORMS",
     "HOOKS",
+    "EXPORTERS",
 ]

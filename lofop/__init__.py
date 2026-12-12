@@ -19,11 +19,23 @@ __all__ = [
     "EVENTS",
     "PLUGINS",
     "Detector",
+    "LOFOP",
+    "Results",
 ]
 
 
 def __getattr__(name: str):
-    # Lazy so `import lofop` stays torch-free; the SDK needs lofop[models].
+    # Lazy so `import lofop` stays torch-free. LOFOP and Results are torch-free
+    # themselves (LOFOP imports the PyTorch SDK only for a PyTorch model);
+    # Detector is the PyTorch SDK and needs lofop[models].
+    if name == "LOFOP":
+        from lofop.api import LOFOP
+
+        return LOFOP
+    if name == "Results":
+        from lofop.deploy.postprocess import Results
+
+        return Results
     if name == "Detector":
         from lofop.sdk import Detector
 
