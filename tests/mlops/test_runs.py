@@ -30,7 +30,8 @@ def _simulated_run(root, bus, *, epochs=3, name="exp", fail=False):
 
 
 class TestTracker:
-    def test_records_full_run(self, tmp_path):
+    @staticmethod
+    def test_records_full_run(tmp_path):
         bus = EventBus()
         run_id = _simulated_run(tmp_path, bus, epochs=3)
         record, history = load_run(tmp_path, run_id)
@@ -43,7 +44,8 @@ class TestTracker:
         assert len(history) == 3 and history[0]["loss"] == pytest.approx(3.0)
         assert record["checkpoints"] == [f"ckpt/{i}.pt" for i in range(3)]
 
-    def test_failure_marks_status_and_unsubscribes(self, tmp_path):
+    @staticmethod
+    def test_failure_marks_status_and_unsubscribes(tmp_path):
         bus = EventBus()
         with pytest.raises(RuntimeError):
             _simulated_run(tmp_path, bus, fail=True)
@@ -51,7 +53,8 @@ class TestTracker:
         assert record["status"] == "failed"
         assert bus.listeners("train.epoch_end") == []  # cleaned up
 
-    def test_unique_ids_same_second(self, tmp_path):
+    @staticmethod
+    def test_unique_ids_same_second(tmp_path):
         bus = EventBus()
         first = _simulated_run(tmp_path, bus, epochs=1, name="a")
         second = _simulated_run(tmp_path, bus, epochs=1, name="b")
@@ -60,18 +63,21 @@ class TestTracker:
 
 
 class TestRegistryQueries:
-    def test_list_newest_first(self, tmp_path):
+    @staticmethod
+    def test_list_newest_first(tmp_path):
         bus = EventBus()
         _simulated_run(tmp_path, bus, epochs=1, name="one")
         newest = _simulated_run(tmp_path, bus, epochs=2, name="two")
         records = list_runs(tmp_path)
         assert records[0]["run_id"] == newest
 
-    def test_load_unknown_raises(self, tmp_path):
+    @staticmethod
+    def test_load_unknown_raises(tmp_path):
         with pytest.raises(LofopError):
             load_run(tmp_path, "nope")
 
-    def test_compare_table(self, tmp_path):
+    @staticmethod
+    def test_compare_table(tmp_path):
         bus = EventBus()
         a = _simulated_run(tmp_path, bus, epochs=1, name="short")
         b = _simulated_run(tmp_path, bus, epochs=3, name="long")
@@ -81,7 +87,8 @@ class TestRegistryQueries:
 
 
 class TestCli:
-    def test_runs_list_show_compare(self, tmp_path, capsys):
+    @staticmethod
+    def test_runs_list_show_compare(tmp_path, capsys):
         from lofop.cli import main
 
         bus = EventBus()
@@ -97,7 +104,8 @@ class TestCli:
         assert main(["runs", "compare", run_id, "--root", str(tmp_path)]) == 0
         assert "best mAP@50" in capsys.readouterr().out
 
-    def test_runs_list_empty(self, tmp_path, capsys):
+    @staticmethod
+    def test_runs_list_empty(tmp_path, capsys):
         from lofop.cli import main
 
         assert main(["runs", "list", "--root", str(tmp_path / "none")]) == 0
@@ -116,7 +124,8 @@ def test_importable_without_touching_torch_modules(module):
 
 
 class TestSdkIntegration:
-    def test_real_training_is_tracked(self, tmp_path):
+    @staticmethod
+    def test_real_training_is_tracked(tmp_path):
         torch = pytest.importorskip("torch")
 
         import random

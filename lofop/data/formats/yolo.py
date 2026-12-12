@@ -74,8 +74,9 @@ class YoloAdapter(DatasetAdapter):
             dataset.add_sample(sample)
         return dataset
 
+    @staticmethod
     def _parse_label_file(
-        self, path: Path, width: int, height: int, num_classes: int
+        path: Path, width: int, height: int, num_classes: int
     ) -> list[BoxAnnotation]:
         annotations = []
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):

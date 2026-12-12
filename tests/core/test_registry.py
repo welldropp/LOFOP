@@ -86,26 +86,27 @@ class TestRegistry:
 
 
 class TestQualifiedBuild:
-    def make_hub(self):
+    @staticmethod
+    def make_hub():
         hub = RegistryHub()
         hub.new("model").register(Widget, name="widget")
         hub.new("loss").register(Widget, name="cost")
         return hub
 
     def test_nested_qualified_spec_is_built(self):
-        hub = self.make_hub()
+        hub = TestQualifiedBuild.make_hub()
         built = hub["model"].build(
             {"type": "widget", "child": {"type": "loss/cost", "size": 5}}
         )
         assert isinstance(built.child, Widget) and built.child.size == 5
 
     def test_nested_unqualified_mapping_passes_through(self):
-        hub = self.make_hub()
+        hub = TestQualifiedBuild.make_hub()
         built = hub["model"].build({"type": "widget", "child": {"type": "cost", "size": 5}})
         assert built.child == {"type": "cost", "size": 5}
 
     def test_nested_specs_inside_lists(self):
-        hub = self.make_hub()
+        hub = TestQualifiedBuild.make_hub()
         built = hub["model"].build(
             {"type": "widget", "children": [{"type": "loss/cost", "size": 2}, {"plain": 1}]}
         )
@@ -120,29 +121,34 @@ class TestQualifiedBuild:
 
 
 class TestRegistryHub:
-    def test_new_and_getitem(self):
+    @staticmethod
+    def test_new_and_getitem():
         hub = RegistryHub()
         reg = hub.new("backbone")
         assert hub["backbone"] is reg
         assert reg.hub is hub
         assert "backbone" in hub
 
-    def test_duplicate_group_rejected(self):
+    @staticmethod
+    def test_duplicate_group_rejected():
         hub = RegistryHub()
         hub.new("backbone")
         with pytest.raises(RegistryError):
             hub.new("backbone")
 
-    def test_get_or_new_is_idempotent(self):
+    @staticmethod
+    def test_get_or_new_is_idempotent():
         hub = RegistryHub()
         assert hub.get_or_new("x") is hub.get_or_new("x")
 
-    def test_unknown_group(self):
+    @staticmethod
+    def test_unknown_group():
         hub = RegistryHub()
         with pytest.raises(RegistryError):
             hub["nope"]
 
-    def test_hub_build_requires_qualified_type(self):
+    @staticmethod
+    def test_hub_build_requires_qualified_type():
         hub = RegistryHub()
         hub.new("model").register(Widget, name="widget")
         assert isinstance(hub.build({"type": "model/widget"}), Widget)

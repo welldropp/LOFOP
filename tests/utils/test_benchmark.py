@@ -18,12 +18,14 @@ from lofop.utils import (  # noqa: E402
 
 
 class TestFlops:
-    def test_conv_flops_exact(self):
+    @staticmethod
+    def test_conv_flops_exact():
         # 1 conv: out 4x8x8, kernel 3x3, in 3 channels -> 2*4*64*9*3 MAC-FLOPs.
         model = nn.Conv2d(3, 4, 3, padding=1)
         assert count_flops(model, image_size=8) == 2 * 4 * 8 * 8 * 9 * 3
 
-    def test_linear_counted(self):
+    @staticmethod
+    def test_linear_counted():
         class Tiny(nn.Module):
             def __init__(self):
                 super().__init__()
@@ -36,12 +38,13 @@ class TestFlops:
 
 
 class TestReportAndTable:
-    def make_report(self, accuracy=None):
+    @staticmethod
+    def make_report(accuracy=None):
         model = nn.Sequential(nn.Conv2d(3, 4, 3, padding=1), nn.SiLU())
         return benchmark_model(model, "tiny", image_size=16, accuracy=accuracy)
 
     def test_structural_metrics_measured(self):
-        report = self.make_report()
+        report = TestReportAndTable.make_report()
         assert report.parameters == sum(
             p.numel() for p in nn.Conv2d(3, 4, 3, padding=1).parameters()
         )
@@ -50,7 +53,7 @@ class TestReportAndTable:
         assert report.cpu_fps and report.cpu_fps > 0
 
     def test_table_dashes_without_accuracy(self):
-        table = render_table([self.make_report()])
+        table = render_table([TestReportAndTable.make_report()])
         assert "| mAP@50 | - |" in table
         assert "Parameters" in table and "FLOPs" in table and "Model Size" in table
 
@@ -58,13 +61,13 @@ class TestReportAndTable:
         metrics = DetectionMetrics(
             map50=0.5, map50_95=0.3, precision=0.7, recall=0.6, per_class_ap50={}
         )
-        table = render_table([self.make_report(accuracy=metrics)])
+        table = render_table([TestReportAndTable.make_report(accuracy=metrics)])
         assert "| mAP@50 | 0.5000 |" in table
         assert "| Recall | 0.6000 |" in table
 
     def test_reference_columns_render_verbatim(self):
         table = render_table(
-            [self.make_report()],
+            [TestReportAndTable.make_report()],
             reference_columns={"Reference (paper)": {"Parameters": "20,000,000"}},
         )
         assert "Reference (paper)" in table
@@ -72,12 +75,13 @@ class TestReportAndTable:
 
 
 class TestCsvJsonExport:
-    def make_report(self, accuracy=None):
+    @staticmethod
+    def make_report(accuracy=None):
         model = nn.Sequential(nn.Conv2d(3, 4, 3, padding=1), nn.SiLU())
         return benchmark_model(model, "tiny", image_size=16, accuracy=accuracy)
 
     def test_record_is_flat_and_none_safe(self):
-        record = self.make_report().to_record()
+        record = TestCsvJsonExport.make_report().to_record()
         assert record["name"] == "tiny" and record["parameters"] > 0
         assert record["map50"] is None  # no accuracy supplied
 
@@ -85,11 +89,11 @@ class TestCsvJsonExport:
         metrics = DetectionMetrics(
             map50=0.5, map50_95=0.3, precision=0.7, recall=0.6, per_class_ap50={}, f1=0.65
         )
-        record = self.make_report(accuracy=metrics).to_record()
+        record = TestCsvJsonExport.make_report(accuracy=metrics).to_record()
         assert record["map50"] == 0.5 and record["f1"] == 0.65
 
     def test_csv_has_header_and_row(self):
-        csv_text = render_csv([self.make_report()])
+        csv_text = render_csv([TestCsvJsonExport.make_report()])
         lines = csv_text.strip().splitlines()
         assert lines[0].startswith("name,parameters,flops")
         assert len(lines) == 2
@@ -97,10 +101,10 @@ class TestCsvJsonExport:
     def test_json_roundtrips(self):
         import json
 
-        data = json.loads(render_json([self.make_report()]))
+        data = json.loads(render_json([TestCsvJsonExport.make_report()]))
         assert isinstance(data, list) and data[0]["name"] == "tiny"
 
     def test_write_reports_creates_three_files(self, tmp_path):
-        written = write_reports([self.make_report()], tmp_path / "res")
+        written = write_reports([TestCsvJsonExport.make_report()], tmp_path / "res")
         assert set(written) == {"md", "csv", "json"}
         assert all(path.is_file() for path in written.values())

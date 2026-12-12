@@ -193,8 +193,7 @@ class Detector:
             (``boxes`` xyxy in the image's own pixels, ``scores`` descending,
             ``labels`` class indices; map to names via ``class_names``).
         """
-        singular = isinstance(source, (str, Path, Image.Image, torch.Tensor))
-        items = [source] if singular else list(source)
+        items = [source] if isinstance(source, (str, Path, Image.Image, torch.Tensor)) else list(source)
         old_threshold = self.model.score_threshold
         if score_threshold is not None:
             self.model.score_threshold = score_threshold

@@ -68,23 +68,27 @@ class TestAssigner:
 
 
 class TestLosses:
-    def test_focal_loss_orders_hard_above_easy(self):
+    @staticmethod
+    def test_focal_loss_orders_hard_above_easy():
         target = torch.tensor([1.0])
         easy = sigmoid_focal_loss(torch.tensor([4.0]), target)
         hard = sigmoid_focal_loss(torch.tensor([-4.0]), target)
         assert hard.item() > easy.item() > 0
 
-    def test_focal_loss_alpha_balances_classes(self):
+    @staticmethod
+    def test_focal_loss_alpha_balances_classes():
         logits = torch.tensor([0.0])
         pos = sigmoid_focal_loss(logits, torch.tensor([1.0]), alpha=0.25)
         neg = sigmoid_focal_loss(logits, torch.tensor([0.0]), alpha=0.25)
         assert pos.item() == pytest.approx(neg.item() / 3.0, rel=1e-4)
 
-    def test_giou_perfect_box_zero_loss(self):
+    @staticmethod
+    def test_giou_perfect_box_zero_loss():
         box = torch.tensor([[10.0, 10.0, 50.0, 50.0]])
         assert giou_loss(box, box).item() == pytest.approx(0.0, abs=1e-6)
 
-    def test_giou_disjoint_boxes_have_gradient_signal(self):
+    @staticmethod
+    def test_giou_disjoint_boxes_have_gradient_signal():
         pred = torch.tensor([[0.0, 0.0, 10.0, 10.0]], requires_grad=True)
         target = torch.tensor([[100.0, 100.0, 120.0, 120.0]])
         loss = giou_loss(pred, target)
@@ -92,7 +96,8 @@ class TestLosses:
         loss.backward()
         assert pred.grad is not None and pred.grad.abs().sum() > 0
 
-    def test_pairwise_iou_known_values(self):
+    @staticmethod
+    def test_pairwise_iou_known_values():
         a = torch.tensor([[0.0, 0.0, 10.0, 10.0]])
         b = torch.tensor([[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 15.0, 15.0]])
         iou = pairwise_iou(a, b)

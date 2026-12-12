@@ -27,7 +27,8 @@ def _payload():
 
 
 class TestCocoExtras:
-    def test_polygons_and_keypoints_roundtrip(self, tmp_path):
+    @staticmethod
+    def test_polygons_and_keypoints_roundtrip(tmp_path):
         source = tmp_path / "in.json"
         source.write_text(json.dumps(_payload()), encoding="utf-8")
         dataset = load_dataset("coco", source)
