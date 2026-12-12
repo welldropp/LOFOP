@@ -1,14 +1,17 @@
 """LOFOP deployment subsystem: model export and runtime post-processing.
 
 ``onnx_export`` needs PyTorch (and onnxruntime for verification);
-``postprocess`` is torch-free so inference hosts only need the core
-framework beside their ONNX runtime.
+``postprocess`` (with the unified :class:`Results` type) and ``exporters``
+(the ``EXPORTERS`` registry) are torch-free, so inference hosts only need the
+core framework beside their ONNX runtime.
 """
 
-from lofop.deploy.postprocess import Detections, postprocess_dense
+from lofop.deploy.exporters import ExportConfig, Exporter, get_exporter
+from lofop.deploy.postprocess import Detections, Results, postprocess_dense
 
 __all__ = [
-    "Detections", "postprocess_dense",
+    "Results", "Detections", "postprocess_dense",
+    "ExportConfig", "Exporter", "get_exporter",
     "export_onnx", "DenseExportWrapper",
     "export_tensorrt", "build_engine_from_onnx",
 ]

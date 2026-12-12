@@ -139,7 +139,8 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--config", required=True, help="model config YAML")
     export.add_argument("--checkpoint", default=None, help="weights (best.pt/last.pt) to load")
     export.add_argument(
-        "--format", choices=["onnx", "tensorrt"], default="onnx", help="export format",
+        "--format", choices=_export_formats(), default="onnx",
+        help="export format (any registered exporter)",
     )
     export.add_argument("--size", type=int, default=640, help="input resolution for the graph")
     export.add_argument("--opset", type=int, default=18, help="ONNX opset version")
@@ -151,6 +152,13 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--fp16", action="store_true", help="TensorRT: enable FP16 kernels")
     export.add_argument("-o", "--output", type=Path, required=True, help="output path")
     return parser
+
+
+def _export_formats() -> list[str]:
+    import lofop.deploy.exporters  # noqa: F401  (registers the built-in exporters)
+    from lofop.registries import EXPORTERS
+
+    return sorted(EXPORTERS)
 
 
 def _load_kwargs(args: argparse.Namespace) -> dict:
@@ -223,13 +231,29 @@ def _cmd_train(args: argparse.Namespace) -> int:
         val_ds = DetectionTorchDataset(
             load_dataset(data.format, data.val_source, **load_kwargs), image_size=image_size,
         )
-    trainer = Trainer(model, train_ds, val_ds, **cfg.get("training", Config()).to_dict())
+    record = {
+        "format": 1,
+        "config": {"model": cfg.model.to_dict()},
+        "image_size": image_size,
+        "class_names": _class_names(train_ds),
+    }
+    training = cfg.get("training", Config()).to_dict()
+    training.setdefault("checkpoint_extra", {"lofop": record})
+    trainer = Trainer(model, train_ds, val_ds, **training)
     if args.resume:
         trainer.resume()
     metrics = trainer.fit()
     if metrics is not None:
         print(f"final: mAP50 {metrics.map50:.4f}, mAP50-95 {metrics.map50_95:.4f}")
     return 0
+
+
+def _class_names(torch_ds) -> list[str]:
+    """Class names in training label order, so checkpoints reopen by name."""
+    dataset = torch_ds.dataset
+    index_of = torch_ds.class_index
+    names = {index_of[c.id]: c.name for c in dataset.categories if c.id in index_of}
+    return [names.get(i, str(i)) for i in range(len(index_of))]
 
 
 def _cmd_benchmark(args: argparse.Namespace) -> int:
@@ -275,24 +299,23 @@ def _cmd_export(args: argparse.Namespace) -> int:
         state = payload.get("ema", {}).get("module", payload.get("model", payload))
         model.load_state_dict(state)
 
-    if args.format == "tensorrt":
-        from lofop.deploy import export_tensorrt
+    from lofop.deploy.exporters import ExportConfig, get_exporter
 
-        path = export_tensorrt(model, args.output, image_size=args.size, fp16=args.fp16)
-        size_mb = path.stat().st_size / 1e6
+    exporter = get_exporter(args.format)
+    config = ExportConfig(
+        format=exporter.format, half=args.fp16, dynamic=args.dynamic,
+        image_size=args.size, opset=args.opset, verify=not args.no_verify,
+    )
+    exporter.check(config)
+    path = exporter.export(model, args.output, config, image_size=args.size)
+    size_mb = path.stat().st_size / 1e6
+    if exporter.format == "tensorrt":
         print(f"Exported TensorRT engine {path} ({size_mb:.1f} MB, fp16={args.fp16})")
-        return 0
-
-    from lofop.deploy import export_onnx
-
-    path = export_onnx(
-        model, args.output, image_size=args.size, opset=args.opset,
-        dynamic=args.dynamic, verify=not args.no_verify,
-    )
-    print(
-        f"Exported {path} ({path.stat().st_size / 1e6:.1f} MB, "
-        f"dynamic={args.dynamic}, verified={not args.no_verify})"
-    )
+    else:
+        print(
+            f"Exported {path} ({size_mb:.1f} MB, "
+            f"dynamic={args.dynamic}, verified={not args.no_verify})"
+        )
     return 0
 
 

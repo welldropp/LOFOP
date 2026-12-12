@@ -74,6 +74,9 @@ def to_supervision(detections: Detections) -> Any:
         array = masks.cpu().numpy() if hasattr(masks, "cpu") else numpy.asarray(masks)
         payload["mask"] = array.astype(bool)
 
+    if getattr(detections, "class_names", None) is not None:
+        payload["data"] = {"class_name": numpy.asarray(detections.names)}
+
     return supervision.Detections(**payload)
 
 

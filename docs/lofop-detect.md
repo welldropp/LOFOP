@@ -41,8 +41,10 @@ Every block is a registry entry (`backbone/RidgeNetV2`, `neck/DeltaFusionV2`, `h
 **v2 and v1.** LOFOP 1.3 makes the v2 blocks the default for every `n`/`s`/`m`/`ex`/`mb-*`
 config (and the seg/pose variants built on them). The LOFOP 1.2 architecture is kept,
 unchanged, under `-v1` names (`n-v1`, `s-v1`, `ex-v1`, `mb-n-v1`, `mb-s-v1`, `n-seg-v1`, ...),
-so checkpoints trained on 1.2 still load: `Detector.load(path)` reads the config stored in the
-checkpoint, and `Detector("n-v1")` builds the old model by name. Sections 2.1-2.5 describe the
+so checkpoints trained on 1.2 still load. Those checkpoints hold weights only, so name the
+architecture: `Detector("n-v1", checkpoint="best.pt", num_classes=N)`. Checkpoints written by
+LOFOP 1.3 also record their config and class names, and `LOFOP("best.pt")` rebuilds them
+directly. Sections 2.1-2.5 describe the
 v1 components; section 2.6 describes what v2 changes.
 
 ### 2.1 Backbone: RidgeNet

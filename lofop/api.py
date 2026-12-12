@@ -1,0 +1,527 @@
+"""``LOFOP``: one entry point for every LOFOP model, trained or exported.
+
+``LOFOP(...)`` opens whatever it is given and returns a model with the same
+inference interface either way:
+
+* a variant name (``"lofop-detect-s"``), a config YAML, or a ``.pt``
+  checkpoint builds a PyTorch :class:`lofop.Detector` -- train, evaluate,
+  export, predict;
+* an exported ``.onnx`` file opens an :class:`OnnxModel` on the torch-free
+  runtime -- predict and track, with no PyTorch installed.
+
+Both are subclasses of :class:`LOFOP`, share this module's ``predict`` /
+``track`` implementation, and return :class:`~lofop.deploy.postprocess.Results`::
+
+    from lofop import LOFOP
+
+    model = LOFOP("runs/train/best.pt")          # or "model.onnx", or "s"
+    for result in model.predict("photos/", stream=True, conf={"person": 0.5}):
+        print(result.names, result.scores, result.speed)
+        result.save(f"out/{len(result)}.jpg")
+
+This module is torch-free: it imports :mod:`lofop.sdk` only when a PyTorch
+model is requested.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Union
+
+from lofop.core.events import EventBus
+from lofop.core.exceptions import EventError, LofopError
+from lofop.deploy.postprocess import Results
+from lofop.runtime.sources import iter_sources
+
+__all__ = ["LOFOP", "ModelEvents", "OnnxModel", "PREDICT_EVENTS"]
+
+# Per-class thresholds: a class name or index mapped to its minimum score.
+ConfSpec = Union[float, Mapping[Union[str, int], float], None]
+
+# Events every model emits on its EventBus while predicting (training adds
+# the Trainer's: train.start, train.epoch_end, checkpoint.saved, ...).
+PREDICT_EVENTS = ("predict.start", "predict.result", "predict.end")
+
+_TORCH_ONLY = "needs a PyTorch model; this one runs an exported file on the torch-free runtime"
+
+
+class LOFOP:
+    """Open a LOFOP model -- PyTorch or exported -- behind one interface.
+
+    Args:
+        model: A variant name, model config YAML, ``.pt`` checkpoint, or an
+            exported ``.onnx`` file. See :class:`lofop.Detector` and
+            :class:`OnnxModel` for the options each accepts.
+        **kwargs: Passed to the model class chosen for ``model``.
+
+    ``LOFOP(...)`` returns an instance of :class:`lofop.Detector` or
+    :class:`OnnxModel`; both are instances of ``LOFOP``.
+    """
+
+    class_names: list[str]
+    events: EventBus
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> LOFOP:
+        if cls is not LOFOP:
+            return super().__new__(cls)
+        model = args[0] if args else kwargs.get("model", "lofop-detect-s")
+        return super().__new__(_model_class(model))
+
+    # -- subclass contract -------------------------------------------------------
+
+    def _infer(self, image: Any, score_threshold: float) -> Results:
+        """Run the model on one image; ``score_threshold`` is the decode cut."""
+        raise NotImplementedError
+
+    @property
+    def default_conf(self) -> float:
+        """The confidence threshold used when ``predict`` is given none."""
+        raise NotImplementedError
+
+    def _init_events(self) -> None:
+        self.events = ModelEvents()
+
+    # -- inference ---------------------------------------------------------------
+
+    def predict(
+        self,
+        source: Any,
+        *,
+        conf: ConfSpec = None,
+        score_threshold: float | None = None,
+        stream: bool = False,
+        save: bool = False,
+        save_dir: str | Path = "runs/predict",
+        show_labels: bool = True,
+        show_conf: bool = True,
+    ) -> list[Results] | Iterator[Results]:
+        """Detect objects; boxes come back in each image's own pixels.
+
+        Args:
+            source: An image path, directory, glob pattern, video file or
+                stream URL, PIL image, array or tensor (a 4-D batch counts as
+                its images), or a list/iterator of these. See
+                :func:`lofop.runtime.sources.iter_sources`.
+            conf: Confidence threshold: one float for every class, or a
+                mapping from class name (or index) to threshold, e.g.
+                ``{"person": 0.5, "car": 0.3}``; classes left out use
+                ``score_threshold`` (or the model's default).
+            score_threshold: The single threshold, as in earlier releases;
+                with a ``conf`` mapping it is the default for unlisted classes.
+            stream: Return a generator that runs one image at a time (memory
+                stays flat over long videos and large folders) instead of a
+                list.
+            save: Draw each result on its image and write it under
+                ``save_dir``; the path is set as ``result.save_path``. Files
+                are named after the source and never overwrite existing ones.
+            save_dir: Output directory, created when missing.
+            show_labels: Put class names in drawn captions.
+            show_conf: Put scores in drawn captions.
+
+        Returns:
+            A list with one :class:`~lofop.deploy.postprocess.Results` per
+            image -- or, with ``stream=True``, a generator of them.
+        """
+        base, per_class, default = self._resolve_conf(conf, score_threshold)
+        results = self._stream(
+            source, base, per_class, default,
+            save_dir=Path(save_dir) if save else None,
+            show_labels=show_labels, show_conf=show_conf,
+        )
+        return results if stream else list(results)
+
+    __call__ = predict
+
+    def _stream(
+        self,
+        source: Any,
+        base: float,
+        per_class: dict[int, float] | None,
+        default: float,
+        *,
+        save_dir: Path | None,
+        show_labels: bool,
+        show_conf: bool,
+    ) -> Iterator[Results]:
+        if save_dir is not None:
+            save_dir.mkdir(parents=True, exist_ok=True)
+        self.events.emit("predict.start", model=self)
+        count = 0
+        for index, (image, name) in enumerate(iter_sources(source)):
+            result = self._infer(image, base)
+            if name is not None and result.source is None:
+                result = replace(result, source=name)
+            if per_class:
+                result = result.filter_by_class(per_class, default)
+            if save_dir is not None:
+                path = _save_rendered(
+                    result, image, name, index, save_dir,
+                    show_labels=show_labels, show_conf=show_conf,
+                )
+                result = replace(result, save_path=path)
+            self.events.emit("predict.result", result=result, index=index)
+            count += 1
+            yield result
+        self.events.emit("predict.end", count=count)
+
+    def _resolve_conf(
+        self, conf: ConfSpec, score_threshold: float | None
+    ) -> tuple[float, dict[int, float] | None, float]:
+        """``(decode threshold, per-class thresholds, default threshold)``."""
+        if conf is not None and not isinstance(conf, Mapping):
+            if score_threshold is not None:
+                raise LofopError("Pass conf or score_threshold, not both")
+            score_threshold = conf
+            conf = None
+        default = self.default_conf if score_threshold is None else float(score_threshold)
+        _check_threshold("conf", default)
+        if not conf:
+            return default, None, default
+        per_class: dict[int, float] = {}
+        for key, value in conf.items():
+            label = self._class_index(key)
+            _check_threshold(f"conf[{key!r}]", float(value))
+            per_class[label] = float(value)
+        # Decode at the lowest threshold any class needs, then filter: greedy
+        # class-aware NMS never lets a low-scoring box suppress a higher one,
+        # so this equals decoding each class at its own threshold.
+        return min(default, *per_class.values()), per_class, default
+
+    def _class_index(self, key: str | int) -> int:
+        names = list(self.class_names or [])
+        if isinstance(key, int) and not isinstance(key, bool):
+            return key
+        if key in names:
+            return names.index(key)
+        raise LofopError(
+            f"Unknown class {key!r} in conf",
+            context={"classes": names or "this model has no class names; use indices"},
+        )
+
+    def track(
+        self,
+        source: Any,
+        *,
+        conf: ConfSpec = None,
+        score_threshold: float | None = 0.1,
+        strong_threshold: float = 0.5,
+        weak_threshold: float = 0.1,
+        max_cost: float = 0.8,
+        grace_frames: int = 30,
+        confirm_after: int = 3,
+        class_aware: bool = True,
+        tracker: Any = None,
+    ) -> Iterator[Results]:
+        """Detect and track objects across a sequence of frames.
+
+        Runs :meth:`predict` frame by frame and feeds each result to
+        :class:`~lofop.tracking.LofopTracker`, which assigns persistent
+        identities using a Kalman motion model and IoU association on
+        LOFOP's native kernel.
+
+        Args:
+            source: Frames: a video file or stream (needs OpenCV), a folder
+                or list of images, or any iterable of decoded frames.
+            conf: Optional per-class (or single) threshold, as in
+                :meth:`predict`; overrides ``score_threshold``.
+            score_threshold: Detection threshold for the underlying model.
+                Defaults below ``strong_threshold`` on purpose: the tracker's
+                weak tier needs the low-confidence tail to sustain tracks
+                through occlusion, and discards it otherwise.
+            strong_threshold: Detections at or above this can open new tracks.
+            weak_threshold: Detections above this but below
+                ``strong_threshold`` may only continue existing tracks.
+            max_cost: Association ceiling as ``1 - IoU``.
+            grace_frames: Frames a track survives unmatched before ending.
+            confirm_after: Matching frames before a new track is reported.
+            class_aware: Forbid associations across different classes.
+            tracker: Optional preconfigured tracker; when given, the tuning
+                arguments above are ignored.
+
+        Yields:
+            One :class:`~lofop.deploy.postprocess.Results` per frame with
+            ``tracker_ids`` populated, holding the confirmed tracks.
+
+        Requires the tracking extra (``pip install "lofop[tracking]"``).
+        """
+        from lofop.tracking.supervision_bridge import tracks_to_detections
+        from lofop.tracking.tracker import LofopTracker
+
+        engine = tracker or LofopTracker(
+            strong_threshold=strong_threshold,
+            weak_threshold=weak_threshold,
+            max_cost=max_cost,
+            grace_frames=grace_frames,
+            confirm_after=confirm_after,
+            class_aware=class_aware,
+        )
+        if isinstance(conf, Mapping):
+            frames = self.predict(source, conf=conf, score_threshold=score_threshold, stream=True)
+        else:
+            threshold = conf if conf is not None else score_threshold
+            frames = self.predict(source, score_threshold=threshold, stream=True)
+        for result in frames:
+            tracks = engine.update(result.boxes, result.scores, result.labels)
+            yield replace(
+                tracks_to_detections(tracks),
+                class_names=result.class_names, orig_shape=result.orig_shape,
+                speed=result.speed, orig_img=result.orig_img, source=result.source,
+            )
+
+    # -- events --------------------------------------------------------------------
+
+    def add_callback(self, event: str, callback: Callable[[Any], Any]) -> Callable[[Any], Any]:
+        """Call ``callback(event)`` whenever this model emits ``event``.
+
+        Prediction emits :data:`PREDICT_EVENTS`; training emits the
+        :class:`~lofop.training.Trainer` events (``train.start``,
+        ``train.epoch_end``, ``checkpoint.saved``, ``eval.end``,
+        ``train.end``, ...). The handler receives an
+        :class:`~lofop.core.events.Event`; ``event["result"]``,
+        ``event["epoch"]`` and so on hold the payload. Returns ``callback``.
+        """
+        if not callable(callback):
+            raise LofopError("add_callback needs a callable", context={"event": event})
+        self.events.subscribe(event, callback)
+        return callback
+
+    # -- naming ----------------------------------------------------------------------
+
+    @property
+    def names(self) -> dict[int, str]:
+        """Class names by index (empty when the model has none)."""
+        return dict(enumerate(self.class_names or []))
+
+    # -- PyTorch-only operations ---------------------------------------------------
+
+    def train(self, *args: Any, **kwargs: Any) -> Any:
+        """Train the model (PyTorch models only)."""
+        raise LofopError(f"train() {_TORCH_ONLY}")
+
+    def evaluate(self, *args: Any, **kwargs: Any) -> Any:
+        """Evaluate on a dataset (PyTorch models only)."""
+        raise LofopError(f"evaluate() {_TORCH_ONLY}")
+
+    def export(self, *args: Any, **kwargs: Any) -> Path:
+        """Export to a deployment format (PyTorch models only)."""
+        raise LofopError(f"export() {_TORCH_ONLY}")
+
+    def fuse(self) -> LOFOP:
+        """Fold BatchNorm into convolutions (PyTorch models only)."""
+        raise LofopError(f"fuse() {_TORCH_ONLY}")
+
+    def summary(self, *args: Any, **kwargs: Any) -> str:
+        """Print and return a summary of the model."""
+        raise NotImplementedError
+
+
+class ModelEvents(EventBus):
+    """A model's own event bus that also forwards every event to a parent bus.
+
+    Callbacks added with :meth:`LOFOP.add_callback` live here, so they fire
+    only for their model; everything emitted is then delivered to the
+    framework bus (:data:`lofop.registries.EVENTS` by default) as well, so
+    framework-wide subscribers -- run tracking, TensorBoard -- keep seeing
+    every model's training.
+    """
+
+    def __init__(self, parent: EventBus | None = None) -> None:
+        super().__init__()
+        if parent is None:
+            from lofop.registries import EVENTS
+
+            parent = EVENTS
+        self.parent = parent
+
+    def emit(
+        self, topic: str, *, raise_errors: bool = False, **payload: Any
+    ) -> list[tuple[str, Exception]]:
+        failures = super().emit(topic, **payload)
+        failures += self.parent.emit(topic, **payload)
+        if failures and raise_errors:
+            raise EventError(
+                f"{len(failures)} handler(s) failed for topic {topic!r}",
+                failures=failures, context={"topic": topic},
+            )
+        return failures
+
+
+class OnnxModel(LOFOP):
+    """An exported ``.onnx`` LOFOP model, run on the torch-free runtime.
+
+    Returned by ``LOFOP("model.onnx")``. Wraps :class:`lofop.runtime.Detector`
+    -- the same letterbox, decode and NMS kernels as the C++ SDK -- behind
+    the :class:`LOFOP` interface.
+
+    Args:
+        model: Path to the ``.onnx`` file.
+        score_threshold: Default confidence threshold.
+        nms_iou: IoU threshold for class-aware NMS.
+        max_detections: Cap on detections per image.
+        class_names: Class names; defaults to those the export stored.
+        image_size: Input side; read from the graph when fixed.
+        device: ``"cpu"`` or ``"cuda"``; picks ONNX Runtime providers.
+        providers: Explicit ONNX Runtime providers (overrides ``device``).
+        nms_mode: ``"greedy"`` (default) or ``"soft"``.
+        **runtime_kwargs: Further :class:`lofop.runtime.Detector` options.
+    """
+
+    def __init__(
+        self,
+        model: str | Path,
+        *,
+        score_threshold: float = 0.25,
+        nms_iou: float = 0.6,
+        max_detections: int = 300,
+        class_names: list[str] | None = None,
+        image_size: int | None = None,
+        device: str | None = None,
+        providers: list[str] | None = None,
+        nms_mode: str | None = None,
+        **runtime_kwargs: Any,
+    ) -> None:
+        from lofop.runtime.detector import Detector as RuntimeDetector
+
+        if nms_mode not in (None, "greedy", "soft"):
+            raise LofopError(
+                "Exported models support nms_mode 'greedy' or 'soft'",
+                context={"got": nms_mode},
+            )
+        if providers is None and device is not None:
+            providers = (
+                ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                if str(device).startswith("cuda") else ["CPUExecutionProvider"]
+            )
+        self.runtime = RuntimeDetector(
+            model, score_threshold=score_threshold, nms_iou=nms_iou,
+            max_detections=max_detections, class_names=class_names,
+            image_size=image_size, providers=providers,
+            soft_nms=nms_mode == "soft", **runtime_kwargs,
+        )
+        self.model_path = self.runtime.model_path
+        self.class_names = self.runtime.class_names or []
+        self._init_events()
+
+    @property
+    def default_conf(self) -> float:
+        return self.runtime.score_threshold
+
+    @property
+    def image_size(self) -> int:
+        """Input side length the model runs at."""
+        return self.runtime.image_size
+
+    def _infer(self, image: Any, score_threshold: float) -> Results:
+        return self.runtime.predict_results(image, score_threshold=score_threshold)
+
+    def summary(self) -> str:
+        """Print and return the graph's inputs, outputs, size and parameters."""
+        session = self.runtime._session
+        lines = [f"ONNX model {self.model_path.name}  (torch-free runtime)"]
+        for kind, values in (("input", session.get_inputs()), ("output", session.get_outputs())):
+            for value in values:
+                lines.append(f"  {kind:<6} {value.name:<8} {value.shape} {value.type}")
+        size_mb = self.model_path.stat().st_size / 1e6
+        parameters, opset = _onnx_parameters(self.model_path)
+        classes = len(self.class_names) or "unknown"
+        lines.append(f"  classes {classes}, input size {self.image_size}")
+        if parameters is not None:
+            lines.append(
+                f"  parameters {parameters:,} | opset {opset} | file {size_mb:.2f} MB"
+            )
+        else:
+            lines.append(f"  file {size_mb:.2f} MB (install onnx to count parameters)")
+        lines.append(f"  providers {', '.join(self.runtime.providers)}")
+        text = "\n".join(lines)
+        print(text)
+        return text
+
+    def __repr__(self) -> str:
+        return (
+            f"OnnxModel(model={self.model_path.name!r}, classes={len(self.class_names)}, "
+            f"image_size={self.image_size}, providers={self.runtime.providers})"
+        )
+
+
+def _model_class(model: Any) -> type[LOFOP]:
+    """The LOFOP subclass that opens ``model``."""
+    if isinstance(model, (str, Path)):
+        suffix = Path(str(model)).suffix.lower()
+        if suffix == ".onnx":
+            return OnnxModel
+        if suffix in (".engine", ".plan", ".trt"):
+            raise LofopError(
+                "Running TensorRT engines from Python is not supported yet; "
+                "load the .onnx export (ONNX Runtime's TensorRT provider gives "
+                "TensorRT speed: providers=['TensorrtExecutionProvider', "
+                "'CUDAExecutionProvider'])",
+                context={"model": str(model)},
+            )
+    from lofop.sdk import Detector
+
+    return Detector
+
+
+def _check_threshold(name: str, value: float) -> None:
+    if not 0.0 <= value <= 1.0:
+        raise LofopError(f"{name} must be in [0, 1]", context={"got": value})
+
+
+def _save_rendered(
+    result: Results,
+    image: Any,
+    name: str | None,
+    index: int,
+    directory: Path,
+    *,
+    show_labels: bool,
+    show_conf: bool,
+) -> Path:
+    """Draw ``result`` on its image and write it without overwriting anything."""
+    rendered = result.plot(
+        image if result.orig_img is None else None,
+        show_labels=show_labels, show_conf=show_conf,
+    )
+    label = name or getattr(image, "filename", "") or ""
+    stem = Path(label).stem if label else f"image_{index}"
+    suffix = ".jpg" if Path(str(label)).suffix.lower() in (".jpg", ".jpeg") else ".png"
+    return write_new_image(rendered, directory, stem, suffix)
+
+
+def write_new_image(image: Any, directory: Path, stem: str, suffix: str) -> Path:
+    """Save under ``directory`` as ``stem``/``stem_<n>`` -- never replacing a file.
+
+    The exclusive-create open makes the no-overwrite rule hold even when
+    several processes write into the same directory.
+    """
+    fmt = "JPEG" if suffix == ".jpg" else "PNG"
+    for attempt in range(100_000):
+        path = directory / (f"{stem}{suffix}" if attempt == 0 else f"{stem}_{attempt}{suffix}")
+        try:
+            with path.open("xb") as handle:
+                image.save(handle, format=fmt, **({"quality": 95} if fmt == "JPEG" else {}))
+        except FileExistsError:
+            continue
+        return path
+    raise LofopError("No free file name for the rendered prediction",
+                     context={"directory": str(directory), "stem": stem})
+
+
+def _onnx_parameters(path: Path) -> tuple[int | None, int | None]:
+    """Weight count and opset of an ONNX file, or ``(None, None)`` without onnx."""
+    try:
+        import onnx
+    except ModuleNotFoundError:
+        return None, None
+    proto = onnx.load(str(path), load_external_data=False)
+    total = 0
+    for tensor in proto.graph.initializer:
+        count = 1
+        for dim in tensor.dims:
+            count *= dim
+        total += count
+    opset = max((entry.version for entry in proto.opset_import if entry.domain in ("", "ai.onnx")),
+                default=None)
+    return total, opset

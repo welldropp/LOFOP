@@ -20,8 +20,8 @@ something has not been measured, this book says so rather than guessing.
 **Part I &mdash; Getting started**
 1. [Install and verify](#1-install-and-verify)
 2. [Your first detection](#2-your-first-detection)
-3. [The Detector class](#3-the-detector-class)
-4. [The Detections result](#4-the-detections-result)
+3. [LOFOP and the Detector class](#3-lofop-and-the-detector-class)
+4. [The Results object](#4-the-results-object)
 5. [Choosing a model](#5-choosing-a-model)
 
 **Part II &mdash; The core workflow**
@@ -119,25 +119,27 @@ print(backend())                  # 'native', or 'cuda' if you built with cuda=T
 ## 2. Your first detection
 
 ```python
-from lofop import Detector
+from lofop import LOFOP
 
-det = Detector("lofop-detect-s", num_classes=80)
-results = det.predict("photo.jpg")
+model = LOFOP("lofop-detect-s", num_classes=80)
+results = model.predict("photo.jpg")
 
-for hit in results:
-    print(hit.boxes)     # [[x1, y1, x2, y2], ...] in the ORIGINAL image's pixels
-    print(hit.scores)    # descending confidence
-    print(hit.labels)    # class indices
+for result in results:
+    print(result.boxes)     # [[x1, y1, x2, y2], ...] in the ORIGINAL image's pixels
+    print(result.scores)    # descending confidence
+    print(result.names)     # class name of each detection
+    print(result.speed)     # {"preprocess_ms": ..., "inference_ms": ..., "postprocess_ms": ...}
 ```
 
-`predict` always returns a **list**, one `Detections` per input image, even for a single
+`predict` always returns a **list**, one `Results` per input image, even for a single
 image. That keeps the single and batch paths identical.
 
 Without a trained checkpoint this model has random weights and will detect nothing
-useful. To get real results, either train it (chapter 7) or load weights:
+useful. To get real results, either train it (chapter 7) or open trained weights:
 
 ```python
-det = Detector("lofop-detect-s", num_classes=80, checkpoint="best.pt")
+model = LOFOP("runs/train/best.pt")    # architecture and class names come from the file
+model = LOFOP("model.onnx")            # an export: runs without PyTorch, same interface
 ```
 
 The five-minute end-to-end demo, which generates its own data and fills a metric table:
@@ -146,22 +148,45 @@ The five-minute end-to-end demo, which generates its own data and fills a metric
 python examples/train_shapes.py --epochs 30 --workdir runs/shapes
 ```
 
-## 3. The Detector class
+## 3. LOFOP and the Detector class
 
-`Detector` is the whole framework behind one class. It wraps the lower layers without
-hiding them: `det.model` is the real `torch.nn.Module`, and every lower-level API stays
-public.
+`LOFOP(...)` is the one entry point. It opens whatever you give it and returns a model
+with the same inference interface either way:
+
+| You pass | You get | Can do |
+|---|---|---|
+| a variant name, config YAML, Config/dict, or built module | `Detector` (PyTorch) | everything |
+| a `.pt` checkpoint (LOFOP 1.3+) | `Detector`, rebuilt from the file | everything |
+| an exported `.onnx` file | `OnnxModel` (torch-free runtime) | predict, track, summary |
+
+```python
+from lofop import LOFOP
+
+model = LOFOP("s", num_classes=2)          # PyTorch Detector
+model = LOFOP("runs/train/best.pt")        # PyTorch Detector, architecture from the file
+model = LOFOP("model.onnx", device="cuda") # OnnxModel: no torch import at all
+isinstance(model, LOFOP)                   # True for both
+```
+
+`import lofop` and `LOFOP("model.onnx")` never import PyTorch, so the same code serves on
+a host with only `pip install "lofop[deploy]"`. A TensorRT `.engine` file is not opened
+from Python yet; LOFOP says so and suggests ONNX Runtime's TensorRT provider instead.
+
+`Detector` is the PyTorch model class. It wraps the lower layers without hiding them:
+`det.model` is the real `torch.nn.Module`, and every lower-level API stays public.
+`Detector(...)` still works exactly as before; `LOFOP(...)` is the same call plus
+`.onnx` files.
 
 ### Construction
 
 ```python
 Detector(
-    model="lofop-detect-s",     # variant name, YAML path, Config/dict, or built module
+    model="lofop-detect-s",     # variant name, YAML path, .pt checkpoint, Config/dict, or module
     *,
-    num_classes=80,
-    checkpoint=None,            # best.pt, last.pt, or a bare state_dict
-    class_names=None,           # names for your classes
-    image_size=640,             # square inference resolution
+    num_classes=None,           # 80 unless a checkpoint fixes it
+    checkpoint=None,            # weights for the architecture named by model
+    class_names=None,           # names for your classes (default: the checkpoint's)
+    image_size=None,            # square inference resolution (640, or the checkpoint's)
     device=None,                # "cpu" / "cuda"; auto-selects CUDA when available
     num_keypoints=None,         # pose variants only
     nms_mode=None,              # "greedy" | "soft" | "free"; dense variants only
@@ -174,8 +199,14 @@ Four ways to say which model:
 Detector("lofop-detect-n")                          # variant name
 Detector("n")                                       # the prefix is optional
 Detector("path/to/my-model.yaml")                   # your own config
+Detector("runs/train/best.pt")                      # a checkpoint that records its model
 Detector(already_built_module)                      # a module you built yourself
 ```
+
+Checkpoints written by `train()`, `save()` or `lofop train` (LOFOP 1.3 on) store the
+model config, class names and image size next to the weights, which is what lets a bare
+path rebuild the model. Older checkpoints hold weights only: name the architecture and
+pass the file as `checkpoint=`, e.g. `Detector("s-v1", checkpoint="old.pt", num_classes=2)`.
 
 `class_names` attaches human labels and is validated against `num_classes`:
 
@@ -189,41 +220,78 @@ print([det.class_names[i] for i in hit.labels])     # ['cat', 'dog']
 
 | Method | Purpose | Chapter |
 |---|---|---|
-| `predict(source)` | detect in images (and optionally save annotated copies) | 3 |
+| `predict(source)` / `model(source)` | detect in images, folders, videos, streams | 3 |
+| `add_callback(event, fn)` | react to prediction and training events | 20 |
+| `names` | `{index: class name}` (property) | 3 |
 | `summary()` | Keras-style layer table, GFLOPs and size | 5 |
 | `preview_batch(...)` | render an augmented training batch with its labels | 7 |
 | `track(frames)` | detect + assign identities across frames | 12 |
 | `train(...)` | train the model | 7 |
 | `evaluate(val_data)` | COCO-protocol metrics | 8 |
-| `export(path)` | ONNX or TensorRT | 14 |
-| `save(path)` | write a loadable checkpoint | 7 |
+| `export(path, format=...)` | ONNX, TensorRT, or any registered exporter | 14 |
+| `save(path)` | write a self-describing checkpoint | 7 |
+| `fuse()` | fold BatchNorm into convolutions for deployment | 14 |
 | `optimize()` | CPU inference optimisation | 14 |
 | `num_parameters` | parameter count (property) | 5 |
 
 ### predict in detail
 
 ```python
-predict(source, *, score_threshold=None, save=False, save_dir="runs/predict",
-        show_labels=True, show_conf=True) -> list[Detections]
+predict(source, *, conf=None, score_threshold=None, stream=False, save=False,
+        save_dir="runs/predict", show_labels=True, show_conf=True)
+    -> list[Results]            # or a generator of Results with stream=True
 ```
 
-`source` accepts a file path, a PIL image, a CHW float tensor in `[0, 1]`, or a sequence
-of any of those:
+`source` is anything that stands for images:
 
 ```python
 det.predict("a.jpg")                            # one path
 det.predict(["a.jpg", "b.jpg", "c.jpg"])        # several
+det.predict("photos/")                          # a folder (images and videos, sorted)
+det.predict("photos/*.png")                     # a glob pattern
+det.predict("clip.mp4")                         # a video, frame by frame (needs OpenCV)
+det.predict("rtsp://camera/stream")             # a stream (needs OpenCV)
 det.predict(Image.open("a.jpg"))                # PIL
-det.predict(torch.rand(3, 640, 640))            # tensor
+det.predict(frame)                              # HWC uint8 RGB numpy array
+det.predict(torch.rand(3, 640, 640))            # CHW tensor in [0, 1]
+det.predict(torch.rand(8, 3, 640, 640))         # a batch: 8 results
+det.predict(frame_generator())                  # any iterable of the above
 ```
 
-`score_threshold` overrides the model's threshold **for that call only**; the model is
-restored afterwards even if the call raises.
+Video decoding uses OpenCV when it is installed (`pip install opencv-python-headless`);
+without it LOFOP says so. Frames you decode yourself always work.
+
+#### Streaming
+
+With `stream=True`, `predict` returns a generator that reads, runs and yields one image
+at a time, so memory stays flat over an hour of video or a folder of 100k images:
 
 ```python
-det.predict("crowd.jpg", score_threshold=0.1)   # recall-first, more boxes
-det.predict("crowd.jpg", score_threshold=0.6)   # precision-first, fewer
+for result in model.predict("traffic.mp4", stream=True):
+    count = sum(name == "car" for name in result.names)
 ```
+
+`stream=False` (the default) collects the same results into a list. `model(source)` is
+`model.predict(source)`.
+
+#### Confidence thresholds
+
+`conf` sets the threshold for one call; the model's own threshold is restored afterwards
+even if the call raises. A float applies to every class; a mapping sets per-class
+thresholds by name (or index), with `score_threshold` as the threshold for the rest:
+
+```python
+model.predict("crowd.jpg", conf=0.1)                       # recall-first, more boxes
+model.predict("crowd.jpg", conf=0.6)                       # precision-first, fewer
+model.predict("street.jpg", conf={"person": 0.5, "bicycle": 0.3}, score_threshold=0.25)
+```
+
+`score_threshold=` is the earlier spelling of a single threshold and still works.
+Per-class thresholds decode once at the lowest threshold any class needs, then filter.
+With greedy NMS that equals running each class at its own threshold, because a
+lower-scoring box never suppresses a higher one. With Soft-NMS it is an approximation,
+because decay depends on which neighbours were decoded. An unknown class name or a value
+outside `[0, 1]` raises `LofopError`.
 
 Boxes come back in the original image's coordinate system. LOFOP letterboxes internally
 to `image_size` (an aspect-preserving resize with grey padding, the same transform used in
@@ -245,13 +313,15 @@ det.predict("a.jpg", save=True, save_dir="out", show_conf=False)  # names only
 det.predict("a.jpg", save=True, show_labels=False)                # scores only
 ```
 
-Files are named after the source file; PIL images and tensors without a file name become
-`image_<i>.png`, where `i` is the position in the call. JPEG sources are saved as JPEG
+Files are named after the source file (video frames as `<video>_<frame>`); PIL images
+and tensors without a file name become `image_<i>.png`, where `i` is the position in the
+call. JPEG sources are saved as JPEG
 (quality 95) and everything else as PNG. **Nothing is ever overwritten:** if the name is
 taken, LOFOP writes `a_1.jpg`, `a_2.jpg`, ... instead. The check uses an exclusive file
 create, so it is safe even when several processes save into the same directory. The
-path written is set as `save_path` on each returned `Detections`; without `save=True` it
-stays `None` and nothing touches the disk.
+path written is set as `save_path` on each returned `Results`; without `save=True` it
+stays `None` and nothing touches the disk. To draw a result yourself, use
+`result.plot()` or `result.save(path)` (chapter 4).
 
 ### Duplicate removal on dense variants
 
@@ -272,33 +342,58 @@ Measured on `n` at 640px with 8,400 candidates: greedy 52.4 ms, soft 53.5 ms, fr
 `nms_mode` does not apply to the query variants of chapter 11 &mdash; they never run
 suppression at all &mdash; and passing it raises a clear error.
 
-## 4. The Detections result
+## 4. The Results object
+
+Every LOFOP inference path returns `Results`: `Detector.predict` and `track` (PyTorch),
+and `LOFOP("model.onnx")` (torch-free). Code written against one serves the others
+unchanged. It lives in `lofop.deploy.postprocess` and imports neither torch nor numpy.
+`Detections` is the same class under its earlier name, so existing code keeps working.
 
 ```python
-@dataclass
-class Detections:
+@dataclass(frozen=True)
+class Results:
     boxes: list[list[float]]      # (K, 4) xyxy in original image pixels
     scores: list[float]           # K, descending
     labels: list[int]             # K class indices
     masks: Any = None             # (K, H, W) bool tensor  -- segmentation variants
     keypoints: Any = None         # (K, num_kp, 3)         -- pose variants
     tracker_ids: list[int] = None # K identities           -- from track()
-    save_path: Path = None        # rendered image          -- predict(save=True)
+    save_path: Path = None        # rendered image         -- predict(save=True)
+    class_names: list[str] = None # the model's names, by class index
+    orig_shape: tuple = None      # (height, width) of the source image
+    speed: dict = {}              # preprocess_ms, inference_ms, postprocess_ms
+    orig_img: Any = None          # the source image, for plot()
+    source: str = None            # file name or "<video>_<frame>"
 ```
+
+| Helper | Returns |
+|---|---|
+| `len(result)` | number of detections |
+| `result.names` | class name of each detection (`class_<i>` when unknown) |
+| `result.xyxy`, `.confidence`, `.class_id` | numpy arrays (needs numpy) |
+| `result.to_dict(include_masks=False)` | JSON-ready dict: source, shape, speed, detections |
+| `result.to_json(**json_kwargs)` | the same, as a string |
+| `result.to_supervision()` | `supervision.Detections` (chapter 13), with class names |
+| `result.plot(image=None, show_labels=True, show_conf=True)` | annotated PIL image |
+| `result.save(path)` | writes `plot()` to `path` |
+| `result.select(indices)`, `.filter_by_class(thresholds, default)` | filtered copies |
 
 ```python
-hit = det.predict("photo.jpg")[0]
-print(len(hit))                          # number of detections
-for box, score, label in zip(hit.boxes, hit.scores, hit.labels):
-    print(f"{det.class_names[label]}: {score:.2f} at {box}")
+result = model.predict("photo.jpg")[0]
+for box, score, name in zip(result.boxes, result.scores, result.names):
+    print(f"{name}: {score:.2f} at {box}")
+
+print(result.speed)                       # {'preprocess_ms': 3.1, 'inference_ms': 41.7, ...}
+result.save("annotated/photo.jpg")        # boxes, masks and keypoints drawn
+payload = result.to_json(indent=2)        # for an API response
 ```
 
-The optional fields are `None` unless the model that produced them fills them in, so
-code written against plain detection keeps working with every variant.
-
-```python
-sv = hit.to_supervision()                # chapter 13
-```
+`boxes`, `scores` and `labels` stay plain Python lists, so results serialize, compare and
+travel between processes with no numpy or torch on the host. When you want arrays, use
+`xyxy`, `confidence` and `class_id`. The optional fields are `None` unless the model that
+produced them fills them in, so code written against plain detection keeps working with
+every variant. `plot()` draws on the image the result came from; for results built by
+hand, pass the image: `result.plot(image)`.
 
 ## 5. Choosing a model
 
@@ -491,8 +586,23 @@ train = generate_shapes_dataset("/tmp/t", num_images=64, image_size=128, seed=1)
 The one-call path:
 
 ```python
-from lofop import Detector
+from lofop import LOFOP
 
+model = LOFOP("lofop-detect-s", num_classes=2)
+metrics = model.train(data="data.yaml", epochs=100, imgsz=640, batch=16)
+```
+
+`data` is a dataset description: a YAML file or mapping with `format`, `train_source`
+(or `train`), optional `val_source` (or `val`), `image_root`, `image_size` and
+`strong_augment` -- exactly the `data:` section of a training config, and a whole
+training config file works too. It can also be a canonical `Dataset`. When the model
+still has placeholder class names, it adopts the dataset's, so predictions and
+checkpoints carry real names. A dataset with more classes than the model predicts is
+rejected up front with a `ModelError`, instead of failing mid-epoch.
+
+The explicit form, as in earlier releases, still works:
+
+```python
 det = Detector("lofop-detect-s", num_classes=2, class_names=["cat", "dog"])
 metrics = det.train(
     data_format="coco",
@@ -515,7 +625,28 @@ det.train(train_data=train, val_data=val, epochs=50)
 ```
 
 After training, the detector holds the trained EMA weights and is immediately usable.
-Checkpoints are written atomically to `checkpoint_dir` as `best.pt` and `last.pt`.
+Checkpoints are written atomically to `checkpoint_dir` as `best.pt` and `last.pt`, and
+each records the architecture, class names and image size: `LOFOP("runs/train/best.pt")`
+reopens the model with nothing else to remember.
+
+### TrainConfig: typed options
+
+`TrainConfig` is a dataclass of every training option, with its default, so an IDE
+completes and type-checks them:
+
+```python
+from lofop.sdk import TrainConfig
+
+config = TrainConfig(data="data.yaml", epochs=300, batch_size=32, image_size=640,
+                     grad_accum_steps=2, close_mosaic_epochs=15, strong_augment=True)
+model.train(config)
+model.train(config, lr=0.02)          # keywords override the config's fields
+```
+
+Flat keywords and the config are interchangeable. `imgsz`, `batch` and `project` are
+aliases of `image_size`, `batch_size` and `checkpoint_dir`. Keywords that are not fields
+(`min_delta`, `scheduler_kwargs`, `find_unused_parameters`, ...) go to the `Trainer` via
+`config.extra`. Its defaults are the `Trainer`'s own; a test keeps them in step.
 
 ### Everything you can pass
 
@@ -607,9 +738,12 @@ The SDK sets these automatically based on your model, so you rarely pass them yo
 
 ```python
 det.save("my-model.pt")
-later = Detector("lofop-detect-s", num_classes=2, checkpoint="my-model.pt")
+later = LOFOP("my-model.pt")                    # or Detector.load("my-model.pt")
 ```
 
+`save` writes the weights together with the model config, class names and image size.
+For weights-only files (bare `state_dict`s, or checkpoints from before LOFOP 1.3), name
+the architecture: `Detector("lofop-detect-s", num_classes=2, checkpoint="old.pt")`.
 `Detector` reads `best.pt`, `last.pt`, and bare `state_dict` files, preferring EMA
 weights when present because they evaluate higher.
 
@@ -958,8 +1092,51 @@ detections = tracks_to_detections(tracker.update(boxes, scores, labels))
 
 ```python
 det.export("model.onnx")                                  # verified ONNX
+det.export(format="onnx")                                 # -> runs/export/model.onnx
 det.export("model.onnx", dynamic=True)                    # variable input sizes
-det.export("model.engine", format="tensorrt", fp16=True)  # NVIDIA GPU
+det.export("model.engine", half=True)                     # TensorRT FP16 (NVIDIA GPU)
+det.export("model.engine", int8=True, calibration_inputs=batches)   # TensorRT INT8
+```
+
+The signature is `export(path=None, *, format=None, half=None, int8=None, dynamic=None,
+config=None, **kwargs)`. The format comes from `format=`, else `config.format`, else the
+path suffix (`.onnx`, `.engine`), else ONNX. `ExportConfig` holds the same options as a
+typed dataclass (`format`, `half`, `int8`, `dynamic`, `image_size`, `opset`, `verify`,
+`extra`); explicit arguments override its fields. The earlier keywords still work:
+`fp16=True` means `half=True`, and `opset`, `verify`, `image_size`, `tolerance`,
+`workspace` and so on pass through.
+
+| Format | `half` | `int8` | `dynamic` |
+|---|---|---|---|
+| `onnx` | &ndash; | &ndash; | yes |
+| `tensorrt` (alias `engine`) | yes | yes, with `calibration_inputs` | &ndash; |
+
+An option the format cannot honour raises `LofopError` before any work starts, and the
+error lists the formats that can. ONNX FP16/INT8 conversion is not built in yet. An ONNX
+export stores the class names and image size in the file's metadata, so
+`LOFOP("model.onnx")` names its detections with no further setup.
+
+#### The EXPORTERS registry
+
+Every format is an `Exporter` registered in `lofop.registries.EXPORTERS`. The SDK and
+the CLI (`lofop export --format ...`) look formats up there, so a plugin adds a target,
+for example OpenVINO or LiteRT, without touching LOFOP:
+
+```python
+from lofop.deploy.exporters import Exporter
+from lofop.registries import EXPORTERS
+
+@EXPORTERS.register(name="openvino")
+class OpenVinoExporter(Exporter):
+    format, suffix = "openvino", ".xml"
+    supports_half = True
+
+    def export(self, model, path, config, **metadata):
+        onnx_path = EXPORTERS.get("onnx")().export(model, path.with_suffix(".onnx"), config)
+        ...                                   # convert onnx_path with OpenVINO into `path`
+        return path
+
+det.export("model.xml", half=True)            # found by its suffix
 ```
 
 ONNX export is **numerically verified** against the torch model at export time, and
@@ -1025,9 +1202,22 @@ for hit in det.predict("photo.jpg"):
     print(hit.box, hit.score, hit.label, hit.name)
 ```
 
-Note the different result shape from `lofop.Detector`: the runtime returns a
+For the same interface as the PyTorch SDK, open the file with `LOFOP` instead. It wraps
+this runtime and returns `Results`, with folders, videos, streaming, per-class `conf`,
+`save=True` and `track()`:
+
+```python
+from lofop import LOFOP
+
+model = LOFOP("model.onnx", device="cuda")      # class names read from the file
+for result in model.predict("photos/", stream=True, conf={"dog": 0.6}):
+    print(result.names, result.speed)
+```
+
+`lofop.runtime.Detector` itself keeps its original, minimal shape: it returns a
 **list of individual `Detection` records**, each with `box`, `score`, `label`
-and `name`, rather than one batched `Detections` per image. The runtime is
+and `name`, rather than one `Results` per image (`predict_results()` gives the
+`Results` form). The runtime is
 built for serving one image at a time, where per-detection records are what
 callers want.
 
@@ -1318,6 +1508,29 @@ attach_tensorboard("runs/tb")        # needs lofop[tensorboard]
 This is how `lofop.mlops` works, and how you should build anything similar: no trainer
 subclassing, no monkey-patching.
 
+### Per-model callbacks
+
+Each model has its own event bus, so callbacks on one model never fire for another.
+`add_callback(event, fn)` subscribes to it. Everything a model emits is then forwarded
+to the framework bus `lofop.EVENTS`, so framework-wide subscribers (run tracking,
+`attach_tensorboard`) still see every model. Training emits the topics above, and
+prediction adds three of its own:
+
+| Topic | Fired when | Payload |
+|---|---|---|
+| `predict.start` | a `predict` call starts consuming its source | `model` |
+| `predict.result` | each image's result is ready | `result`, `index` |
+| `predict.end` | the source is exhausted | `count` |
+
+```python
+model = LOFOP("s", num_classes=2)
+model.add_callback("train.epoch_end", lambda event: print(event["epoch"], event["loss"]))
+model.add_callback("predict.result", lambda event: alerts.check(event["result"]))
+```
+
+Handlers receive an `Event`; index it for the payload (`event["result"]`). To have a
+training run use another bus instead, pass `events=my_bus` to `train()`.
+
 ---
 
 # Part VI &mdash; Reference
@@ -1464,28 +1677,48 @@ Use more data, fewer classes, more epochs, and `strong_augment=True`.
 
 ### lofop
 
-`Config`, `HUB`, `EVENTS`, `PLUGINS`, `LofopError`, `get_logger`, `configure_logging`
+`Config`, `HUB`, `EVENTS`, `PLUGINS`, `LofopError`, `get_logger`, `configure_logging`,
+and, loaded on first use, `LOFOP`, `Results` (both torch-free) and `Detector`.
+
+### lofop.api
+
+```python
+LOFOP(model, **kwargs) -> Detector | OnnxModel     # both are LOFOP instances
+OnnxModel(model, *, score_threshold=0.25, nms_iou=0.6, max_detections=300,
+          class_names=None, image_size=None, device=None, providers=None,
+          nms_mode=None, **runtime_kwargs)
+.predict / .track / .add_callback / .names / .summary()   # as on Detector
+```
 
 ### lofop.sdk
 
 ```python
-Detector(model="lofop-detect-s", *, num_classes=80, checkpoint=None, class_names=None,
-         image_size=640, device=None, num_keypoints=None, nms_mode=None)
+Detector(model="lofop-detect-s", *, num_classes=None, checkpoint=None, class_names=None,
+         image_size=None, device=None, num_keypoints=None, nms_mode=None)
+Detector.load(path, **kwargs) -> Detector
 
-.predict(source, *, score_threshold=None, save=False, save_dir="runs/predict",
-         show_labels=True, show_conf=True) -> list[Detections]
+.predict(source, *, conf=None, score_threshold=None, stream=False, save=False,
+         save_dir="runs/predict", show_labels=True, show_conf=True)
+         -> list[Results] | Iterator[Results]
+.add_callback(event, fn) -> fn
+.names -> dict[int, str]
 .summary(input_size=None, depth=2) -> str
 .preview_batch(data_format="coco", source=None, image_root="", batch_size=4,
                strong_augment=True, output_path="runs/preview/batch_preview.png") -> Path
-.track(source, *, score_threshold=0.1, strong_threshold=0.5, weak_threshold=0.1,
-       max_cost=0.8, grace_frames=30, confirm_after=3, class_aware=True,
-       tracker=None) -> Iterator[Detections]
-.train(*, train_data=None, val_data=None, data_format=None, train_source=None,
-       val_source=None, image_root=None, epochs=100, batch_size=16, lr=0.01,
-       checkpoint_dir="runs/train", strong_augment=False, **trainer_kwargs)
+.track(source, *, conf=None, score_threshold=0.1, strong_threshold=0.5,
+       weak_threshold=0.1, max_cost=0.8, grace_frames=30, confirm_after=3,
+       class_aware=True, tracker=None) -> Iterator[Results]
+.train(config: TrainConfig | None = None, /, **kwargs)   # TrainConfig fields or aliases
 .evaluate(val_data, *, batch_size=8) -> DetectionMetrics
-.export(path, *, format=None, **kwargs) -> Path
+.export(path=None, *, format=None, half=None, int8=None, dynamic=None,
+        config: ExportConfig | None = None, **kwargs) -> Path
 .save(path) -> Path
+.fuse() -> Detector
+
+TrainConfig(data=None, epochs=100, batch_size=16, image_size=None, lr=0.01, ...,
+            extra={})                 # aliases: imgsz, batch, project
+ExportConfig(format="onnx", half=False, int8=False, dynamic=False, image_size=None,
+             opset=18, verify=True, extra={})
 .optimize() -> Detector
 .num_parameters -> int
 ```
@@ -1531,12 +1764,15 @@ Detector(model="lofop-detect-s", *, num_classes=80, checkpoint=None, class_names
 
 ### lofop.deploy
 
-`Detections`, `postprocess_dense`, `export_onnx`, `export_tensorrt`,
-`DenseExportWrapper`, `build_engine_from_onnx`
+`Results` (alias `Detections`), `postprocess_dense`, `ExportConfig`, `Exporter`,
+`get_exporter`, `export_onnx`, `export_tensorrt`, `DenseExportWrapper`,
+`build_engine_from_onnx`; `lofop.registries.EXPORTERS` holds the export formats.
 
 ### lofop.runtime
 
 `Detector`, `Detection`, `Image` &mdash; the torch-free ONNX serving path.
+`lofop.runtime.sources.iter_sources` expands predict sources (folders, globs, videos,
+streams, batches) lazily.
 Preprocessing helpers live in `lofop.ops.preprocess`: `letterbox`, `letterbox_geometry`,
 `unletterbox_boxes`, `nonempty_boxes`, `LetterboxMeta`, `DEFAULT_PAD_VALUE`. The torch
 equivalents for training code are `lofop.training.torch_data.letterbox_image` and
@@ -1570,7 +1806,9 @@ Stated plainly, so you can plan around it:
 - **No published pretrained checkpoints.** Every model trains from scratch today. This is
   LOFOP's largest gap and its top roadmap item.
 - **Box-only evaluation.** No mask mAP, no keypoint OKS.
-- **Export gaps.** ONNX and TensorRT cover dense detection only.
+- **Export gaps.** ONNX and TensorRT cover dense detection only; ONNX FP16/INT8
+  conversion is not built in; `.engine` files are not opened from Python (use ONNX
+  Runtime's TensorRT provider).
 - **Pose flip augmentation disabled**, pending left/right keypoint pair mapping.
 - **`strong_augment` unsupported** for segmentation and pose.
 - **CUDA ops tier and the DDP training path** are implemented and guarded but have not

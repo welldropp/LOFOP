@@ -50,9 +50,11 @@ your first detection through tracking, NMS-free models, deployment and extending
   through occlusion but never create them. Opt-in: `pip install "lofop[tracking]"`.
 - **supervision bridge** — `detections.to_supervision()` hands LOFOP output to the
   supervision ecosystem through its public API; nothing is vendored.
-- **Python SDK** — `from lofop import Detector`: build, train, predict (boxes in original image
-  coordinates), evaluate, and export through one documented class. Full reference:
-  [`docs/sdk.md`](docs/sdk.md).
+- **Python SDK** — `from lofop import LOFOP`: one entry point that opens a variant name,
+  config, self-describing `.pt` checkpoint, or exported `.onnx` file (torch-free), with the
+  same `predict()` (streaming, folders, videos, per-class `conf`) and `track()` either way,
+  returning one `Results` type. Build, train (`TrainConfig` or flat keywords), evaluate, and
+  export through a pluggable `EXPORTERS` registry. Full reference: [`docs/sdk.md`](docs/sdk.md).
 - **Training** — AMP, EMA weights, config-driven LR schedulers (`warmup_cosine`,
   `warmup_linear`, `constant`, `step`), early stopping, an optional TensorBoard hook,
   gradient clipping, atomic checkpointing with resume, an opt-in strong-augmentation recipe
@@ -142,7 +144,13 @@ is documented in `docs/lofop-detect.md`, and the table renders `-` until numbers
 **Python SDK** — the one-import path ([full reference](docs/sdk.md)):
 
 ```python
-from lofop import Detector
+from lofop import LOFOP, Detector
+
+model = LOFOP("lofop-detect-s", num_classes=2)
+model.train(data="data.yaml", epochs=100, imgsz=640)
+for result in model.predict("photos/", stream=True, conf={"cat": 0.5}):
+    print(result.names, result.scores, result.speed)
+LOFOP(model.export(format="onnx")).predict("photo.jpg")   # torch-free, same Results
 
 det = Detector("lofop-detect-ex", num_classes=2, class_names=["cat", "dog"])
 det.train(data_format="coco", train_source="train.json", image_root="images/", epochs=100)

@@ -1,17 +1,33 @@
 # Python SDK Reference
 
-`lofop.sdk.Detector` is the high-level API: one class that builds, trains, evaluates, runs, and
-exports a detector. It wraps the lower layers without hiding them — `Detector.model` is the
+`lofop.LOFOP` is the entry point: `LOFOP(model)` opens a variant name, config, `.pt`
+checkpoint or exported `.onnx` file and returns a model with one inference interface. For
+everything but `.onnx` that model is a `lofop.sdk.Detector`, the high-level PyTorch API:
+one class that builds, trains, evaluates, runs, and exports a detector. `LOFOP("x.onnx")`
+returns an `OnnxModel` that runs on the torch-free runtime with the same `predict()` /
+`track()` and the same `Results`. It wraps the lower layers without hiding them — `Detector.model` is the
 underlying torch module, and every lower-level API (registries, `Config`, `Trainer`, deploy
 functions) stays public for users who need more control.
 
 Requires the models extra: `pip install "lofop[models]"`.
 
 ```python
-from lofop import Detector
+from lofop import LOFOP, Detector
 ```
 
 ## Quick start
+
+```python
+model = LOFOP("lofop-detect-s", num_classes=2)
+model.train(data="data.yaml", epochs=100, imgsz=640)     # data: section of a train config
+for result in model.predict("photos/", stream=True, conf={"cat": 0.5}):
+    print(result.names, result.scores, result.speed)
+model.export(format="onnx")                              # -> runs/export/model.onnx
+
+served = LOFOP("runs/export/model.onnx")                 # torch-free, same interface
+```
+
+The explicit, earlier form works unchanged:
 
 ```python
 det = Detector("lofop-detect-s", num_classes=2, class_names=["cat", "dog"])
@@ -69,18 +85,26 @@ only widths/depths differ. The LOFOP 1.2 models are kept as `*-v1` (for example
 ```python
 results = det.predict("photo.jpg")                       # one image
 results = det.predict([img1, img2])                      # batch
-results = det.predict(frame_tensor, score_threshold=0.5) # per-call threshold
+results = det.predict(frame_tensor, conf=0.5)            # per-call threshold
+results = det.predict("street.jpg", conf={"person": 0.5, "car": 0.3})  # per class
+for result in det.predict("clip.mp4", stream=True):      # generator, one frame at a time
+    ...
 ```
 
-- **Inputs**: file paths (`str`/`Path`), PIL images, or float CHW / 1xCHW tensors in `[0, 1]` —
-  mixed freely in a list.
-- **Output**: one `Detections` per image with three parallel lists — `boxes` (xyxy floats),
-  `scores` (descending), `labels` (class indices; map to names via `det.class_names`).
+- **Inputs**: file paths (`str`/`Path`), folders, glob patterns, videos and stream URLs
+  (OpenCV), PIL images, HWC uint8 arrays, float CHW / NxCHW tensors in `[0, 1]`, or any
+  list or iterator of these.
+- **Output**: one `Results` per image (formerly `Detections`, still an alias) with
+  parallel lists `boxes` (xyxy floats), `scores` (descending), `labels` (class indices),
+  plus `names`, `orig_shape`, `speed` (`preprocess_ms`/`inference_ms`/`postprocess_ms`),
+  and `to_dict()`, `to_json()`, `to_supervision()`, `plot()` and `save(path)`.
+  `stream=True` returns a generator instead of a list.
 - **Coordinates come back in the ORIGINAL image space** (letterboxed internally to
   `image_size` exactly as in training and in `lofop.runtime` / the C++ SDK, mapped back,
   clamped to the image bounds; detections lying wholly in the padding are dropped) — no
   manual rescaling.
-- `score_threshold=` overrides the model's confidence cut for that call only.
+- `conf=` (or the earlier `score_threshold=`) overrides the model's confidence cut for that
+  call only; a mapping sets per-class thresholds by class name or index.
 - `save=True` draws the results (boxes with class names and scores, plus masks and
   keypoints for task variants) onto copies of the original images and writes them to
   `save_dir` (default `runs/predict`, created on demand). Existing files are never
@@ -102,7 +126,17 @@ as in training.
 
 ## Training: `train()`
 
-Two ways to provide data:
+Pass a `TrainConfig` (typed, IDE-completed), flat keywords, or both; `imgsz`, `batch` and
+`project` alias `image_size`, `batch_size` and `checkpoint_dir`:
+
+```python
+det.train(data="data.yaml", epochs=100, imgsz=640, batch=16)
+from lofop.sdk import TrainConfig
+det.train(TrainConfig(data=my_dataset, epochs=50, grad_accum_steps=2))
+```
+
+`data` is a `Dataset`, or a `data:` mapping / YAML (`format`, `train_source`, `val_source`,
+`image_root`, `image_size`, `strong_augment`). The earlier two ways still work:
 
 ```python
 # 1. From annotation files on disk (COCO / YOLO / VOC):
@@ -134,23 +168,31 @@ print(metrics.map50, metrics.map50_95, metrics.precision, metrics.recall)
 
 ```python
 det.export("model.onnx")                       # ONNX, verified via onnxruntime
-det.export("model.engine", fp16=True)          # TensorRT (suffix picks the format)
+det.export("model.engine", half=True)          # TensorRT FP16 (suffix picks the format)
+det.export(format="onnx", dynamic=True)        # -> runs/export/model.onnx
 det.export("m.onnx", opset=18, verify=False)   # kwargs pass to the deploy layer
 ```
 
-Format is inferred from the suffix (`.onnx` / `.engine`) or forced with `format=`. The exported
+Formats are `Exporter` classes in the `lofop.registries.EXPORTERS` registry (`onnx`,
+`tensorrt`/`engine`; plugins add more). The format comes from `format=`, an `ExportConfig`,
+or the suffix. Options a format cannot honour (`half`/`int8` for ONNX, `dynamic` for
+TensorRT) raise an error naming the formats that can. ONNX exports store the class names
+and image size, which `LOFOP("model.onnx")` reads back. The exported
 graph contains network + box decoding; finish inference torch-free with
 `lofop.deploy.postprocess_dense` (see [docs/deploy.md](deploy.md)).
 
 ## Weights: `save()` / `checkpoint=`
 
 ```python
-det.save("weights.pt")                                  # write current weights
-det2 = Detector("s", num_classes=2, checkpoint="weights.pt")   # load them back
+det.save("weights.pt")                                  # weights + architecture + names
+det2 = LOFOP("weights.pt")                              # rebuilds the same detector
+det3 = Detector("s", num_classes=2, checkpoint="weights.pt")   # or name the architecture
 ```
 
-`checkpoint=` also accepts Trainer checkpoints (`best.pt`/`last.pt`); EMA weights win when
-present.
+Checkpoints from `save()`, `train()` and `lofop train` (LOFOP 1.3+) record the model config,
+class names and image size, so a bare path reopens them. Weights-only files and older
+checkpoints need the architecture named, with `checkpoint=`. `checkpoint=` also accepts
+Trainer checkpoints (`best.pt`/`last.pt`); EMA weights win when present.
 
 ## Performance: `optimize()`
 
