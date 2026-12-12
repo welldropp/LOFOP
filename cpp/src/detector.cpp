@@ -34,19 +34,41 @@ int32_t lofop_soft_nms(const float* boxes, const float* scores, int32_t n, float
 namespace lofop {
 namespace {
 
-// Class-aware suppression is expressed by shifting each class into its own
-// coordinate band, so a single-class kernel never compares across classes.
-// This must stay equal to lofop.ops.boxes.CLASS_OFFSET: the two runtimes
-// would otherwise suppress differently on multi-class images.
-constexpr float kClassOffset = 1e7f;
-
+// Class-aware suppression is expressed by moving each class into its own band
+// of coordinates, so a class-blind kernel never compares across classes. The
+// band layout must match lofop.ops.class_offset_boxes exactly, or the two
+// runtimes would suppress differently:
+//
+//   lo, hi = min and max over every coordinate of every candidate box
+//   stride = hi - lo + 1
+//   rank   = position of the box's class among the sorted distinct classes
+//   out    = float(coordinate - lo + rank * stride), computed in double
+//
+// Bands sized to the data keep shifted values near classes_present * extent.
+// A fixed large offset would not: float32 spacing near 1e7 * class_id grows to
+// tens of pixels and silently breaks suppression for high class ids.
 std::vector<float> shift_by_class(const std::vector<float>& boxes,
                                   const std::vector<int32_t>& labels) {
     std::vector<float> shifted(boxes.size());
+    if (boxes.empty()) {
+        return shifted;
+    }
+    const auto [lo_it, hi_it] = std::minmax_element(boxes.begin(), boxes.end());
+    const double lo = static_cast<double>(*lo_it);
+    const double stride = static_cast<double>(*hi_it) - lo + 1.0;
+
+    std::vector<int32_t> distinct(labels);
+    std::sort(distinct.begin(), distinct.end());
+    distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+
     for (std::size_t i = 0; i < labels.size(); ++i) {
-        const float offset = kClassOffset * static_cast<float>(labels[i]);
+        const auto rank = std::lower_bound(distinct.begin(), distinct.end(), labels[i]) -
+                          distinct.begin();
+        const double band = static_cast<double>(rank) * stride;
         for (int c = 0; c < 4; ++c) {
-            shifted[i * 4 + c] = boxes[i * 4 + c] + offset;
+            // Same operation order as the Python paths: (v - lo) + band.
+            shifted[i * 4 + c] =
+                static_cast<float>((static_cast<double>(boxes[i * 4 + c]) - lo) + band);
         }
     }
     return shifted;

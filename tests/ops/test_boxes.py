@@ -6,7 +6,7 @@ import shutil
 import pytest
 
 from lofop.core.exceptions import LofopError
-from lofop.ops import batched_nms, iou_matrix, nms
+from lofop.ops import batched_nms, class_offset_boxes, iou_matrix, nms, soft_nms
 from lofop.ops.native import build_native, load_native
 
 HAVE_COMPILER = shutil.which("g++") or shutil.which("clang++")
@@ -82,6 +82,81 @@ class TestNmsPython:
         assert batched_nms(boxes, scores, [0, 0], iou_threshold=0.5, native=False) == [0]
         assert batched_nms(boxes, scores, [0, 1], iou_threshold=0.5, native=False) == [0, 1]
 
+
+
+class TestClassOffset:
+    def test_bands_are_disjoint_and_rank_based(self):
+        boxes = [[-5, 0, 10, 10], [0, 0, 20, 20], [3, 3, 8, 8]]
+        shifted = class_offset_boxes(boxes, [79, 3, 79])
+        lo, hi = -5.0, 20.0
+        stride = hi - lo + 1.0
+        # Class 3 ranks 0, class 79 ranks 1: bands follow rank, not raw id.
+        assert shifted[1] == [v - lo for v in boxes[1]]
+        assert shifted[0] == [v - lo + stride for v in boxes[0]]
+        band_3 = [v for box, c in zip(shifted, [79, 3, 79]) if c == 3 for v in box]
+        band_79 = [v for box, c in zip(shifted, [79, 3, 79]) if c == 79 for v in box]
+        assert max(band_3) < min(band_79)
+        assert min(band_3) >= 0.0
+
+    def test_preserves_iou_within_a_class(self):
+        boxes, _ = random_boxes(30, seed=11)
+        shifted = class_offset_boxes(boxes, [42] * len(boxes))
+        original = iou_matrix(boxes, boxes, native=False)
+        moved = iou_matrix(shifted, shifted, native=False)
+        for row_a, row_b in zip(original, moved):
+            assert row_b == pytest.approx(row_a, abs=1e-9)
+
+    def test_empty_and_mismatched(self):
+        assert class_offset_boxes([], []) == []
+        with pytest.raises(LofopError, match="equal length"):
+            class_offset_boxes([[0, 0, 1, 1]], [0, 1])
+
+
+# Two same-class boxes with IoU ~0.82 (must collapse to one) next to a box of
+# the following class (must survive). With the old fixed 1e7 * label offset
+# the native float32 kernel stopped suppressing these from class 14 upward.
+DUPLICATES = [[100, 100, 150, 150], [102, 102, 152, 152], [300, 300, 340, 340]]
+SMALL_DUPLICATES = [[100.3, 100.2, 120.7, 120.9], [101.1, 100.9, 121.2, 121.5],
+                    [300, 300, 340, 340]]
+
+
+class TestHighClassIds:
+    @pytest.mark.parametrize("native", [False, pytest.param(True, marks=needs_compiler)])
+    @pytest.mark.parametrize("boxes", [DUPLICATES, SMALL_DUPLICATES], ids=["medium", "small"])
+    def test_greedy_suppresses_for_every_coco_class(self, native, boxes, request):
+        if native:
+            request.getfixturevalue("native_lib")
+        failures = [
+            label for label in range(80)
+            if batched_nms(boxes, [0.9, 0.8, 0.7], [label, label, label + 1],
+                           iou_threshold=0.6, native=native) != [0, 2]
+        ]
+        assert failures == []
+
+    @pytest.mark.parametrize("native", [False, pytest.param(True, marks=needs_compiler)])
+    def test_large_ids_and_images(self, native, request):
+        if native:
+            request.getfixturevalue("native_lib")
+        boxes = [[3000, 2000, 3400, 2400], [3010, 2010, 3410, 2410], [10, 10, 50, 50]]
+        assert batched_nms(boxes, [0.9, 0.8, 0.7], [100_000, 100_000, 7],
+                           iou_threshold=0.6, native=native) == [0, 2]
+
+    @needs_compiler
+    def test_soft_nms_decays_only_within_class(self, native_lib):
+        shifted = class_offset_boxes(DUPLICATES, [79, 79, 80])
+        keep, kept = soft_nms(shifted, [0.9, 0.8, 0.7], sigma=0.5,
+                              score_threshold=0.0, native=True)
+        assert keep[0] == 0
+        decayed = dict(zip(keep, kept))
+        assert decayed[1] < 0.8  # same class as box 0: decayed
+        assert decayed[2] == pytest.approx(0.7)  # other class: untouched
+
+    def test_native_matches_python_with_many_classes(self, native_lib):
+        boxes, scores = random_boxes(300, seed=21, span=2000.0)
+        classes = [(i * 37) % 80 for i in range(len(boxes))]
+        py = batched_nms(boxes, scores, classes, iou_threshold=0.5, native=False)
+        cc = batched_nms(boxes, scores, classes, iou_threshold=0.5, native=True)
+        assert cc == py
 
 class TestNativeParity:
     def test_build_is_idempotent(self, native_lib):

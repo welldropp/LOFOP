@@ -6,8 +6,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from lofop.models.detector import class_offset_boxes as tensor_class_offset  # noqa: E402
 from lofop.ops import nms  # noqa: E402
-from lofop.ops.boxes import CLASS_OFFSET, batched_nms  # noqa: E402
+from lofop.ops.boxes import batched_nms, class_offset_boxes  # noqa: E402
 
 HAVE_COMPILER = shutil.which("g++") or shutil.which("clang++")
 
@@ -58,7 +59,7 @@ class TestTensorInputs:
 
     def test_offset_shift_matches_batched_nms(self):
         boxes, scores, labels = random_case(seed=3)
-        shifted = boxes + (labels.to(boxes.dtype) * CLASS_OFFSET).unsqueeze(1)
+        shifted = tensor_class_offset(boxes, labels)
         via_shift = nms(shifted.contiguous(), scores.contiguous(),
                         iou_threshold=0.5, native=False)
         via_batched = batched_nms(
@@ -66,6 +67,32 @@ class TestTensorInputs:
             iou_threshold=0.5, native=False,
         )
         assert via_shift == via_batched
+
+    def test_tensor_shift_matches_list_shift_exactly(self):
+        # The tensor helper (LofopDetect) and the list helper (runtime) must
+        # hand the native kernel bit-identical float32 coordinates.
+        boxes, _, _ = random_case(seed=4)
+        labels = torch.randint(0, 80, (len(boxes),), generator=torch.Generator().manual_seed(4))
+        via_tensor = tensor_class_offset(boxes, labels)
+        via_list = class_offset_boxes(boxes.tolist(), labels.tolist())
+        assert via_tensor.dtype == torch.float32 and via_tensor.is_contiguous()
+        assert torch.equal(via_tensor, torch.tensor(via_list, dtype=torch.float32))
+
+    def test_tensor_shift_empty(self):
+        out = tensor_class_offset(torch.zeros((0, 4)), torch.zeros((0,), dtype=torch.long))
+        assert out.shape == (0, 4)
+
+    @pytest.mark.parametrize("label", [0, 13, 14, 54, 79, 999])
+    def test_detector_suppresses_duplicates_for_any_class_id(self, label):
+        # Regression: a fixed 1e7 * label shift in float32 stopped
+        # suppressing same-class duplicates from class 14 upward.
+        boxes = torch.tensor([[100.0, 100.0, 150.0, 150.0], [102.0, 102.0, 152.0, 152.0],
+                              [300.0, 300.0, 340.0, 340.0]])
+        scores = torch.tensor([0.9, 0.8, 0.7])
+        labels = torch.tensor([label, label, label + 1])
+        shifted = tensor_class_offset(boxes, labels)
+        keep = nms(shifted, scores.contiguous(), iou_threshold=0.6)
+        assert keep == [0, 2]
 
     def test_empty_tensor_input(self):
         assert nms(torch.zeros((0, 4)), torch.zeros((0,)), iou_threshold=0.5) == []

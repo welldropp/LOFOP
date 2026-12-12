@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Class-aware NMS no longer misses duplicates of high class ids. Classes
+  were separated by adding a fixed `1e7 * class_id` to box coordinates before
+  the float32 NMS kernels, where float32 spacing reaches 16 px at class 14
+  and 64 px at class 79. Same-class duplicates with IoU 0.82 then survived
+  NMS for 39 of the 80 COCO class ids. Affected `LofopDetect.predict`
+  (greedy and soft modes, including the seg/pose variants),
+  `postprocess_dense`, `lofop.runtime.Detector`, and the C++ SDK. All paths
+  now shift each class into a band sized to the boxes themselves, numbered
+  by the class's rank among those present and computed in float64, and the
+  paths hand the kernel bit-identical coordinates.
+
+### Added
+- `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
+  to make `soft_nms` class-aware).
+
+### Removed
+- `lofop.ops.boxes.CLASS_OFFSET`. A fixed offset cannot be precise in
+  float32; use `class_offset_boxes` instead.
+
 ## [1.2.2] - 2026-09-15
 
 ### Added

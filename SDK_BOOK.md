@@ -1009,14 +1009,23 @@ Every tier produces **identical results**; the test suite asserts it. If a tier 
 missing or a CUDA call fails, LOFOP falls back silently and correctly.
 
 ```python
-from lofop.ops import iou_matrix, nms, batched_nms, soft_nms, decode_dense
+from lofop.ops import iou_matrix, nms, batched_nms, class_offset_boxes, soft_nms, decode_dense
 
 iou_matrix(boxes_a, boxes_b)
 nms(boxes, scores, iou_threshold=0.5, max_keep=300)
 batched_nms(boxes, scores, class_ids, iou_threshold=0.5)
+shifted = class_offset_boxes(boxes, class_ids)   # class-aware input for soft_nms
 keep, decayed = soft_nms(boxes, scores, sigma=0.5, method="gaussian")
 indices, labels, best = decode_dense(class_scores, score_threshold=0.25)
 ```
+
+`batched_nms` makes the class-blind kernel class-aware by moving each class into its
+own band of coordinates. The bands are sized to the boxes themselves
+(`stride = max - min + 1`, numbered by the class's rank among the classes present), so
+shifted values stay small enough for the float32 kernels to resolve to well under a
+pixel whatever the class id. `class_offset_boxes` exposes that shift, for example to
+make `soft_nms` class-aware. The torch detector and the C++ SDK apply the identical
+shift.
 
 Measured speedups, C++ versus pure Python: NMS 38&ndash;145&times;, Soft-NMS 23&ndash;80&times;,
 IoU 22&ndash;25&times;, dense decode 35&ndash;48&times; on the zero-copy numpy path.
@@ -1361,7 +1370,8 @@ Detector(model="lofop-detect-s", *, num_classes=80, checkpoint=None, class_names
 
 ### lofop.ops
 
-`iou_matrix`, `nms`, `batched_nms`, `soft_nms`, `decode_dense`, `backend`,
+`iou_matrix`, `nms`, `batched_nms`, `class_offset_boxes`, `soft_nms`, `decode_dense`,
+`backend`,
 `build_native`, `find_library`, `load_native`, `load_native_cuda`,
 `assignment.optimal_assignment`, `assignment.greedy_assignment`
 
