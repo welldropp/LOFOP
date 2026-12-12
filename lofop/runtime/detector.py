@@ -34,7 +34,12 @@ from lofop.core.exceptions import LofopError
 from lofop.core.logging import get_logger
 from lofop.deploy.postprocess import postprocess_dense
 from lofop.ops import backend as ops_backend
-from lofop.ops.preprocess import letterbox, unletterbox_boxes
+from lofop.ops.preprocess import (
+    DEFAULT_PAD_VALUE,
+    letterbox,
+    nonempty_boxes,
+    unletterbox_boxes,
+)
 from lofop.runtime.image import Image
 
 logger = get_logger(__name__)
@@ -88,6 +93,8 @@ class Detector:
             ``["CUDAExecutionProvider", "CPUExecutionProvider"]``. Defaults to
             whatever the installed runtime offers.
         soft_nms: Use Soft-NMS score decay instead of greedy suppression.
+        pad_value: Letterbox fill, in ``[0, 1]``. Keep the default (the value
+            training uses) unless the model was trained with another.
 
     Raises:
         LofopError: If onnxruntime is missing, or the model cannot be loaded
@@ -105,6 +112,7 @@ class Detector:
         image_size: int | None = None,
         providers: Sequence[str] | None = None,
         soft_nms: bool = False,
+        pad_value: float = DEFAULT_PAD_VALUE,
     ) -> None:
         self.model_path = Path(model)
         if not self.model_path.is_file():
@@ -115,6 +123,7 @@ class Detector:
         self.nms_iou = float(nms_iou)
         self.max_detections = int(max_detections)
         self.soft_nms = bool(soft_nms)
+        self.pad_value = float(pad_value)
 
         self._session = self._open_session(providers)
         outputs = [o.name for o in self._session.get_outputs()]
@@ -182,7 +191,7 @@ class Detector:
 
         tensor, meta = letterbox(
             image.pixels, image.width, image.height,
-            channels=image.channels, size=self.image_size,
+            channels=image.channels, size=self.image_size, pad_value=self.pad_value,
         )
         boxes, scores = self._run(tensor)
         # The same torch-free post-processing the documented deployment path
@@ -195,14 +204,17 @@ class Detector:
             soft=self.soft_nms,
         )
         mapped = unletterbox_boxes(detections.boxes, meta)
+        # Predictions lying wholly in the padding clamp to zero area; drop
+        # them, as lofop.Detector.predict and the C++ SDK do.
         return [
             Detection(
-                box=(float(box[0]), float(box[1]), float(box[2]), float(box[3])),
-                score=float(score),
-                label=int(label),
-                name=self.class_name(int(label)),
+                box=(float(mapped[i][0]), float(mapped[i][1]),
+                     float(mapped[i][2]), float(mapped[i][3])),
+                score=float(detections.scores[i]),
+                label=int(detections.labels[i]),
+                name=self.class_name(int(detections.labels[i])),
             )
-            for box, score, label in zip(mapped, detections.scores, detections.labels)
+            for i in nonempty_boxes(mapped)
         ]
 
     def predict_batch(
@@ -211,7 +223,7 @@ class Detector:
         """Detect objects in several images; one result list per input."""
         return [self.predict(item, score_threshold=score_threshold) for item in sources]
 
-    def _run(self, tensor: Sequence[float]) -> tuple[list[list[float]], list[list[float]]]:
+    def _run(self, tensor: Any) -> tuple[list[list[float]], list[list[float]]]:
         """Execute the graph; return dense boxes (N,4) and scores (N,C)."""
         size = self.image_size
         try:
@@ -221,7 +233,9 @@ class Detector:
                 "numpy is required for lofop.runtime: pip install numpy"
             ) from exc
         try:
-            batch = np.asarray(tensor, dtype=np.float32).reshape(1, 3, size, size)
+            # Zero-copy view of letterbox's float32 buffer -- no per-element
+            # conversion of the 3 * size * size input.
+            batch = np.frombuffer(tensor, dtype=np.float32).reshape(1, 3, size, size)
             raw_boxes, raw_scores = self._session.run(
                 self._output_names, {self._input_name: batch}
             )

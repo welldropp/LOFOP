@@ -8,6 +8,15 @@ the framework stays importable without it. Importing this package registers
 Design document: docs/lofop-detect.md.
 """
 
+from lofop.core.exceptions import missing_dependency
+
+try:
+    import torch  # noqa: F401  (checked first so a missing extra gets a clear error)
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    raise missing_dependency("PyTorch", "models", feature="lofop.models") from exc
+
 from lofop.models.assigner import DynamicTopKAssigner
 from lofop.models.backbone import RidgeNet
 from lofop.models.detector import LofopDetect

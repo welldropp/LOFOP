@@ -58,6 +58,30 @@ class ModelError(LofopError):
     """Raised for invalid model configuration or incompatible component wiring."""
 
 
+class DependencyError(LofopError, ImportError):
+    """Raised when an optional dependency a feature needs is not installed.
+
+    Also an :class:`ImportError`, so code written as ``except ImportError``
+    around an optional LOFOP import keeps working.
+    """
+
+
+def missing_dependency(package: str, extra: str, *, feature: str) -> DependencyError:
+    """Build the standard "install the extra" error for a missing package.
+
+    Args:
+        package: Human name of the missing package, e.g. ``"PyTorch"``.
+        extra: The LOFOP extra that provides it, e.g. ``"models"``.
+        feature: What the user tried to use, e.g. ``"lofop.Detector"``.
+    """
+    return DependencyError(
+        f"{feature} needs {package}, which is not installed. "
+        f'Install it with:  pip install "lofop[{extra}]"  '
+        "(for deployment without PyTorch, use lofop.runtime.Detector)",
+        context={"extra": extra},
+    )
+
+
 class EventError(LofopError):
     """Raised when one or more event handlers fail and errors are not suppressed."""
 

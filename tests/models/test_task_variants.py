@@ -6,7 +6,6 @@ torch = pytest.importorskip("torch")
 
 from lofop.core.config import Config  # noqa: E402
 from lofop.core.exceptions import ModelError  # noqa: E402
-# noqa: E402, F401  (registers model components)
 from lofop.models import LofopPose, LofopSegment  # noqa: E402
 from lofop.registries import HUB  # noqa: E402
 

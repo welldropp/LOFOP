@@ -29,7 +29,7 @@ and the build order. Module-level documents (e.g. [`core-engine.md`](core-engine
 | 1 | `lofop.core` | Registry, Config, EventBus, PluginManager, logging, exceptions | **Done** |
 | 1 | `lofop.registries` | Default hub + standard component groups | **Done** |
 | 2 | `lofop.data` | Canonical dataset model, COCO/YOLO/VOC adapters, converter, validator, statistics | **Done** |
-| 2b | `lofop.data` | Torch data bridge + augmentation (flip; opt-in mosaic + color jitter); letterboxing/caching planned | **Done** (letterbox planned) |
+| 2b | `lofop.data` | Torch data bridge + augmentation (flip; opt-in mosaic + color jitter); letterboxing shared bit-for-bit with every inference path; caching planned | **Done** (caching planned) |
 | 3 | `lofop.models` | LOFOP-Detect: RidgeNet, DeltaFusion, ApexHead, losses, dynamic assignment | **Done** (see docs/lofop-detect.md) |
 | 3b | `lofop.models` | Task variants on the same detector: LofopSegment (StencilHead prototype masks), LofopPose (VertexHead keypoints) | **Done** (ONNX export planned) |
 | 4 | `lofop.training` | Trainer (AMP, EMA, cosine schedule, resume), COCO-protocol evaluator, checkpoints, torch data bridge | **Done** (DDP path present, not CI-exercised) |

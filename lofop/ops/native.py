@@ -100,12 +100,17 @@ def _build_command(
     if name == "cl":  # MSVC
         workdir = Path(tempfile.mkdtemp(prefix="lofop_build_"))
         cmd = [
-            compiler, "/nologo", "/O2", "/std:c++17", "/EHsc", "/LD",
+            # /fp:precise (no fused multiply-add) keeps the kernels bit-identical
+            # to LOFOP's Python references; see lofop/ops/preprocess.py.
+            compiler, "/nologo", "/O2", "/fp:precise", "/std:c++17", "/EHsc", "/LD",
             *[str(path) for path in sources], f"/Fe:{target}", f"/Fo:{workdir}\\",
         ]
         return cmd, workdir
     # GNU/Clang-style front end (g++, clang++, c++, MinGW g++).
-    cmd = [compiler, "-O3", "-std=c++17", "-shared"]
+    # -ffp-contract=off: no fused multiply-add, which compilers emit by default
+    # on ARM64 and which would make the kernels differ from LOFOP's Python
+    # references in the last bit.
+    cmd = [compiler, "-O3", "-ffp-contract=off", "-std=c++17", "-shared"]
     if _IS_WINDOWS:
         # MinGW: statically link the runtimes so the DLL has no libgcc/
         # libstdc++ load-time dependency.

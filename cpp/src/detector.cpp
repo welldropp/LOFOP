@@ -184,6 +184,11 @@ std::vector<Detection> Detector::predict(const Image& image) const {
         detection.y1 = mapped[static_cast<std::size_t>(i) * 4 + 1];
         detection.x2 = mapped[static_cast<std::size_t>(i) * 4 + 2];
         detection.y2 = mapped[static_cast<std::size_t>(i) * 4 + 3];
+        // A prediction lying wholly in the padding clamps to zero area; drop
+        // it, matching lofop.ops.nonempty_boxes in both Python paths.
+        if (!(detection.x2 > detection.x1 && detection.y2 > detection.y1)) {
+            continue;
+        }
         detection.confidence = kept_scores[static_cast<std::size_t>(i)];
         detection.label = static_cast<int>(labels[static_cast<std::size_t>(keep[i])]);
         detection.name = class_name(detection.label);

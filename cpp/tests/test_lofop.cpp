@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -21,6 +22,10 @@
 
 #include "lofop/lofop.hpp"
 #include "lofop/lofop_c.h"
+
+// The shared preprocessing kernel, compiled into the library with a C ABI.
+extern "C" int32_t lofop_letterbox(const uint8_t* src, int32_t sw, int32_t sh, int32_t channels,
+                                   int32_t size, float pad_value, float* dst, float* meta);
 
 namespace {
 
@@ -221,6 +226,56 @@ void test_soft_nms_keeps_both() {
     check(results.size() >= 2, "soft-NMS retains decayed duplicates");
 }
 
+void test_letterbox_golden_values() {
+    std::cout << "test_letterbox_golden_values\n";
+    // Pinned to the numbers tests/ops/test_preprocess.py::TestGoldenValues
+    // asserts for every Python tier: one transform, one set of values.
+    const lofop::Image image = make_test_image();
+    std::vector<float> tensor(static_cast<std::size_t>(3) * 64 * 64);
+    float meta[3] = {0.0f, 0.0f, 0.0f};
+    check(lofop_letterbox(image.pixels().data(), 128, 96, 3, 64, 0.447f, tensor.data(), meta) == 0,
+          "letterbox accepts the test image");
+    check(meta[0] == 0.5f && meta[1] == 0.0f && meta[2] == 8.0f, "letterbox geometry");
+
+    const struct {
+        std::size_t index;
+        uint32_t bits;
+    } samples[] = {
+        {0, 0x3EE4DD2Fu}, {512, 0x3E888889u}, {517, 0x3EC4C4C5u},
+        {5409, 0x3E8D8D8Eu}, {11775, 0x3F159596u}, {12287, 0x3EE4DD2Fu},
+    };
+    bool exact = true;
+    for (const auto& sample : samples) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &tensor[sample.index], sizeof(bits));
+        exact = exact && bits == sample.bits;
+    }
+    check(exact, "letterbox samples are bit-identical to the Python references");
+
+    double total = 0.0;
+    for (float value : tensor) {
+        total += static_cast<double>(value);
+    }
+    check(total == 5887.3046384602785, "letterbox checksum matches the Python references");
+}
+
+void test_padding_boxes_are_dropped() {
+    std::cout << "test_padding_boxes_are_dropped\n";
+    // With the threshold lowered, the stub's class-2 candidate (0, 0, 5, 5)
+    // survives NMS but lies wholly in the 8 px top band; it maps to a
+    // zero-height box and must be dropped, as both Python paths drop it.
+    lofop::Options options = stub_options();
+    options.score_threshold = 0.05f;
+    lofop::Detector detector(std::unique_ptr<lofop::Engine>(new StubEngine(64)), options);
+    const auto results = detector.predict(make_test_image());
+    check(results.size() == 2, "the padding-only detection is dropped");
+    bool positive = true;
+    for (const auto& hit : results) {
+        positive = positive && hit.x2 > hit.x1 && hit.y2 > hit.y1;
+    }
+    check(positive, "every reported box has positive area");
+}
+
 void test_high_class_ids() {
     std::cout << "test_high_class_ids\n";
     int failures = 0;
@@ -303,6 +358,8 @@ int main() {
     test_threshold_and_names();
     test_soft_nms_keeps_both();
     test_high_class_ids();
+    test_letterbox_golden_values();
+    test_padding_boxes_are_dropped();
     test_error_paths();
     test_c_abi();
     std::cout << (g_failures == 0 ? "PASSED " : "FAILED ") << (g_checks - g_failures) << '/'
