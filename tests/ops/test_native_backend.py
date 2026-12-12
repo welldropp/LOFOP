@@ -61,7 +61,7 @@ class TestCudaTier:
 
         row = iou_matrix([[0, 0, 10, 10]], [[0, 0, 10, 10]])[0]
         assert row[0] == pytest.approx(1.0)
-        idx, labels, scores = decode_dense([[0.1, 0.9]], score_threshold=0.5)
+        idx, labels, _ = decode_dense([[0.1, 0.9]], score_threshold=0.5)
         assert idx == [0] and labels == [1]
 
 
