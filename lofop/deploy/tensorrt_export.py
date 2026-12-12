@@ -165,7 +165,8 @@ def _make_calibrator(trt, network, calibration_inputs: Sequence):
             nbytes = int(np.prod(shape)) * np.dtype(np.float32).itemsize
             self._device_input = cudart.cudaMalloc(nbytes)[1]
 
-        def get_batch_size(self) -> int:
+        @staticmethod
+        def get_batch_size() -> int:
             return shape[0]
 
         def get_batch(self, names):
@@ -179,10 +180,12 @@ def _make_calibrator(trt, network, calibration_inputs: Sequence):
             )
             return [int(self._device_input)]
 
-        def read_calibration_cache(self):
+        @staticmethod
+        def read_calibration_cache():
             return None
 
-        def write_calibration_cache(self, cache):
+        @staticmethod
+        def write_calibration_cache(cache):
             return None
 
     return _EntropyCalibrator()

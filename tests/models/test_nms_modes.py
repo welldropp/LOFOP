@@ -20,18 +20,21 @@ def build(nms_mode="greedy"):
 
 
 class TestNmsModes:
-    def test_unknown_mode_rejected(self):
+    @staticmethod
+    def test_unknown_mode_rejected():
         with pytest.raises(LofopError):  # ModelError, wrapped by the builder
             build(nms_mode="nope")
 
-    def test_sdk_rejects_unknown_mode(self):
+    @staticmethod
+    def test_sdk_rejects_unknown_mode():
         from lofop import Detector
 
         with pytest.raises(ModelError):
             Detector("n", num_classes=2, image_size=64, device="cpu", nms_mode="hard")
 
     @pytest.mark.parametrize("mode", ["greedy", "soft", "free"])
-    def test_all_modes_produce_valid_output(self, mode):
+    @staticmethod
+    def test_all_modes_produce_valid_output(mode):
         torch.manual_seed(0)
         model = build(nms_mode=mode)
         [result] = model.predict(torch.rand(1, 3, 64, 64))
@@ -41,7 +44,8 @@ class TestNmsModes:
         if k > 1:  # scores stay descending in every mode
             assert (result["scores"][:-1] >= result["scores"][1:]).all()
 
-    def test_free_mode_keeps_only_local_peaks(self):
+    @staticmethod
+    def test_free_mode_keeps_only_local_peaks():
         torch.manual_seed(0)
         model = build(nms_mode="free")
         images = torch.rand(1, 3, 64, 64)
@@ -55,7 +59,8 @@ class TestNmsModes:
         [base] = greedy.predict(images)
         assert result["boxes"].shape[0] <= max(base["boxes"].shape[0], 1) * 3
 
-    def test_soft_mode_decays_scores(self):
+    @staticmethod
+    def test_soft_mode_decays_scores():
         torch.manual_seed(0)
         model = build(nms_mode="soft")
         greedy = build(nms_mode="greedy")
@@ -66,7 +71,8 @@ class TestNmsModes:
         # Soft keeps at least as many detections as greedy on the same input.
         assert soft["boxes"].shape[0] >= base["boxes"].shape[0]
 
-    def test_task_variants_inherit_modes(self):
+    @staticmethod
+    def test_task_variants_inherit_modes():
         cfg = Config.load("lofop/configs/lofop-detect/n-seg.yaml", resolve=False)
         cfg.num_classes = 2
         cfg.resolve()

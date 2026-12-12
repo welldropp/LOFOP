@@ -30,7 +30,8 @@ def sample_targets(device="cpu"):
 
 
 class TestLofopDetect:
-    def test_builds_from_repo_config(self):
+    @staticmethod
+    def test_builds_from_repo_config():
         cfg = Config.load(REPO_CONFIG)
         model = HUB.build(cfg.model)
         assert isinstance(model, LofopDetect)
@@ -38,7 +39,8 @@ class TestLofopDetect:
         cls_out, box_out, quality_out = model(torch.randn(1, 3, 64, 64))
         assert len(cls_out) == len(box_out) == len(quality_out) == 3
 
-    def test_losses_finite_and_backward(self):
+    @staticmethod
+    def test_losses_finite_and_backward():
         model = tiny_detector()
         images = torch.randn(2, 3, 64, 64)
         losses = model.compute_losses(images, sample_targets())
@@ -48,7 +50,8 @@ class TestLofopDetect:
         grads = [p.grad for p in model.parameters() if p.grad is not None]
         assert grads and any(g.abs().sum() > 0 for g in grads)
 
-    def test_empty_batch_supervises_background_quality(self):
+    @staticmethod
+    def test_empty_batch_supervises_background_quality():
         model = tiny_detector()
         images = torch.randn(1, 3, 64, 64)
         targets = [{"boxes": torch.zeros((0, 4)), "labels": torch.zeros((0,), dtype=torch.long)}]
@@ -59,7 +62,8 @@ class TestLofopDetect:
         assert losses["quality"].item() > 0.0
         assert torch.isfinite(losses["total"])
 
-    def test_quality_starts_low_on_background(self):
+    @staticmethod
+    def test_quality_starts_low_on_background():
         # The quality bias init keeps untrained background quality small, so
         # the fused score sqrt(cls * quality) cannot inflate weak detections.
         model = tiny_detector()
@@ -67,7 +71,8 @@ class TestLofopDetect:
         for level in quality_out:
             assert level.sigmoid().mean().item() < 0.2
 
-    def test_quality_loss_shrinks_as_background_calibrates(self):
+    @staticmethod
+    def test_quality_loss_shrinks_as_background_calibrates():
         # Push quality logits strongly negative (calibrated background): the
         # modulated quality loss must be far below the fresh-init loss.
         model = tiny_detector()
@@ -79,7 +84,8 @@ class TestLofopDetect:
         calibrated = model.compute_losses(images, targets)["quality"].item()
         assert calibrated < fresh * 0.05
 
-    def test_predict_output_contract(self):
+    @staticmethod
+    def test_predict_output_contract():
         model = tiny_detector().eval()
         results = model.predict(torch.randn(2, 3, 64, 64))
         assert len(results) == 2
@@ -90,7 +96,8 @@ class TestLofopDetect:
             if scores.numel() > 1:
                 assert (scores[:-1] >= scores[1:]).all()  # sorted by score
 
-    def test_optimize_for_inference_preserves_predictions(self):
+    @staticmethod
+    def test_optimize_for_inference_preserves_predictions():
         torch.manual_seed(1)
         model = tiny_detector().eval()
         images = torch.randn(2, 3, 64, 64)
@@ -104,7 +111,8 @@ class TestLofopDetect:
             assert torch.allclose(b["boxes"], a["boxes"], atol=1e-4)
             assert torch.allclose(b["scores"], a["scores"], atol=1e-5)
 
-    def test_training_step_reduces_loss_on_fixed_batch(self):
+    @staticmethod
+    def test_training_step_reduces_loss_on_fixed_batch():
         torch.manual_seed(0)
         model = tiny_detector(num_classes=3)
         images = torch.randn(1, 3, 64, 64)

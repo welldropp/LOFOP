@@ -297,7 +297,8 @@ class LofopDetect(nn.Module):
             })
         return results
 
-    def _peak_mask(self, cls_out: list[Tensor], quality_out: list[Tensor]) -> Tensor:
+    @staticmethod
+    def _peak_mask(cls_out: list[Tensor], quality_out: list[Tensor]) -> Tensor:
         """(B, N) mask of locations that are their 3x3 neighborhood's score
         peak on their own pyramid level -- the NMS-free selection rule."""
         masks = []

@@ -7,7 +7,8 @@ from lofop.core.exceptions import EventError
 
 
 class TestSubscribeEmit:
-    def test_basic_delivery_with_payload(self):
+    @staticmethod
+    def test_basic_delivery_with_payload():
         bus = EventBus()
         seen = []
         bus.subscribe("train.epoch_end", lambda e: seen.append((e.topic, e["epoch"])))
@@ -15,17 +16,20 @@ class TestSubscribeEmit:
         assert failures == []
         assert seen == [("train.epoch_end", 3)]
 
-    def test_no_subscribers_is_fine(self):
+    @staticmethod
+    def test_no_subscribers_is_fine():
         assert EventBus().emit("nobody.listens") == []
 
-    def test_topic_isolation(self):
+    @staticmethod
+    def test_topic_isolation():
         bus = EventBus()
         seen = []
         bus.subscribe("a", lambda e: seen.append("a"))
         bus.emit("b")
         assert seen == []
 
-    def test_priority_order_then_fifo(self):
+    @staticmethod
+    def test_priority_order_then_fifo():
         bus = EventBus()
         order = []
         bus.subscribe("t", lambda e: order.append("low"), priority=-1)
@@ -35,7 +39,8 @@ class TestSubscribeEmit:
         bus.emit("t")
         assert order == ["first", "mid1", "mid2", "low"]
 
-    def test_once_unsubscribes_after_delivery(self):
+    @staticmethod
+    def test_once_unsubscribes_after_delivery():
         bus = EventBus()
         seen = []
         bus.subscribe("t", lambda e: seen.append(1), once=True)
@@ -44,7 +49,8 @@ class TestSubscribeEmit:
         assert seen == [1]
         assert bus.listeners("t") == []
 
-    def test_on_decorator(self):
+    @staticmethod
+    def test_on_decorator():
         bus = EventBus()
         seen = []
 
@@ -55,7 +61,8 @@ class TestSubscribeEmit:
         bus.emit("t")
         assert seen == ["default"]
 
-    def test_unsubscribe(self):
+    @staticmethod
+    def test_unsubscribe():
         bus = EventBus()
         seen = []
         sub = bus.subscribe("t", lambda e: seen.append(1))
@@ -64,7 +71,8 @@ class TestSubscribeEmit:
         bus.emit("t")
         assert seen == []
 
-    def test_clear(self):
+    @staticmethod
+    def test_clear():
         bus = EventBus()
         bus.subscribe("a", lambda e: None)
         bus.subscribe("b", lambda e: None)
@@ -75,7 +83,8 @@ class TestSubscribeEmit:
 
 
 class TestErrorHandling:
-    def test_failures_isolated_and_reported(self):
+    @staticmethod
+    def test_failures_isolated_and_reported():
         bus = EventBus()
         seen = []
 
@@ -89,7 +98,8 @@ class TestErrorHandling:
         assert len(failures) == 1
         assert isinstance(failures[0][1], RuntimeError)
 
-    def test_raise_errors_collects_all_failures(self):
+    @staticmethod
+    def test_raise_errors_collects_all_failures():
         bus = EventBus()
 
         def bad(event):
@@ -101,7 +111,8 @@ class TestErrorHandling:
             bus.emit("t", raise_errors=True)
         assert len(excinfo.value.failures) == 2
 
-    def test_invalid_subscriptions_rejected(self):
+    @staticmethod
+    def test_invalid_subscriptions_rejected():
         bus = EventBus()
         with pytest.raises(EventError):
             bus.subscribe("", lambda e: None)

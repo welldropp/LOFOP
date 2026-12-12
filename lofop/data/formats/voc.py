@@ -38,7 +38,7 @@ class VocAdapter(DatasetAdapter):
         categories: dict[str, int] = {}
         parsed: list[Sample] = []
         for xml_file in sorted(annotations_dir.glob("*.xml")):
-            parsed.append(self._parse_annotation(xml_file, categories))
+            parsed.append(VocAdapter._parse_annotation(xml_file, categories))
         dataset = Dataset(
             name=name or root.name,
             categories=[Category(id=i, name=n) for n, i in categories.items()],
@@ -47,7 +47,8 @@ class VocAdapter(DatasetAdapter):
         )
         return dataset
 
-    def _parse_annotation(self, path: Path, categories: dict[str, int]) -> Sample:
+    @staticmethod
+    def _parse_annotation(path: Path, categories: dict[str, int]) -> Sample:
         try:
             xml_root = ET.parse(path).getroot()
         except (OSError, ET.ParseError) as exc:

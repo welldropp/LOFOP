@@ -23,14 +23,16 @@ def random_case(n=200, seed=0):
 
 
 class TestTensorInputs:
-    def test_tensor_matches_list_python_path(self):
+    @staticmethod
+    def test_tensor_matches_list_python_path():
         boxes, scores, _ = random_case()
         from_tensor = nms(boxes, scores, iou_threshold=0.5, native=False)
         from_lists = nms(boxes.tolist(), scores.tolist(), iou_threshold=0.5, native=False)
         assert from_tensor == from_lists
 
     @pytest.mark.skipif(not HAVE_COMPILER, reason="no C++ compiler available")
-    def test_tensor_matches_list_native_path(self):
+    @staticmethod
+    def test_tensor_matches_list_native_path():
         from lofop.ops import build_native
         from lofop.ops.native import _reset_cache
 
@@ -43,7 +45,8 @@ class TestTensorInputs:
         assert from_tensor == from_lists
 
     @pytest.mark.skipif(not HAVE_COMPILER, reason="no C++ compiler available")
-    def test_noncontiguous_and_float64_fall_back_to_copy(self):
+    @staticmethod
+    def test_noncontiguous_and_float64_fall_back_to_copy():
         from lofop.ops import build_native
         from lofop.ops.native import _reset_cache
 
@@ -56,7 +59,8 @@ class TestTensorInputs:
         assert nms(noncontig, scores, iou_threshold=0.5, native=True) == expected
         assert nms(double, scores, iou_threshold=0.5, native=True) == expected
 
-    def test_offset_shift_matches_batched_nms(self):
+    @staticmethod
+    def test_offset_shift_matches_batched_nms():
         boxes, scores, labels = random_case(seed=3)
         shifted = boxes + (labels.to(boxes.dtype) * CLASS_OFFSET).unsqueeze(1)
         via_shift = nms(shifted.contiguous(), scores.contiguous(),
@@ -67,5 +71,6 @@ class TestTensorInputs:
         )
         assert via_shift == via_batched
 
-    def test_empty_tensor_input(self):
+    @staticmethod
+    def test_empty_tensor_input():
         assert nms(torch.zeros((0, 4)), torch.zeros((0,)), iou_threshold=0.5) == []

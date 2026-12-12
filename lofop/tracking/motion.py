@@ -123,7 +123,8 @@ class MotionEstimator:
         # H: the detector observes position only, never velocity.
         self.observation = numpy.eye(MEASURE_DIM, STATE_DIM, dtype=numpy.float64)
 
-    def _scale(self, mean_or_measurement: Any) -> float:
+    @staticmethod
+    def _scale(mean_or_measurement: Any) -> float:
         """Geometric mean side of the box, floored to stay non-degenerate."""
         numpy = _require_numpy()
         width = abs(float(mean_or_measurement[WIDTH]))
