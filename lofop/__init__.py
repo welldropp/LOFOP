@@ -1,5 +1,12 @@
 """LOFOP: a modular, enterprise-grade computer vision framework.
 
+``from lofop import LOFOP`` opens any model -- a native LOFOP variant
+(``"lofop-n"``, ``"lofop-seg"``, ``"lofop-pos"``...), an Apache-2.0 RT-DETR
+or RF-DETR (``"rtdetr-l"``, ``"rfdetr-small"``), a ``.pt`` checkpoint or an
+exported ``.onnx`` file -- behind one interface; ``lofop.list_models()``
+names them all. Every heavy library loads lazily: ``import lofop`` and
+``LOFOP("model.onnx")`` never import torch or transformers.
+
 Public entry point. Import surface is intentionally small; subsystems live in
 their own packages (``lofop.core``, ``lofop.registries``, and -- as the
 framework grows -- ``lofop.data``, ``lofop.models``, ``lofop.training``, ...).
@@ -21,6 +28,7 @@ __all__ = [
     "Detector",
     "LOFOP",
     "Results",
+    "list_models",
 ]
 
 
@@ -36,6 +44,10 @@ def __getattr__(name: str):
         from lofop.deploy.postprocess import Results
 
         return Results
+    if name == "list_models":
+        from lofop.zoo import list_models
+
+        return list_models
     if name == "Detector":
         from lofop.sdk import Detector
 

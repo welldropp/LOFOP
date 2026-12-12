@@ -26,7 +26,13 @@ PROJECT_ROOT = PACKAGE_ROOT.parent
 
 # Packages that must never be imported at module scope anywhere in lofop.
 # torch is permitted only inside the subsystems that declare it.
-OPTIONAL_PACKAGES = {"numpy", "scipy", "supervision", "onnx", "onnxruntime", "tensorrt"}
+# Heavy default dependencies (torchvision, transformers, rfdetr, cv2) are held
+# to the same rule so `import lofop` and the ONNX path stay fast.
+OPTIONAL_PACKAGES = {
+    "numpy", "scipy", "supervision", "onnx", "onnxruntime", "tensorrt",
+    "torchvision", "transformers", "rfdetr", "cv2", "openvino", "litert_torch",
+    "ai_edge_torch",
+}
 
 # Subsystems allowed to import torch at module scope; the rest of LOFOP --
 # core, data, ops, mlops, tracking -- must stay importable without it.
@@ -177,12 +183,25 @@ class TestDeclaredExtras:
             assert f"{extra} = [" in text, f"pyproject.toml is missing the {extra!r} extra"
 
     @staticmethod
-    def test_runtime_dependencies_stay_minimal():
+    def test_base_install_is_the_framework_without_edge_toolchains():
+        # `pip install lofop` is the whole framework (engine, runtime, ONNX,
+        # DETR adapters); hardware-specific toolchains stay opt-in extras.
         text = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         runtime = text.split("dependencies = [", 1)[1].split("]", 1)[0]
-        assert "numpy" not in runtime and "torch" not in runtime, (
-            "heavy packages must live in extras, not in the base dependencies"
-        )
+        for package in ("torch", "torchvision", "onnx", "onnxruntime", "numpy",
+                        "opencv-python-headless", "transformers", "rfdetr", "pillow", "PyYAML"):
+            assert f'"{package}' in runtime, f"{package} belongs in the base install"
+        for package in ("tensorrt", "openvino", "litert", "tensorboard", "supervision"):
+            assert package not in runtime, f"{package} must stay an optional extra"
+        for extra in ("edge", "tensorrt", "openvino", "litert"):
+            assert f"{extra} = [" in text, f"pyproject.toml is missing the {extra!r} extra"
+
+    @staticmethod
+    def test_no_non_apache_rfdetr_extra():
+        # rfdetr[plus] ships models under a non-Apache licence; LOFOP never
+        # depends on it, directly or through an extra.
+        text = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        assert "rfdetr[plus]" not in text and "rfdetr_plus" not in text
 
 
 class TestLicenceHygiene:

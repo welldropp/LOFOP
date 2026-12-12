@@ -492,7 +492,7 @@ class TestExporters:
     def test_unsupported_options_name_the_formats_that_have_them():
         with pytest.raises(LofopError, match="does not support half") as info:
             get_exporter("onnx").check(ExportConfig(half=True))
-        assert info.value.context["formats_that_do"] == ["tensorrt"]
+        assert info.value.context["formats_that_do"] == ["openvino", "tensorrt"]
         with pytest.raises(LofopError, match="dynamic"):
             tiny().export("m.engine", dynamic=True)
 

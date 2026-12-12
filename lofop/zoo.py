@@ -1,0 +1,201 @@
+"""The model zoo: every name ``LOFOP(...)`` accepts, resolved without torch.
+
+Two families live behind one entry point:
+
+* **LOFOP native** -- ``lofop-n``, ``lofop-s``, ``lofop-m``, ``lofop-ex``
+  (detection), ``lofop-seg`` / ``lofop-s-seg`` / ``lofop-ex-seg``
+  (segmentation), ``lofop-pos`` / ``lofop-s-pose`` / ``lofop-ex-pose``
+  (pose), plus the edge (``lofop-mb-n``, ``lofop-mb-s``), NMS-free
+  (``lofop-q-n``, ``lofop-q-s``, ``lofop-mbq-n``) and LOFOP 1.2 (``-v1``)
+  variants. The earlier ``lofop-detect-*`` names stay valid aliases.
+* **Apache-2.0 DETR adapters** -- RT-DETR (``rtdetr-l``, ``rtdetr-x``,
+  ``rtdetr-v2-s|m|l``) through ``transformers`` and RF-DETR
+  (``rfdetr-nano|small|medium|large``, ``rfdetr-seg-*``) through ``rfdetr``.
+
+This module only maps names; it imports nothing heavy, so name checks --
+including the licence guardrail that refuses non-Apache RF-DETR models --
+run before any model library loads.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from lofop.core.exceptions import ModelError
+
+__all__ = [
+    "AdapterSpec", "ADAPTER_MODELS", "EXCLUDED_MODELS", "NATIVE_MODELS",
+    "adapter_spec", "list_models", "native_variant", "is_adapter_name",
+]
+
+CONFIG_DIR = Path(__file__).resolve().parent / "configs" / "lofop-detect"
+
+# Canonical public name -> config file stem in lofop/configs/lofop-detect/.
+NATIVE_MODELS: dict[str, str] = {
+    "lofop-n": "n", "lofop-s": "s", "lofop-m": "m", "lofop-ex": "ex",
+    "lofop-seg": "n-seg", "lofop-s-seg": "s-seg", "lofop-ex-seg": "ex-seg",
+    "lofop-pos": "n-pose", "lofop-s-pose": "s-pose", "lofop-ex-pose": "ex-pose",
+    "lofop-mb-n": "mb-n", "lofop-mb-s": "mb-s",
+    "lofop-q-n": "q-n", "lofop-q-s": "q-s", "lofop-mbq-n": "mbq-n",
+    "lofop-n-v1": "n-v1", "lofop-s-v1": "s-v1", "lofop-ex-v1": "ex-v1",
+    "lofop-mb-n-v1": "mb-n-v1", "lofop-mb-s-v1": "mb-s-v1",
+    "lofop-n-seg-v1": "n-seg-v1", "lofop-s-seg-v1": "s-seg-v1",
+    "lofop-ex-seg-v1": "ex-seg-v1", "lofop-n-pose-v1": "n-pose-v1",
+    "lofop-s-pose-v1": "s-pose-v1", "lofop-ex-pose-v1": "ex-pose-v1",
+}
+
+# Short forms that are not simply a canonical name minus "lofop-".
+_SHORT_ALIASES = {
+    "seg": "n-seg", "pos": "n-pose", "pose": "n-pose",
+    "n-pos": "n-pose", "s-pos": "s-pose", "ex-pos": "ex-pose",
+}
+
+_CHECKPOINT_SUFFIXES = (".pt", ".pth")
+_MODEL_FILE_SUFFIXES = _CHECKPOINT_SUFFIXES + (".onnx",)
+
+
+@dataclass(frozen=True)
+class AdapterSpec:
+    """One third-party model LOFOP can drive.
+
+    Attributes:
+        name: The name ``LOFOP(...)`` takes.
+        family: ``"rtdetr"`` (transformers) or ``"rfdetr"`` (rfdetr).
+        source: Hugging Face hub id (RT-DETR) or ``rfdetr`` class name.
+        task: ``"detect"`` or ``"segment"``.
+        license: Licence of the code and weights.
+    """
+
+    name: str
+    family: str
+    source: str
+    task: str = "detect"
+    license: str = "Apache-2.0"
+
+
+def _specs(*specs: AdapterSpec) -> dict[str, AdapterSpec]:
+    return {spec.name: spec for spec in specs}
+
+
+# RT-DETR names follow the paper's L/X sizes; the transformers checkpoints of
+# comparable size and accuracy are the ResNet-50 / ResNet-101 releases.
+ADAPTER_MODELS: dict[str, AdapterSpec] = _specs(
+    AdapterSpec("rtdetr-l", "rtdetr", "PekingU/rtdetr_r50vd"),
+    AdapterSpec("rtdetr-x", "rtdetr", "PekingU/rtdetr_r101vd"),
+    AdapterSpec("rtdetr-r18", "rtdetr", "PekingU/rtdetr_r18vd"),
+    AdapterSpec("rtdetr-r34", "rtdetr", "PekingU/rtdetr_r34vd"),
+    AdapterSpec("rtdetr-r50", "rtdetr", "PekingU/rtdetr_r50vd"),
+    AdapterSpec("rtdetr-r101", "rtdetr", "PekingU/rtdetr_r101vd"),
+    AdapterSpec("rtdetr-v2-s", "rtdetr", "PekingU/rtdetr_v2_r18vd"),
+    AdapterSpec("rtdetr-v2-m", "rtdetr", "PekingU/rtdetr_v2_r34vd"),
+    AdapterSpec("rtdetr-v2-l", "rtdetr", "PekingU/rtdetr_v2_r50vd"),
+    AdapterSpec("rtdetr-v2-x", "rtdetr", "PekingU/rtdetr_v2_r101vd"),
+    AdapterSpec("rfdetr-nano", "rfdetr", "RFDETRNano"),
+    AdapterSpec("rfdetr-small", "rfdetr", "RFDETRSmall"),
+    AdapterSpec("rfdetr-medium", "rfdetr", "RFDETRMedium"),
+    AdapterSpec("rfdetr-large", "rfdetr", "RFDETRLarge"),
+    AdapterSpec("rfdetr-seg-nano", "rfdetr", "RFDETRSegNano", task="segment"),
+    AdapterSpec("rfdetr-seg-small", "rfdetr", "RFDETRSegSmall", task="segment"),
+    AdapterSpec("rfdetr-seg-medium", "rfdetr", "RFDETRSegMedium", task="segment"),
+    AdapterSpec("rfdetr-seg-large", "rfdetr", "RFDETRSegLarge", task="segment"),
+)
+
+# Models deliberately not offered, with the reason shown to the user.
+_PLUS_REASON = (
+    "is an rfdetr[plus] model, distributed under Roboflow's Platform Model "
+    "License rather than Apache-2.0. LOFOP excludes it so that everything "
+    "LOFOP(...) loads stays Apache-2.0 and safe for commercial use"
+)
+EXCLUDED_MODELS: dict[str, str] = {
+    name: _PLUS_REASON
+    for name in (
+        "rfdetr-atto", "rfdetr-femto", "rfdetr-pico", "rfdetr-xl", "rfdetr-xlarge",
+        "rfdetr-2xl", "rfdetr-2xlarge", "rfdetr-xxl", "rfdetr-xxlarge",
+    )
+}
+# rfdetr class names that only rfdetr_plus provides; refused if reached by
+# any route (a checkpoint naming its class, a future rfdetr release).
+EXCLUDED_RFDETR_CLASSES = frozenset(
+    {"RFDETRAtto", "RFDETRFemto", "RFDETRPico", "RFDETRXLarge", "RFDETR2XLarge"}
+)
+
+_ADAPTER_PREFIXES = ("rtdetr", "rt-detr", "rfdetr", "rf-detr")
+
+
+def _normalize(name: str) -> str:
+    return name.strip().lower().replace("_", "-")
+
+
+def _strip_model_suffix(name: str) -> str:
+    path = Path(name)
+    return path.stem if path.suffix.lower() in _MODEL_FILE_SUFFIXES else name
+
+
+def native_variant(model: Any) -> str | None:
+    """The config stem for a native variant name, or ``None``.
+
+    Accepts canonical names (``lofop-n``), short forms (``n``, ``seg``,
+    ``pos``), the earlier ``lofop-detect-*`` names, and any of these with a
+    ``.pt``/``.onnx`` suffix (``lofop-n.pt``).
+    """
+    if not isinstance(model, (str, Path)):
+        return None
+    raw = _normalize(_strip_model_suffix(Path(str(model)).name))
+    if raw in NATIVE_MODELS:
+        return NATIVE_MODELS[raw]
+    for prefix in ("lofop-detect-", "lofop-"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+            break
+    raw = _SHORT_ALIASES.get(raw, raw)
+    raw = re.sub(r"-pos(?=$|-)", "-pose", raw)
+    if raw in NATIVE_MODELS.values() and (CONFIG_DIR / f"{raw}.yaml").is_file():
+        return raw
+    return None
+
+
+def is_adapter_name(model: Any) -> bool:
+    """Whether ``model`` names (or tries to name) an RT-DETR / RF-DETR model."""
+    if not isinstance(model, str) or Path(model).suffix:
+        return False
+    return _normalize(model).startswith(_ADAPTER_PREFIXES)
+
+
+def adapter_spec(name: str) -> AdapterSpec:
+    """The :class:`AdapterSpec` for an adapter name.
+
+    Raises:
+        ModelError: For a model excluded by the licence guardrail (with the
+            reason), or an unknown name (listing the known ones).
+    """
+    key = _normalize(name).replace("rt-detr", "rtdetr").replace("rf-detr", "rfdetr")
+    key = key.replace("rtdetrv2", "rtdetr-v2")
+    if key in EXCLUDED_MODELS:
+        raise ModelError(
+            f"{name!r} {EXCLUDED_MODELS[key]}",
+            context={"apache_2_rfdetr_models": _names("rfdetr")},
+        )
+    if key not in ADAPTER_MODELS:
+        family = "rfdetr" if key.startswith("rfdetr") else "rtdetr"
+        raise ModelError(
+            f"Unknown model {name!r}", context={"known": _names(family)}
+        )
+    return ADAPTER_MODELS[key]
+
+
+def _names(family: str) -> list[str]:
+    return [name for name, spec in ADAPTER_MODELS.items() if spec.family == family]
+
+
+def list_models() -> dict[str, list[str]]:
+    """Every model name ``LOFOP(...)`` accepts, by family."""
+    native = list(NATIVE_MODELS)
+    return {
+        "lofop": [n for n in native if "-v1" not in n],
+        "lofop-v1": [n for n in native if "-v1" in n],
+        "rtdetr": _names("rtdetr"),
+        "rfdetr": _names("rfdetr"),
+    }

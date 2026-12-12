@@ -9,7 +9,7 @@ returns an `OnnxModel` that runs on the torch-free runtime with the same `predic
 underlying torch module, and every lower-level API (registries, `Config`, `Trainer`, deploy
 functions) stays public for users who need more control.
 
-Requires the models extra: `pip install "lofop[models]"`.
+Included in the default install: `pip install lofop`.
 
 ```python
 from lofop import LOFOP, Detector

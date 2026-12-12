@@ -7,14 +7,17 @@ name = "lofop"
 version = "1.2.2"
 description = "LOFOP: a modular, enterprise-grade computer vision framework."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [
     { name = "DURGAMANI SASIKUMAR" },
     { name = "Nishanandhini A. (Assistant Professor)" },
 ]
 maintainers = [{ name = "LOFOP Contributors" }]
-keywords = ["computer-vision", "deep-learning", "object-detection", "pytorch"]
+keywords = [
+    "computer-vision", "deep-learning", "object-detection", "instance-segmentation",
+    "pose-estimation", "pytorch", "onnx", "rt-detr", "rf-detr",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -24,9 +27,21 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Scientific/Engineering :: Image Recognition",
 ]
+# `pip install lofop` is the whole framework: the training engine, the
+# torch-free runtime, ONNX export and the Apache-2.0 RT-DETR / RF-DETR
+# adapters. Heavy libraries are imported lazily, so `import lofop` and
+# LOFOP("model.onnx") stay fast and never load torch or transformers.
 dependencies = [
     "PyYAML>=6.0",
     "pillow>=10.0",
+    "numpy>=1.23",
+    "torch>=2.2",
+    "torchvision>=0.17",
+    "onnx>=1.16",
+    "onnxruntime>=1.17",
+    "opencv-python-headless>=4.8",
+    "transformers>=4.52",
+    "rfdetr>=1.4,<2",
 ]
 
 [project.scripts]
@@ -39,34 +54,48 @@ dev = [
     "ruff>=0.4",
     "build>=1.0",
     "twine>=5.0",
+    "rich>=13.0",
+    "tensorboard>=2.13",
+    "supervision>=0.20",
 ]
 rich = [
     "rich>=13.0",
 ]
-models = [
-    "torch>=2.0",
-]
-deploy = [
-    "onnx>=1.15",
-    "onnxruntime>=1.17",
-]
+# Edge deployment toolchains, one extra per target plus `edge` for all.
 tensorrt = [
-    "tensorrt>=8.6",
-    "numpy>=1.23",
+    "tensorrt>=8.6; platform_system != 'Darwin'",
 ]
-tracking = [
-    "numpy>=1.23",
+openvino = [
+    "openvino>=2024.0",
+]
+litert = [
+    "ai-edge-litert>=1.2",
+    "litert-torch>=0.9",
+]
+edge = [
+    "tensorrt>=8.6; platform_system != 'Darwin'",
+    "openvino>=2024.0",
+    "ai-edge-litert>=1.2",
+    "litert-torch>=0.9",
+]
+tensorboard = [
+    "tensorboard>=2.13",
 ]
 supervision = [
     "supervision>=0.20",
-    "numpy>=1.23",
 ]
+# Earlier extras, now part of the default install; kept so existing
+# `pip install "lofop[models,deploy]"` commands keep working.
+models = []
+deploy = []
+tracking = []
 all = [
     "rich>=13.0",
-    "torch>=2.0",
-    "onnx>=1.15",
-    "onnxruntime>=1.17",
-    "numpy>=1.23",
+    "tensorboard>=2.13",
+    "supervision>=0.20",
+    "openvino>=2024.0",
+    "ai-edge-litert>=1.2",
+    "litert-torch>=0.9",
 ]
 
 [project.urls]

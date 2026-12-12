@@ -5,7 +5,7 @@ on images, evaluate, export -- through one documented class::
 
     from lofop import LOFOP
 
-    model = LOFOP("lofop-detect-s", num_classes=2)
+    model = LOFOP("lofop-s", num_classes=2)
     model.train(data="data.yaml", epochs=50, imgsz=640)
     for result in model.predict("photos/", stream=True):
         print(result.names, result.scores, result.speed)
@@ -51,7 +51,7 @@ from lofop.core.exceptions import LofopError, ModelError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import Dataset
 from lofop.data.visualize import tile_images
-from lofop.deploy.exporters import ExportConfig, exporter_for_path, get_exporter
+from lofop.deploy.exporters import ExportConfig, prepare_export
 from lofop.deploy.postprocess import Detections, Results, render_annotations
 from lofop.models.detector import LofopDetect
 from lofop.models.query_detector import LofopQuery
@@ -64,21 +64,16 @@ from lofop.ops.preprocess import (
 from lofop.registries import HUB
 from lofop.training.torch_data import letterbox_image, letterbox_tensor, tensor_to_image
 from lofop.version import __version__
+from lofop.zoo import CONFIG_DIR, NATIVE_MODELS, native_variant
 
 __all__ = [
     "LOFOP", "Detector", "OnnxModel", "TrainConfig", "ExportConfig",
     "Results", "Detections", "load_checkpoint_state",
 ]
 
-_CONFIG_DIR = Path(__file__).resolve().parent / "configs" / "lofop-detect"
-_VARIANTS = (
-    "mb-n", "mb-s", "n", "s", "m", "ex",
-    "n-seg", "s-seg", "ex-seg",
-    "n-pose", "s-pose", "ex-pose",
-    "q-n", "q-s", "mbq-n",
-    "mb-n-v1", "mb-s-v1", "n-v1", "s-v1", "ex-v1",
-    "n-seg-v1", "s-seg-v1", "ex-seg-v1", "n-pose-v1", "s-pose-v1", "ex-pose-v1",
-)
+_CONFIG_DIR = CONFIG_DIR
+# Config stems of every native variant (lofop.zoo maps public names to these).
+_VARIANTS = tuple(dict.fromkeys(NATIVE_MODELS.values()))
 
 # Every model the SDK can drive. LofopQuery is not a LofopDetect subclass --
 # it is a separate set-prediction model with the same predict/train contract.
@@ -193,15 +188,21 @@ def _resolve_model_spec(model: str | Path | Config | dict) -> Config:
         cfg = model if isinstance(model, Config) else Config(model)
         return cfg if "model" in cfg else Config({"model": cfg.to_dict()})
     name = str(model)
-    short = name.replace("lofop-detect-", "")
-    candidate = _CONFIG_DIR / f"{short}.yaml"
-    path = Path(name) if Path(name).suffix in (".yaml", ".yml") else candidate
-    if not path.is_file():
+    if Path(name).suffix.lower() in (".yaml", ".yml"):
+        path = Path(name)
+        if not path.is_file():
+            raise LofopError("Model config not found", context={"path": name})
+        return Config.load(path, resolve=False)
+    stem = native_variant(name)
+    if stem is None:
         raise LofopError(
             f"Unknown model {model!r}",
-            context={"variants": [f"lofop-detect-{v}" for v in _VARIANTS]},
+            context={
+                "variants": [n for n in NATIVE_MODELS if "-v1" not in n],
+                "aliases": "earlier names such as lofop-detect-s, lofop-detect-ex still work",
+            },
         )
-    return Config.load(path, resolve=False)
+    return Config.load(_CONFIG_DIR / f"{stem}.yaml", resolve=False)
 
 
 def _source_image(source: ImageSource) -> Image.Image:
@@ -240,9 +241,12 @@ def load_checkpoint_state(path: str | Path) -> dict:
 
 
 def _is_checkpoint_path(model: Any) -> bool:
+    """A ``.pt``/``.pth`` file to load -- or, missing, one that names no variant."""
     if not isinstance(model, (str, Path)):
         return False
-    return Path(str(model)).suffix.lower() in _CHECKPOINT_SUFFIXES
+    if Path(str(model)).suffix.lower() not in _CHECKPOINT_SUFFIXES:
+        return False
+    return Path(str(model)).is_file() or native_variant(model) is None
 
 
 def _data_spec(data: Any) -> Config:
@@ -269,20 +273,26 @@ class Detector(LOFOP):
     Args:
         model: What to build. One of:
 
-            * a variant name -- detection ``"lofop-detect-mb-n" | "mb-s" |
-              "n" | "s" | "m" | "ex"``, segmentation ``"n-seg" | "s-seg" |
-              "ex-seg"``, pose ``"n-pose" | "s-pose" | "ex-pose"``, NMS-free
-              ``"q-n" | "q-s" | "mbq-n"`` (with or without the
-              ``lofop-detect-`` prefix). Append ``-v1`` (``"s-v1"``,
-              ``"n-seg-v1"``, ...) for the LOFOP 1.2 architecture, which
-              checkpoints trained before 1.3 need;
+            * a variant name -- detection ``"lofop-n" | "lofop-s" |
+              "lofop-m" | "lofop-ex"``, segmentation ``"lofop-seg" |
+              "lofop-s-seg" | "lofop-ex-seg"``, pose ``"lofop-pos" |
+              "lofop-s-pose" | "lofop-ex-pose"``, edge ``"lofop-mb-n" |
+              "lofop-mb-s"``, NMS-free ``"lofop-q-n" | "lofop-q-s" |
+              "lofop-mbq-n"`` (see :func:`lofop.zoo.list_models`). Short
+              forms (``"s"``, ``"n-seg"``) and the earlier
+              ``"lofop-detect-*"`` names still work. Append ``-v1``
+              (``"lofop-s-v1"``) for the LOFOP 1.2 architecture, which
+              checkpoints trained before 1.3 need. A name with a ``.pt``
+              suffix (``"lofop-n.pt"``) loads that file when it exists and
+              otherwise builds the variant;
             * a path to a model config YAML;
             * a ``.pt`` checkpoint written by this SDK or by a training run
               (LOFOP 1.3 or later): the architecture, class names and image
               size are read from it;
             * a :class:`~lofop.core.config.Config`/dict with a ``model`` spec;
             * an already-built :class:`~lofop.models.LofopDetect` module.
-        num_classes: Object categories the head predicts (default 80).
+        num_classes: Object categories the head predicts (default: the
+            number of ``class_names`` when given, else 80).
             Ignored when ``model`` is a built module or a checkpoint.
         checkpoint: Optional path to trained weights (``best.pt``,
             ``last.pt``, or a bare ``state_dict``) for the architecture
@@ -310,7 +320,7 @@ class Detector(LOFOP):
 
     def __init__(
         self,
-        model: str | Path | Config | dict | LofopDetect | LofopQuery = "lofop-detect-s",
+        model: str | Path | Config | dict | LofopDetect | LofopQuery = "lofop-s",
         *,
         num_classes: int | None = None,
         checkpoint: str | Path | None = None,
@@ -342,10 +352,20 @@ class Detector(LOFOP):
             image_size or (record or {}).get("image_size") or _DEFAULT_IMAGE_SIZE
         )
         self.model_config: dict | None = None
+        if isinstance(model, (str, Path)) and Path(str(model)).suffix.lower() in (
+            ".pt", ".pth", ".onnx"
+        ):
+            logger.warning(
+                "%s does not exist; building the %s variant from its config with "
+                "untrained weights (LOFOP ships no pretrained weights yet)",
+                model, Path(str(model)).stem,
+            )
         if isinstance(model, _DETECTOR_TYPES):
             self.model = model
         else:
             cfg = _resolve_model_spec(model)
+            if num_classes is None and class_names is not None and record is None:
+                num_classes = len(class_names)  # the names fix the head size
             if num_classes is not None or "num_classes" not in cfg:
                 cfg.num_classes = num_classes or _DEFAULT_NUM_CLASSES
             if num_keypoints is not None and "num_keypoints" in cfg:
@@ -717,12 +737,14 @@ class Detector(LOFOP):
 
         Args:
             path: Output file; defaults to ``runs/export/model<suffix>``.
-            format: A registered format (``onnx``, ``tensorrt``, or one a
-                plugin added); otherwise ``config.format``, else inferred
-                from the path suffix (``.onnx`` / ``.engine``), else ONNX.
-            half: FP16 export (TensorRT).
+            format: A registered format -- ``onnx`` (default),
+                ``tensorrt``/``engine``, ``openvino``, ``litert``/``tflite``,
+                ``torchscript``, or one a plugin added; otherwise
+                ``config.format``, else inferred from the path suffix.
+                Detection, segmentation and pose variants all export.
+            half: FP16 export (TensorRT, OpenVINO).
             int8: INT8 export (TensorRT; pass ``calibration_inputs``).
-            dynamic: Symbolic batch/height/width axes (ONNX).
+            dynamic: Symbolic batch/height/width axes (ONNX, OpenVINO).
             config: An :class:`ExportConfig`; the arguments above override
                 its fields.
             **kwargs: ``image_size``, ``opset`` and ``verify`` set the config
@@ -730,8 +752,10 @@ class Detector(LOFOP):
                 to the exporter (``tolerance``, ``calibration_inputs``,
                 ``workspace``, ...).
 
-        An ONNX export stores the class names and image size in the file, so
-        ``LOFOP("model.onnx")`` names its detections with no extra setup.
+        Every export records the class names, image size, task, version and
+        preprocessing contract in (or beside) the file, so
+        ``LOFOP("model.onnx")`` returns named detections -- with masks or
+        keypoints for seg / pose models -- with no extra setup.
 
         Raises:
             LofopError: For an unknown format, or an option it does not
@@ -742,30 +766,16 @@ class Detector(LOFOP):
                 "ONNX/TensorRT export does not yet cover the NMS-free query "
                 "variants; use a dense variant or export the module directly"
             )
-        cfg = dataclasses.replace(config) if config is not None else ExportConfig()
-        cfg.extra = dict(cfg.extra)
-        if "fp16" in kwargs:
-            half = bool(kwargs.pop("fp16")) if half is None else half
-        for name in ("image_size", "opset", "verify"):
-            if name in kwargs:
-                setattr(cfg, name, kwargs.pop(name))
-        cfg.extra.update(kwargs)
-        for name, value in (("half", half), ("int8", int8), ("dynamic", dynamic)):
-            if value is not None:
-                setattr(cfg, name, bool(value))
-        fmt = format or (config.format if config is not None else None)
-        fmt = fmt or (exporter_for_path(path) if path is not None else None) or "onnx"
-        exporter = get_exporter(fmt)
-        cfg.format = exporter.format
-        cfg.image_size = cfg.image_size or self.image_size
-        exporter.check(cfg)
-        target = Path(path) if path is not None else Path("runs/export") / f"model{exporter.suffix}"
+        exporter, cfg, target = prepare_export(
+            path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
+            default_image_size=self.image_size, **kwargs,
+        )
         model = self.model.cpu()
         try:
             return exporter.export(
                 model, target, cfg,
                 class_names=list(self.class_names), image_size=cfg.image_size,
-                lofop_version=__version__,
+                version=__version__, lofop_version=__version__,
             )
         finally:
             self.model.to(self.device)

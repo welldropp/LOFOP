@@ -23,7 +23,10 @@ from typing import Any
 from lofop.core.exceptions import LofopError, missing_dependency
 from lofop.ops import batched_nms, class_offset_boxes, decode_dense, soft_nms
 
-__all__ = ["Results", "Detections", "postprocess_dense", "render_annotations", "as_pil_image"]
+__all__ = [
+    "Results", "Detections", "postprocess_dense", "select_dense", "postprocess_query",
+    "assemble_masks", "unletterbox_keypoints", "render_annotations", "as_pil_image",
+]
 
 # Keys of Results.speed, in pipeline order.
 SPEED_KEYS = ("preprocess_ms", "inference_ms", "postprocess_ms")
@@ -357,6 +360,27 @@ def postprocess_dense(
             ones.
         soft_sigma: Gaussian decay width for Soft-NMS.
     """
+    return select_dense(
+        boxes, scores, score_threshold=score_threshold, nms_iou=nms_iou,
+        max_detections=max_detections, soft=soft, soft_sigma=soft_sigma,
+    )[1]
+
+
+def select_dense(
+    boxes: Sequence[Sequence[float]],
+    scores: Sequence[Sequence[float]],
+    *,
+    score_threshold: float = 0.25,
+    nms_iou: float = 0.6,
+    max_detections: int = 300,
+    soft: bool = False,
+    soft_sigma: float = 0.5,
+) -> tuple[list[int], Results]:
+    """:func:`postprocess_dense` plus the row index of every kept detection.
+
+    The row indices pick each detection's extras out of the other dense
+    outputs -- mask coefficients, keypoints -- for segmentation and pose.
+    """
     indices, candidate_labels, _ = decode_dense(scores, score_threshold=score_threshold)
     candidate_boxes = [[float(v) for v in boxes[i]] for i in indices]
     # Re-read the winning scores from the input rows: the native kernel works
@@ -368,17 +392,177 @@ def postprocess_dense(
             shifted, candidate_scores, sigma=soft_sigma,
             score_threshold=score_threshold, max_keep=max_detections,
         )
-        return Results(
-            boxes=[candidate_boxes[i] for i in keep],
-            scores=kept_scores,
-            labels=[candidate_labels[i] for i in keep],
+    else:
+        keep = batched_nms(
+            candidate_boxes, candidate_scores, candidate_labels,
+            iou_threshold=nms_iou, max_keep=max_detections,
         )
-    keep = batched_nms(
-        candidate_boxes, candidate_scores, candidate_labels,
-        iou_threshold=nms_iou, max_keep=max_detections,
-    )
-    return Results(
+        kept_scores = [candidate_scores[i] for i in keep]
+    return [indices[i] for i in keep], Results(
         boxes=[candidate_boxes[i] for i in keep],
-        scores=[candidate_scores[i] for i in keep],
+        scores=list(kept_scores),
         labels=[candidate_labels[i] for i in keep],
+    )
+
+
+def _bilinear_matrix(targets: Any, source_size: int, target_extent: int) -> Any:
+    """(T, source_size) weights sampling ``targets`` like torch's bilinear resize.
+
+    ``targets`` are pixel indices on an axis of length ``target_extent``
+    resampled from ``source_size`` (``align_corners=False``, edge-clamped).
+    """
+    numpy = _numpy("mask assembly")
+    src = (numpy.asarray(targets, dtype=numpy.float64) + 0.5) * (
+        source_size / target_extent) - 0.5
+    src = numpy.clip(src, 0.0, None)
+    low = numpy.minimum(numpy.floor(src).astype(numpy.int64), source_size - 1)
+    high = numpy.minimum(low + 1, source_size - 1)
+    frac = src - low
+    weights = numpy.zeros((len(src), source_size), dtype=numpy.float32)
+    rows = numpy.arange(len(src))
+    numpy.add.at(weights, (rows, low), (1.0 - frac).astype(numpy.float32))
+    numpy.add.at(weights, (rows, high), frac.astype(numpy.float32))
+    return weights
+
+
+def _nearest_index(out_size: int, in_size: int) -> Any:
+    """Source index of each output pixel for torch's ``nearest`` resize."""
+    numpy = _numpy("mask assembly")
+    scale = numpy.float32(in_size) / numpy.float32(out_size)
+    index = numpy.floor(numpy.arange(out_size, dtype=numpy.float32) * scale).astype(numpy.int64)
+    return numpy.minimum(index, in_size - 1)
+
+
+def assemble_masks(
+    coefficients: Any,
+    prototypes: Any,
+    boxes: Any,
+    *,
+    input_size: int,
+    letterbox: Any,
+    threshold: float = 0.5,
+) -> Any:
+    """Instance masks in original-image pixels from prototype-mask outputs.
+
+    Reproduces :class:`lofop.models.LofopSegment` inference exactly, without
+    torch: ``sigmoid(coefficients . prototypes)`` cropped to each box, resized
+    bilinearly to the input, thresholded, then the letterbox padding removed
+    and the result resized (nearest) to the source image. Only the pixels
+    the source image needs are computed.
+
+    Args:
+        coefficients: (K, P) coefficients of the kept detections.
+        prototypes: (P, Hp, Wp) prototype masks.
+        boxes: (K, 4) xyxy boxes of the kept detections in input pixels
+            (before un-letterboxing).
+        input_size: Side of the square model input.
+        letterbox: The :class:`~lofop.ops.preprocess.LetterboxMeta` of the image.
+        threshold: Probability above which a mask pixel is on.
+
+    Returns:
+        A (K, H, W) bool numpy array at the source image's size.
+    """
+    numpy = _numpy("mask assembly")
+    from lofop.ops.preprocess import letterbox_geometry
+
+    width, height = letterbox.width, letterbox.height
+    count = len(boxes)
+    if count == 0:
+        return numpy.zeros((0, height, width), dtype=bool)
+    coeff = numpy.asarray(coefficients, dtype=numpy.float32).reshape(count, -1)
+    protos = numpy.asarray(prototypes, dtype=numpy.float32)
+    num_protos, proto_h, proto_w = protos.shape
+    logits = (coeff @ protos.reshape(num_protos, -1)).reshape(count, proto_h, proto_w)
+    probs = 1.0 / (1.0 + numpy.exp(-logits))
+    box = numpy.asarray(boxes, dtype=numpy.float32).reshape(count, 4)
+    xs = numpy.arange(proto_w, dtype=numpy.float32) + 0.5
+    ys = numpy.arange(proto_h, dtype=numpy.float32) + 0.5
+    scale_x = numpy.float32(proto_w / input_size)
+    scale_y = numpy.float32(proto_h / input_size)
+    in_x = (xs >= (box[:, 0] * scale_x)[:, None]) & (xs <= (box[:, 2] * scale_x)[:, None])
+    in_y = (ys >= (box[:, 1] * scale_y)[:, None]) & (ys <= (box[:, 3] * scale_y)[:, None])
+    probs = probs * (in_y[:, :, None] & in_x[:, None, :])
+    _, new_w, new_h, pad_left, pad_top = letterbox_geometry(width, height, input_size)
+    # Input-pixel rows/cols that land on each source pixel after the crop and
+    # nearest resize; then bilinear weights from the prototype grid to them.
+    rows = pad_top + _nearest_index(height, new_h)
+    cols = pad_left + _nearest_index(width, new_w)
+    weight_y = _bilinear_matrix(rows, proto_h, input_size)
+    weight_x = _bilinear_matrix(cols, proto_w, input_size)
+    resized = numpy.einsum("yh,khw,xw->kyx", weight_y, probs.astype(numpy.float32), weight_x)
+    return resized > threshold
+
+
+def unletterbox_keypoints(keypoints: Any, letterbox: Any) -> list:
+    """(K, J, 3) keypoints from input pixels back to source-image pixels."""
+    numpy = _numpy("keypoint mapping")
+    points = numpy.array(keypoints, dtype=numpy.float32, copy=True)
+    if points.size:
+        points[..., 0] = (points[..., 0] - letterbox.pad_left) / letterbox.scale
+        points[..., 1] = (points[..., 1] - letterbox.pad_top) / letterbox.scale
+    return points.tolist()
+
+
+def postprocess_query(
+    boxes: Any,
+    scores: Any,
+    *,
+    image_size: tuple[int, int],
+    score_threshold: float = 0.25,
+    max_detections: int = 300,
+    box_format: str = "cxcywh",
+    score_kind: str = "logits",
+    masks: Any = None,
+) -> Results:
+    """Final detections from a set-prediction (DETR-style) model's outputs.
+
+    DETR-family models (RT-DETR, RF-DETR) predict a fixed set of query
+    slots with no duplicates to suppress: the best ``max_detections``
+    (query, class) pairs above ``score_threshold`` are the detections.
+
+    Args:
+        boxes: (Q, 4) boxes normalized to ``[0, 1]`` of the model input.
+        scores: (Q, C) class scores: ``logits`` or ``probabilities``.
+        image_size: ``(height, width)`` of the source image; the input was a
+            plain resize of it, so normalized boxes scale straight to it.
+        score_threshold: Minimum score.
+        max_detections: Cap on returned detections.
+        box_format: ``cxcywh`` or ``xyxy``.
+        score_kind: ``logits`` (sigmoid applied here) or ``probabilities``.
+        masks: Optional (Q, h, w) mask logits; resized to the source image
+            and thresholded at 0.
+    """
+    numpy = _numpy("query post-processing")
+    height, width = image_size
+    box = numpy.asarray(boxes, dtype=numpy.float32).reshape(-1, 4)
+    logits = numpy.asarray(scores, dtype=numpy.float32)
+    logits = logits.reshape(box.shape[0], -1)
+    prob = 1.0 / (1.0 + numpy.exp(-logits)) if score_kind == "logits" else logits
+    flat = prob.reshape(-1)
+    top = min(max_detections, flat.size) if max_detections > 0 else flat.size
+    order = numpy.argpartition(-flat, top - 1)[:top] if 0 < top < flat.size else numpy.arange(
+        flat.size)
+    order = order[numpy.argsort(-flat[order], kind="stable")]
+    order = order[flat[order] > score_threshold]
+    queries, labels = numpy.divmod(order, prob.shape[1])
+    picked = box[queries]
+    if box_format == "cxcywh":
+        cx, cy, w, h = picked.T
+        picked = numpy.stack([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], axis=1)
+    picked = picked * numpy.asarray([width, height, width, height], dtype=numpy.float32)
+    picked[:, 0::2] = numpy.clip(picked[:, 0::2], 0, width)
+    picked[:, 1::2] = numpy.clip(picked[:, 1::2], 0, height)
+    mask_out = None
+    if masks is not None:
+        logits_m = numpy.asarray(masks, dtype=numpy.float32)
+        logits_m = logits_m.reshape(box.shape[0], logits_m.shape[-2], logits_m.shape[-1])[queries]
+        mask_h, mask_w = logits_m.shape[-2:]
+        weight_y = _bilinear_matrix(numpy.arange(height), mask_h, height)
+        weight_x = _bilinear_matrix(numpy.arange(width), mask_w, width)
+        mask_out = numpy.einsum("yh,khw,xw->kyx", weight_y, logits_m, weight_x) > 0
+    return Results(
+        boxes=picked.tolist(),
+        scores=flat[order].astype(float).tolist(),
+        labels=labels.astype(int).tolist(),
+        masks=mask_out,
     )
