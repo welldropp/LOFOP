@@ -4,9 +4,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-import lofop.models  # noqa: E402, F401  (registers components)
 from lofop.core.config import Config  # noqa: E402
 from lofop.core.exceptions import LofopError, ModelError  # noqa: E402
+# noqa: E402, F401  (registers components)
 from lofop.models import LofopQuery, PivotMatcher, SlateHead, SwiftNet  # noqa: E402
 from lofop.registries import HUB  # noqa: E402
 

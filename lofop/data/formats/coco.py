@@ -69,10 +69,10 @@ class CocoAdapter(DatasetAdapter):
         skipped = 0
         for ann in payload["annotations"]:
             image_id = int(ann["image_id"])
-            sample = samples.get(image_id)
-            if sample is None:
+            if image_id not in samples:
                 skipped += 1
                 continue
+            sample = samples[image_id]
             x, y, w, h = (float(v) for v in ann["bbox"])
             attributes = {}
             if ann.get("iscrowd"):

@@ -121,6 +121,8 @@ def build_engine_from_onnx(
             logger.warning("Platform reports no fast FP16; enabling anyway")
         config.set_flag(trt.BuilderFlag.FP16)
     if int8:
+        if calibration_inputs is None:
+            raise LofopError("INT8 calibration requires calibration inputs")
         config.set_flag(trt.BuilderFlag.INT8)
         config.int8_calibrator = _make_calibrator(trt, network, calibration_inputs)
 
