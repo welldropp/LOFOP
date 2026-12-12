@@ -171,8 +171,7 @@ def nms(
             c_scores = (ctypes.c_float * n)(*[float(s) for s in scores])
             keep_scores = c_scores
         keep = (ctypes.c_int32 * n)()
-        kept = lib.lofop_nms(c_boxes, c_scores, n, float(iou_threshold), int(max_keep), keep)
-        del keep_boxes, keep_scores  # buffers alive through the native call
+        kept = lib.lofop_nms(c_boxes, c_scores, n, float(iou_threshold), int(max_keep), keep)  # buffers alive through the native call
         return list(keep[:kept])
     if hasattr(boxes, "tolist"):
         boxes, scores = boxes.tolist(), [float(s) for s in scores]
@@ -268,7 +267,7 @@ def soft_nms(
             c_boxes, c_scores, n, float(iou_threshold), float(sigma), float(score_threshold),
             1 if method == "gaussian" else 0, int(max_keep), keep, out_scores,
         )
-        del keep_boxes, keep_scores  # buffers alive through the native call
+        # buffers alive through the native call
         return list(keep[:kept]), list(out_scores[:kept])
     if hasattr(boxes, "tolist"):
         boxes, scores = boxes.tolist(), [float(s) for s in scores]
@@ -367,7 +366,6 @@ def decode_dense(
             kept = lib.lofop_decode_dense(
                 c_scores, n, num_classes, float(score_threshold), idx, labels, out_scores,
             )
-        del keepalive
         return list(idx[:kept]), list(labels[:kept]), list(out_scores[:kept])
     indices: list[int] = []
     labels_out: list[int] = []
