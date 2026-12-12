@@ -8,6 +8,9 @@ Two families live behind one entry point:
   (pose), plus the edge (``lofop-mb-n``, ``lofop-mb-s``), NMS-free
   (``lofop-q-n``, ``lofop-q-s``, ``lofop-mbq-n``) and LOFOP 1.2 (``-v1``)
   variants. The earlier ``lofop-detect-*`` names stay valid aliases.
+* **LF-DETR native** -- ``lf-detr-n``, ``lf-detr-s``, ``lf-detr-ex``
+  (also spelled ``lfdetr-n`` or ``LF-DETR-n``): LOFOP's own NMS-free
+  transformer detectors.
 * **Apache-2.0 DETR adapters** -- RT-DETR (``rtdetr-l``, ``rtdetr-x``,
   ``rtdetr-v2-s|m|l``) through ``transformers`` and RF-DETR
   (``rfdetr-nano|small|medium|large``, ``rfdetr-seg-*``) through ``rfdetr``.
@@ -40,6 +43,7 @@ NATIVE_MODELS: dict[str, str] = {
     "lofop-pos": "n-pose", "lofop-s-pose": "s-pose", "lofop-ex-pose": "ex-pose",
     "lofop-mb-n": "mb-n", "lofop-mb-s": "mb-s",
     "lofop-q-n": "q-n", "lofop-q-s": "q-s", "lofop-mbq-n": "mbq-n",
+    "lf-detr-n": "lf-detr-n", "lf-detr-s": "lf-detr-s", "lf-detr-ex": "lf-detr-ex",
     "lofop-n-v1": "n-v1", "lofop-s-v1": "s-v1", "lofop-ex-v1": "ex-v1",
     "lofop-mb-n-v1": "mb-n-v1", "lofop-mb-s-v1": "mb-s-v1",
     "lofop-n-seg-v1": "n-seg-v1", "lofop-s-seg-v1": "s-seg-v1",
@@ -51,6 +55,7 @@ NATIVE_MODELS: dict[str, str] = {
 _SHORT_ALIASES = {
     "seg": "n-seg", "pos": "n-pose", "pose": "n-pose",
     "n-pos": "n-pose", "s-pos": "s-pose", "ex-pos": "ex-pose",
+    "lfdetr-n": "lf-detr-n", "lfdetr-s": "lf-detr-s", "lfdetr-ex": "lf-detr-ex",
 }
 
 _CHECKPOINT_SUFFIXES = (".pt", ".pth")
@@ -192,9 +197,10 @@ def _names(family: str) -> list[str]:
 
 def list_models() -> dict[str, list[str]]:
     """Every model name ``LOFOP(...)`` accepts, by family."""
-    native = list(NATIVE_MODELS)
+    native = [n for n in NATIVE_MODELS if not n.startswith("lf-detr")]
     return {
         "lofop": [n for n in native if "-v1" not in n],
+        "lf-detr": [n for n in NATIVE_MODELS if n.startswith("lf-detr")],
         "lofop-v1": [n for n in native if "-v1" in n],
         "rtdetr": _names("rtdetr"),
         "rfdetr": _names("rfdetr"),

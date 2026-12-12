@@ -7,6 +7,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **LF-DETR, LOFOP's native NMS-free transformer family** (`lf-detr-n`,
+  `lf-detr-s`, `lf-detr-ex`; also `lfdetr-*` / `LF-DETR-*`), in
+  `lofop/models/lf_detr.py` with configs `lofop/configs/lofop-detect/lf-detr-*.yaml`.
+  - `backbone/LumenNet`: convolutional stages at fine strides, transformer
+    stages (`LumenBlock`: depthwise-conv position signal, self-attention,
+    MLP) at stride 32 (`n`, `s`) or strides 16 and 32 (`ex`).
+  - `neck/LumenEncoder`: a transformer encoder with 2-D sine positions over
+    the stride-32 tokens, then top-down and bottom-up convolutional fusion.
+  - `head/LumenHead`: encoder-side query selection (every pyramid location
+    proposes an anchor-relative box and class score; the best 300 seed the
+    decoder) and decoder layers that refine each box in logit space.
+  - `model/LFDETR`, a `LofopQuery`: one-to-one matched focal + L1 + GIoU
+    losses on the selected proposals and every decoder layer; `predict`
+    thresholds and sorts with no suppression.
+  - Attention is plain MatMul/Softmax (`lofop.models.lf_detr.Attention`), so
+    the network exports with symbolic token counts to every target.
+  - 2.22M / 6.16M / 23.86M parameters at 80 classes; measured CPU latency
+    at 640 px (fused, 4 threads) 130 / 230 / 845 ms.
+- **NMS-free export and decoding** (LF-DETR and `lofop-q-*`).
+  - `QueryExportWrapper`: `boxes` (B, Q, 4) xyxy input pixels and `scores`
+    (B, Q, C) per query slot, contract `output_format: query`,
+    `preprocess: letterbox`. LF-DETR graphs add `query_index`, the selected
+    pyramid locations.
+  - Export verification replays the runtime's query selection
+    (`ExportModule.reference`): it first checks that the selection is a valid
+    top-k under torch's own scores (within 1e-3 logits, no repeats), then
+    compares every output. Near-tied proposals that rank differently in ONNX
+    Runtime and PyTorch no longer fail verification, and a genuinely wrong
+    selection still does.
+  - Torch-free decoding: `lofop.deploy.postprocess.select_slots` (each slot's
+    best class, threshold, stable sort, cap; no NMS), used by
+    `lofop.runtime.Detector` for letterboxed query graphs.
+  - C++ SDK: `lofop::Decoding {Auto, Nms, NmsFree}` in `Options` (`decoding`
+    in the C ABI's `lofop_options`, 0 = auto), `Engine::output_format()`, and
+    `Detector::nms_free()`. The ONNX Runtime engine reads
+    `lofop.output_format` from the graph, so LF-DETR exports decode without
+    NMS automatically.
+  - `tests/test_cross_path_parity.py` requires PyTorch, the Python runtime
+    and the C++ SDK to return the same LF-DETR detections (measured: boxes
+    2.3e-5 px, scores 8e-8 apart).
+- `lofop.list_models()` gains an `lf-detr` family.
 - **Apache-2.0 RT-DETR and RF-DETR behind `LOFOP(...)`** (`lofop/models/adapters.py`).
   - RT-DETR through `transformers`: `rtdetr-l`, `rtdetr-x`, `rtdetr-v2-s`,
     `rtdetr-v2-m`, `rtdetr-v2-l` (plus `rtdetr-r18/r34/r50/r101` and
@@ -210,6 +251,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
   to make `soft_nms` class-aware).
 ### Changed
+- **`lofop.ops.assignment.optimal_assignment` solves rectangular matrices
+  directly** (shorter side as rows) instead of padding them square: O(n^2 m)
+  for n <= m. Matching 3 objects to 300 queries drops from about 0.3 s per
+  call to under a millisecond, which is what makes LF-DETR (and the
+  `lofop-q-*` variants) practical to train; results stay exactly optimal
+  (checked against brute force, ties included).
+- `LofopQuery.predict` sorts with a stable sort, so equal scores keep slot
+  order exactly as the runtimes do; `LofopQuery` accepts the head types in
+  `_HEAD_TYPES` (`LFDETR` widens it to `LumenHead`).
+- The `lofop-q-*` variants are now exportable (previously `export` raised).
 - **`pip install lofop` installs the whole framework.** The default install
   now includes `torch`, `torchvision`, `onnx`, `onnxruntime`,
   `opencv-python-headless`, `numpy`, `transformers` and `rfdetr`.

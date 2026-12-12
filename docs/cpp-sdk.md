@@ -33,7 +33,8 @@ They are not two implementations. They are two thin bindings over one:
 | Preprocess (letterbox) | `lofop/csrc/preprocess.cpp` | both |
 | Execute the graph | ONNX Runtime | both |
 | Dense decode | `lofop_decode_dense` in `lofop/csrc/box_ops.cpp` | both |
-| NMS / Soft-NMS | `lofop_nms`, `lofop_soft_nms` in `box_ops.cpp` | both |
+| NMS / Soft-NMS (dense models) | `lofop_nms`, `lofop_soft_nms` in `box_ops.cpp` | both |
+| Slot ranking (NMS-free models: LF-DETR, `lofop-q-*`) | stable sort by score, cap at `max_detections` -- no suppression | both |
 | Class-aware shift | `class_offset_boxes` (Python) / `shift_by_class` (C++), one written spec | both |
 | Map boxes back | `lofop_unletterbox_boxes` in `preprocess.cpp` | both |
 
@@ -76,7 +77,30 @@ LD_LIBRARY_PATH=/path/to/onnxruntime/lib LOFOP_CPP_PARITY_DUMP=build/lofop_parit
   python -m pytest tests/test_cross_path_parity.py
 ```
 
-CI runs this on every push (the `parity` job).
+CI runs this on every push (the `parity` job). The same file also exports an
+LF-DETR model and requires the three paths to agree on its NMS-free decoding.
+
+### NMS-free models (LF-DETR)
+
+LF-DETR (`lf-detr-n`, `-s`, `-ex`) and the `lofop-q-*` variants are
+set-prediction models: one box per query slot, trained so that each object
+owns one slot. Their graphs have the same `boxes` / `scores` layout as dense
+graphs (one row per slot instead of per location; LF-DETR adds a third,
+`query_index`, which the SDK ignores) and carry `lofop.output_format = "query"`
+in the ONNX metadata. The ONNX Runtime engine reads that entry, and the
+detector then takes each slot's best class, keeps scores above the threshold
+and sorts them -- a stable sort, so equal scores keep slot order -- with **no
+NMS**. `Options::decoding` overrides the metadata:
+
+```cpp
+options.decoding = lofop::Decoding::Auto;     // default: follow the model
+options.decoding = lofop::Decoding::Nms;      // always suppress
+options.decoding = lofop::Decoding::NmsFree;  // never suppress
+detector.nms_free();                          // what predict() will do
+```
+
+A custom `Engine` declares its model's format by overriding
+`output_format()` (`"dense"` by default).
 
 ## Building
 
@@ -129,7 +153,10 @@ Segmentation and pose variants now export to ONNX too (extra `coefficients` /
 `prototypes` or `keypoints` outputs after `boxes` and `scores`). The Python
 runtime (`LOFOP("seg.onnx")`) assembles their masks and keypoints; the C++ SDK
 reads the leading `boxes`/`scores` outputs of any of these graphs and returns
-detections only.
+detections only. LF-DETR graphs decode in full (see *NMS-free models* above).
+The RT-DETR / RF-DETR exports use a different preprocessing (plain resize,
+mean/std) that the C++ SDK does not implement; serve those with the Python
+runtime.
 
 ## API
 
@@ -160,6 +187,7 @@ options.max_detections  = 300;
 options.image_size      = 0;         // 0 = read it from the graph
 options.pad_value       = 0.447f;    // letterbox fill
 options.soft_nms        = false;     // true = Soft-NMS score decay
+options.decoding        = lofop::Decoding::Auto;  // NMS or NMS-free, from the model
 options.class_names     = {"cat", "dog"};
 ```
 
@@ -181,6 +209,8 @@ class MyEngine : public lofop::Engine {
     lofop::DenseOutput run(const float* nchw, std::size_t length) override;
     int input_size() const override;
     std::string backend() const override;
+    // Optional: "query" for NMS-free models; "dense" (the default) otherwise.
+    std::string output_format() const override;
 };
 
 lofop::Detector detector(std::make_unique<MyEngine>(), options);
@@ -197,7 +227,7 @@ crosses the boundary: calls return a status and leave a message in
 #include <lofop/lofop_c.h>
 
 lofop_options options;
-lofop_options_default(&options);
+lofop_options_default(&options);   /* decoding = 0: NMS or NMS-free, from the model */
 
 lofop_detector* det = lofop_detector_create("model.onnx", &options);
 if (det == NULL) { fprintf(stderr, "%s\n", lofop_last_error()); return 1; }

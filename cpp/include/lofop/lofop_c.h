@@ -47,6 +47,7 @@ typedef struct {
     float pad_value;
     int32_t soft_nms;    /* 0 = greedy NMS, 1 = Soft-NMS */
     float soft_sigma;
+    int32_t decoding;    /* 0 = follow the model's metadata, 1 = NMS, 2 = NMS-free */
 } lofop_options;
 
 typedef struct lofop_detector lofop_detector;

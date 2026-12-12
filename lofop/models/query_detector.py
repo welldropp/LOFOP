@@ -53,11 +53,14 @@ class LofopQuery(nn.Module):
             optimisation agree on what a good pairing is.
     """
 
+    #: Head classes this model accepts; LF-DETR widens it to its own head.
+    _HEAD_TYPES: tuple[type, ...] = (SlateHead,)
+
     def __init__(
         self,
         backbone: nn.Module,
         neck: nn.Module,
-        head: SlateHead,
+        head: nn.Module,
         image_size: int = 640,
         score_threshold: float = 0.25,
         max_detections: int = 100,
@@ -67,9 +70,11 @@ class LofopQuery(nn.Module):
         matcher: PivotMatcher | None = None,
     ) -> None:
         super().__init__()
-        if not isinstance(head, SlateHead):
+        if not isinstance(head, self._HEAD_TYPES):
             raise ModelError(
-                "LofopQuery requires a SlateHead", context={"got": type(head).__name__}
+                f"{type(self).__name__} requires a "
+                + " or ".join(t.__name__ for t in self._HEAD_TYPES),
+                context={"got": type(head).__name__},
             )
         self.backbone = backbone
         self.neck = neck
@@ -152,7 +157,9 @@ class LofopQuery(nn.Module):
                 results.append(self._empty_result(images))
                 continue
             kept_scores = scores[keep]
-            order = kept_scores.argsort(descending=True)
+            # Stable, so equal scores keep slot order -- exactly what the
+            # torch-free runtime and the C++ SDK do with an exported graph.
+            order = kept_scores.argsort(descending=True, stable=True)
             if self.max_detections > 0:
                 order = order[: self.max_detections]
             results.append(

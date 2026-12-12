@@ -38,10 +38,14 @@ your first detection through tracking, NMS-free models, deployment and extending
 - **Pose estimation** — `lofop-detect-{n,s,ex}-pose`: an offset-based keypoint branch
   (VertexHead, `num_keypoints` configurable); trains from COCO keypoints and attaches
   per-detection `(x, y, visibility)` skeletons.
-- **NMS-free detection** — `lofop-detect-{q-n,q-s}`: a fixed slate of query slots
-  (SlateHead) matched one-to-one with ground truth during training, so inference emits
-  one box per object and runs **no suppression pass at all**. Post-processing cost stops
-  depending on scene density.
+- **LF-DETR, native NMS-free transformers** — `lf-detr-{n,s,ex}`: a hybrid
+  convolution/attention backbone (LumenNet), a transformer encoder neck (LumenEncoder) and
+  a decoder with encoder-side query selection (LumenHead), trained with one-to-one
+  matching, so inference emits one box per object and runs **no suppression pass at
+  all**. Exports to ONNX, TensorRT, OpenVINO, LiteRT and TorchScript; PyTorch, the
+  torch-free runtime and the C++ SDK return the same detections.
+- **Slate-head NMS-free variants** — `lofop-{q-n,q-s,mbq-n}`: 100 learned query slots
+  (SlateHead) on the dense family's backbone; lighter than LF-DETR, also exportable.
 - **Edge backbone** — `backbone/SwiftNet`: inverted residuals with squeeze-excite on the
   deepest stages and ReLU6 for clean INT8 quantisation. Variants `mb-n`, `mb-s`, `mbq-n`.
 - **Tracking** — `Detector.track(frames)` assigns persistent identities using an original
@@ -180,8 +184,9 @@ for hit in det.predict("photo.jpg"):                  # boxes in original image 
     print(hit.boxes, hit.scores, hit.labels)
 det.export("model.onnx")
 
-# NMS-free variant: no suppression pass runs at inference
-nms_free = Detector("lofop-detect-q-n", num_classes=2)
+# LF-DETR: a native NMS-free transformer; its export needs no NMS anywhere
+nms_free = Detector("lf-detr-s", num_classes=2)
+nms_free.export("lf-detr-s.onnx")
 
 # Tracking across frames (pip install "lofop[tracking]")
 for frame in det.track(frame_paths):
@@ -272,10 +277,9 @@ vulnerabilities. Bug reports and feature requests use the issue templates.
 
 ## Roadmap
 
-Ordered by expected return: published pretrained checkpoints (GPU training runs),
-mask/keypoint evaluation metrics, ONNX export for the query and
-segmentation/pose variants, then inference sources (video/RTSP/webcam), OpenVINO
-engines, and REST serving. The full
+Ordered by expected return: published pretrained checkpoints for LOFOP and LF-DETR
+(GPU training runs), mask/keypoint evaluation metrics, C++ SDK decoding of masks and
+keypoints, then REST serving. The full
 subsystem map with per-phase status lives in [`docs/architecture.md`](docs/architecture.md).
 
 ## Authors

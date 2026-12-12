@@ -2,13 +2,14 @@
 
 **A complete guide to the LOFOP Python SDK, from your first detection to extending the framework.**
 
-LOFOP 1.2.2 &middot; Python 3.9+ &middot; Apache-2.0
+LOFOP 1.2.2 &middot; Python 3.10+ &middot; Apache-2.0
 
 ---
 
 This book teaches the whole SDK in order. Part I gets you detecting objects in five
 minutes. Part II covers the everyday work: data, training, evaluation. Part III covers
-the task variants: segmentation, pose, NMS-free detection, and tracking. Part IV covers
+the task variants: segmentation, pose, NMS-free detection with LF-DETR, and tracking.
+Part IV covers
 deployment, experiment tracking, and the ops layer. Part V is for people extending
 LOFOP. Part VI is reference material you will come back to.
 
@@ -32,7 +33,7 @@ something has not been measured, this book says so rather than guessing.
 **Part III &mdash; Task variants**
 9. [Instance segmentation](#9-instance-segmentation)
 10. [Pose estimation](#10-pose-estimation)
-11. [NMS-free detection](#11-nms-free-detection)
+11. [NMS-free detection: LF-DETR](#11-nms-free-detection-lf-detr)
 12. [Tracking](#12-tracking)
 13. [The supervision bridge](#13-the-supervision-bridge)
 
@@ -63,25 +64,32 @@ something has not been measured, this book says so rather than guessing.
 pip install lofop
 ```
 
-That base install is deliberately small: PyYAML and Pillow, nothing else. It gives you
-the dataset tools, the config system, the ops layer, and torch-free deployment
-post-processing. Everything heavier is an opt-in extra.
+One command installs the whole framework: PyTorch and torchvision for training,
+ONNX and ONNX Runtime for export and serving, OpenCV (headless) for video files and
+streams, Pillow, NumPy and PyYAML, and `transformers` plus `rfdetr` for the RT-DETR and
+RF-DETR models of chapter 5. LOFOP needs Python 3.10 or newer.
+
+Installing everything does not make everything load. `import lofop` is lazy:
+`LOFOP("model.onnx")` imports neither PyTorch nor `transformers` nor OpenCV, and the
+RT-DETR / RF-DETR libraries load only when you name one of those models. A test runs
+each of these in a fresh interpreter and fails if a heavy module sneaks in.
+
+Edge toolchains are large and tied to particular hardware, so they stay opt-in:
 
 | Extra | Adds | Unlocks |
 |---|---|---|
-| `lofop[models]` | PyTorch | `Detector`, training, all models |
-| `lofop[deploy]` | onnx, onnxruntime | ONNX export and verification |
-| `lofop[tracking]` | numpy | `Detector.track`, `lofop.tracking` |
-| `lofop[supervision]` | supervision, numpy | the ecosystem bridge |
+| `lofop[openvino]` | openvino | OpenVINO IR export (Intel CPU / iGPU / NPU) |
+| `lofop[litert]` | ai-edge-litert, litert-torch | LiteRT / TFLite export (mobile, ARM NPUs) |
+| `lofop[tensorrt]` | tensorrt | TensorRT engines (NVIDIA; not on macOS) |
+| `lofop[edge]` | all three | every export target of chapter 14 |
 | `lofop[tensorboard]` | tensorboard | the training hook |
-| `lofop[tensorrt]` | tensorrt, numpy | TensorRT engines (NVIDIA only) |
-| `lofop[all]` | models + deploy + tensorboard + numpy | most things at once |
+| `lofop[supervision]` | supervision | the ecosystem bridge (chapter 13) |
+| `lofop[dev]` | pytest, ruff, build, twine, tensorboard, supervision | working on LOFOP itself |
+| `lofop[all]` | every optional package except TensorRT | most things at once |
 
-For SDK work you want at least:
-
-```bash
-pip install "lofop[models]"
-```
+The earlier extras `lofop[models]`, `lofop[deploy]` and `lofop[tracking]` still install
+(they are now empty, because the default install covers them), so old install commands
+keep working.
 
 Verify:
 
@@ -90,18 +98,14 @@ lofop version      # 1.2.2
 lofop doctor       # environment + which ops backend is active
 ```
 
-**A promise this book relies on.** A stock `pip install lofop` never raises
-`ModuleNotFoundError`. If you call something that needs an extra you do not have, LOFOP
-raises `LofopError` telling you the exact install command:
+**A promise this book relies on.** LOFOP never surfaces a bare `ModuleNotFoundError`.
+If you call something that needs an extra you do not have, it raises `DependencyError`
+with the exact install command:
 
 ```python
->>> import lofop.tracking          # fine, always works
->>> lofop.tracking.LofopTracker()
-LofopError: LOFOP tracking needs numpy for its motion model.
-Install the tracking extra:  pip install "lofop[tracking]"
->>> from lofop import Detector     # without PyTorch
-DependencyError: lofop.Detector needs PyTorch, which is not installed. Install it with:
-pip install "lofop[models]"  (for deployment without PyTorch, use lofop.runtime.Detector)
+>>> model.export("model.xml")      # OpenVINO, without lofop[openvino]
+DependencyError: openvino export needs openvino, which is not installed. Install it with:
+pip install "lofop[openvino]"  ...
 ```
 
 `DependencyError` is also an `ImportError`, so an existing `except ImportError` around an
@@ -121,7 +125,7 @@ print(backend())                  # 'native', or 'cuda' if you built with cuda=T
 ```python
 from lofop import LOFOP
 
-model = LOFOP("lofop-detect-s", num_classes=80)
+model = LOFOP("lofop-s", num_classes=80)
 results = model.predict("photo.jpg")
 
 for result in results:
@@ -155,22 +159,24 @@ with the same inference interface either way:
 
 | You pass | You get | Can do |
 |---|---|---|
-| a variant name, config YAML, Config/dict, or built module | `Detector` (PyTorch) | everything |
+| a LOFOP or LF-DETR name, config YAML, Config/dict, or built module | `Detector` (PyTorch) | everything |
 | a `.pt` checkpoint (LOFOP 1.3+) | `Detector`, rebuilt from the file | everything |
 | an exported `.onnx` file | `OnnxModel` (torch-free runtime) | predict, track, summary |
+| an RT-DETR name (`rtdetr-l`, ...) | `RTDETRModel` (via `transformers`) | predict, track, export |
+| an RF-DETR name (`rfdetr-nano`, ...) | `RFDETRModel` (via `rfdetr`) | predict, track, export |
 
 ```python
 from lofop import LOFOP
 
-model = LOFOP("s", num_classes=2)          # PyTorch Detector
+model = LOFOP("lofop-s", num_classes=2)    # PyTorch Detector
 model = LOFOP("runs/train/best.pt")        # PyTorch Detector, architecture from the file
 model = LOFOP("model.onnx", device="cuda") # OnnxModel: no torch import at all
 isinstance(model, LOFOP)                   # True for both
 ```
 
-`import lofop` and `LOFOP("model.onnx")` never import PyTorch, so the same code serves on
-a host with only `pip install "lofop[deploy]"`. A TensorRT `.engine` file is not opened
-from Python yet; LOFOP says so and suggests ONNX Runtime's TensorRT provider instead.
+`import lofop` and `LOFOP("model.onnx")` never import PyTorch, so a serving process
+starts fast and stays small. A TensorRT `.engine` file is not opened from Python yet;
+LOFOP says so and suggests ONNX Runtime's TensorRT provider instead.
 
 `Detector` is the PyTorch model class. It wraps the lower layers without hiding them:
 `det.model` is the real `torch.nn.Module`, and every lower-level API stays public.
@@ -181,7 +187,7 @@ from Python yet; LOFOP says so and suggests ONNX Runtime's TensorRT provider ins
 
 ```python
 Detector(
-    model="lofop-detect-s",     # variant name, YAML path, .pt checkpoint, Config/dict, or module
+    model="lofop-s",            # variant name, YAML path, .pt checkpoint, Config/dict, or module
     *,
     num_classes=None,           # 80 unless a checkpoint fixes it
     checkpoint=None,            # weights for the architecture named by model
@@ -193,15 +199,23 @@ Detector(
 )
 ```
 
-Four ways to say which model:
+`num_classes` may be left out when you pass `class_names`: the head is sized to the
+names.
+
+Five ways to say which model:
 
 ```python
-Detector("lofop-detect-n")                          # variant name
+Detector("lofop-n")                                 # variant name
 Detector("n")                                       # the prefix is optional
+Detector("lofop-n.pt")                              # loads the file if it exists, else
+                                                    # builds lofop-n (with a warning)
 Detector("path/to/my-model.yaml")                   # your own config
 Detector("runs/train/best.pt")                      # a checkpoint that records its model
 Detector(already_built_module)                      # a module you built yourself
 ```
+
+The names from LOFOP 1.2 (`lofop-detect-s`, `lofop-detect-n-seg`, `lofop-detect-q-n`,
+...) remain silent aliases of the current ones, so existing scripts keep running.
 
 Checkpoints written by `train()`, `save()` or `lofop train` (LOFOP 1.3 on) store the
 model config, class names and image size next to the weights, which is what lets a bare
@@ -339,8 +353,8 @@ det.model.nms_mode = "greedy"          # changeable at runtime
 Measured on `n` at 640px with 8,400 candidates: greedy 52.4 ms, soft 53.5 ms, free
 49.2 ms per image on CPU.
 
-`nms_mode` does not apply to the query variants of chapter 11 &mdash; they never run
-suppression at all &mdash; and passing it raises a clear error.
+`nms_mode` does not apply to LF-DETR and the query variants of chapter 11 &mdash; they
+never run suppression at all &mdash; and passing it raises a clear error.
 
 ## 4. The Results object
 
@@ -397,46 +411,99 @@ hand, pass the image: `result.plot(image)`.
 
 ## 5. Choosing a model
 
-Fifteen variants, all pure configuration. Measured parameter counts at 80 classes:
+Two native families, LOFOP (dense heads) and LF-DETR (transformer, NMS-free), all pure
+configuration. Measured parameter counts at 80 classes:
 
-| Variant | Class | Params | Task | Notes |
+| Name | Class | Params | Task | Notes |
 |---|---|---:|---|---|
-| `mb-n` | LofopDetect | 0.91M | detection | SwiftNetV2 backbone, smallest |
-| `mb-s` | LofopDetect | 3.46M | detection | SwiftNetV2 backbone |
-| `n` | LofopDetect | 1.79M | detection | edge-first default |
-| `s` | LofopDetect | 5.12M | detection | reference variant |
-| `m` | LofopDetect | 11.00M | detection | balanced GPU variant |
-| `ex` | LofopDetect | 21.69M | detection | highest accuracy |
-| `n-seg` | LofopSegment | 1.94M | + masks | prototype mask branch |
-| `s-seg` | LofopSegment | 5.47M | + masks | |
-| `ex-seg` | LofopSegment | 22.64M | + masks | |
-| `n-pose` | LofopPose | 1.89M | + keypoints | 17 keypoints by default |
-| `s-pose` | LofopPose | 5.33M | + keypoints | |
-| `ex-pose` | LofopPose | 22.22M | + keypoints | |
-| `q-n` | LofopQuery | 1.28M | detection | **NMS-free** |
-| `q-s` | LofopQuery | 3.84M | detection | **NMS-free** |
-| `mbq-n` | LofopQuery | 0.86M | detection | SwiftNet + NMS-free |
+| `lofop-mb-n` | LofopDetect | 0.91M | detection | SwiftNetV2 backbone, smallest |
+| `lofop-mb-s` | LofopDetect | 3.46M | detection | SwiftNetV2 backbone |
+| `lofop-n` | LofopDetect | 1.79M | detection | edge-first |
+| `lofop-s` | LofopDetect | 5.12M | detection | reference variant, the default |
+| `lofop-m` | LofopDetect | 11.00M | detection | balanced GPU variant |
+| `lofop-ex` | LofopDetect | 21.69M | detection | highest accuracy |
+| `lofop-seg` | LofopSegment | 1.94M | + masks | prototype mask branch |
+| `lofop-s-seg` | LofopSegment | 5.47M | + masks | |
+| `lofop-ex-seg` | LofopSegment | 22.64M | + masks | |
+| `lofop-pos` / `lofop-pose` | LofopPose | 1.89M | + keypoints | 17 keypoints by default |
+| `lofop-s-pose` | LofopPose | 5.33M | + keypoints | |
+| `lofop-ex-pose` | LofopPose | 22.22M | + keypoints | |
+| `lf-detr-n` | LFDETR | 2.22M | detection | **NMS-free** transformer, chapter 11 |
+| `lf-detr-s` | LFDETR | 6.16M | detection | **NMS-free** transformer |
+| `lf-detr-ex` | LFDETR | 23.86M | detection | **NMS-free**, attention at strides 16 and 32 |
+| `lofop-q-n` | LofopQuery | 1.28M | detection | NMS-free slate head |
+| `lofop-q-s` | LofopQuery | 3.84M | detection | NMS-free slate head |
+| `lofop-mbq-n` | LofopQuery | 0.86M | detection | SwiftNet + NMS-free slate head |
+
+Every name accepts its short form (`n`, `seg`, `pos`), the `lofop-n-seg` / `lofop-n-pose`
+spellings, and `lf-detr-*` also `lfdetr-n` or `LF-DETR-n`. `lofop.list_models()` returns
+every accepted name, by family.
 
 The detection, seg and pose variants use the v2 architecture (RidgeNetV2 or SwiftNetV2,
 DeltaFusionV2, a distribution head trained with CIoU + DFL; see `docs/lofop-detect.md`).
-The LOFOP 1.2 models stay available under `-v1` names (`n-v1` 1.31M, `s-v1` 3.84M,
-`ex-v1` 20.12M, `mb-n-v1`, `mb-s-v1`, `n-seg-v1`, ...) so older checkpoints keep loading.
-Call `det.fuse()` before deployment to fold BatchNorm into the convolutions.
+The LOFOP 1.2 models stay available under `-v1` names (`lofop-n-v1` 1.31M, `lofop-s-v1`
+3.84M, `lofop-ex-v1` 20.12M, `lofop-mb-n-v1`, `lofop-n-seg-v1`, ...) so older checkpoints
+keep loading. Call `det.fuse()` before deployment to fold BatchNorm into the convolutions.
 
-Measured CPU latency at 640px, batch 1 (p50), v1 models: `n` 39 ms, `s` 75 ms, `ex` 291 ms. The
-seg and pose branches add roughly 5&ndash;11% parameters and almost no latency, because
-their extra heads run only in training and in `predict`.
+Measured CPU latency at 640px, batch 1 (p50, fused, 4 threads, this release):
+`lofop-n` 57 ms, `lf-detr-n` 130 ms, `lf-detr-s` 230 ms, `lf-detr-ex` 845 ms. The seg
+and pose branches add roughly 5&ndash;11% parameters and almost no latency.
 
-**How to choose.** Start at `s`. Move to `n` or `mb-n` if CPU or NPU latency binds; move
-to `m` or `ex` if you have GPU budget and accuracy matters more than speed. Pick `-seg` or
-`-pose` when you need masks or keypoints. Pick `q-*` when post-processing cost or crowded
-scenes are the problem &mdash; but budget more training epochs, because set-prediction
-heads converge more slowly.
+**How to choose.** Start at `lofop-s`. Move to `lofop-n` or `lofop-mb-n` if CPU or NPU
+latency binds; move to `lofop-m` or `lofop-ex` if you have GPU budget and accuracy matters
+more than speed. Pick `-seg` or `-pos` when you need masks or keypoints. Pick `lf-detr-*`
+when you want a transformer detector whose output needs no NMS at all &mdash; crowded
+scenes, a post-processing budget that must not depend on scene density, or a C++ /
+edge deployment that should not carry an NMS step &mdash; and budget more training
+epochs, because set-prediction models converge more slowly. On CPU, LF-DETR costs about
+twice the latency of the dense model of similar size.
 
 ```python
-det = Detector("q-n", num_classes=80)
-print(det.num_parameters)     # 1276701
-print(det)                    # Detector(classes=80, parameters=1,276,701, ...)
+det = Detector("lf-detr-n", num_classes=80)
+print(det.num_parameters)     # 2219136
+```
+
+### Third-party DETR models: RT-DETR and RF-DETR
+
+`LOFOP(...)` also drives two Apache-2.0 transformer families through their own
+libraries, behind the same `predict` / `track` / `export` interface and the same
+`Results`:
+
+| Family | Names | Library | Weights |
+|---|---|---|---|
+| RT-DETR | `rtdetr-l`, `rtdetr-x`, `rtdetr-v2-s`, `rtdetr-v2-m`, `rtdetr-v2-l` (also `rtdetr-r18/r34/r50/r101`, `rtdetr-v2-x`) | `transformers` | Hugging Face Hub (`PekingU/...`) |
+| RF-DETR | `rfdetr-nano`, `rfdetr-small`, `rfdetr-medium`, `rfdetr-large` | `rfdetr` | Roboflow's release |
+| RF-DETR seg | `rfdetr-seg-nano`, `rfdetr-seg-small`, `rfdetr-seg-medium`, `rfdetr-seg-large` | `rfdetr` | Roboflow's release |
+
+```python
+model = LOFOP("rtdetr-l")                    # COCO-pretrained, downloaded on first use
+result = model.predict("street.jpg", conf=0.5)[0]
+print(result.names, result.speed)
+
+seg = LOFOP("rfdetr-seg-small")
+print(seg.predict("street.jpg")[0].masks.shape)    # (K, H, W) bool
+
+model.export("rtdetr-l.onnx")                # runs in LOFOP("rtdetr-l.onnx"), no torch
+LOFOP("rfdetr-nano").export("rf.xml", format="openvino")
+```
+
+`rtdetr-l` and `rtdetr-x` map to the ResNet-50 and ResNet-101 checkpoints, the
+`transformers` releases closest to the paper's L and X sizes. Both families come
+pretrained on COCO; `train()` and `evaluate()` raise a clear error for them (fine-tune
+with the upstream library), and `fuse()` is a no-op.
+
+**The licence guardrail.** `rfdetr[plus]` models &mdash; `rfdetr-atto`, `rfdetr-femto`,
+`rfdetr-pico`, `rfdetr-xl`, `rfdetr-2xl` &mdash; are distributed under Roboflow's
+Platform Model License, not Apache-2.0. LOFOP refuses them with a `ModelError` that
+says why, *before* importing any model library, and refuses any RF-DETR class whose
+own configuration reports a non-Apache licence. Everything `LOFOP(...)` loads stays
+Apache-2.0 and safe for commercial use.
+
+```python
+>>> LOFOP("rfdetr-xl")
+ModelError: 'rfdetr-xl' is an rfdetr[plus] model, distributed under Roboflow's Platform
+Model License rather than Apache-2.0. LOFOP excludes it so that everything LOFOP(...)
+loads stays Apache-2.0 and safe for commercial use
 ```
 
 ### Inspecting a model: summary()
@@ -588,7 +655,7 @@ The one-call path:
 ```python
 from lofop import LOFOP
 
-model = LOFOP("lofop-detect-s", num_classes=2)
+model = LOFOP("lofop-s", num_classes=2)
 metrics = model.train(data="data.yaml", epochs=100, imgsz=640, batch=16)
 ```
 
@@ -603,7 +670,7 @@ rejected up front with a `ModelError`, instead of failing mid-epoch.
 The explicit form, as in earlier releases, still works:
 
 ```python
-det = Detector("lofop-detect-s", num_classes=2, class_names=["cat", "dog"])
+det = Detector("lofop-s", class_names=["cat", "dog"])   # 2 classes, from the names
 metrics = det.train(
     data_format="coco",
     train_source="train.json",
@@ -743,7 +810,7 @@ later = LOFOP("my-model.pt")                    # or Detector.load("my-model.pt"
 
 `save` writes the weights together with the model config, class names and image size.
 For weights-only files (bare `state_dict`s, or checkpoints from before LOFOP 1.3), name
-the architecture: `Detector("lofop-detect-s", num_classes=2, checkpoint="old.pt")`.
+the architecture: `Detector("lofop-s", num_classes=2, checkpoint="old.pt")`.
 `Detector` reads `best.pt`, `last.pt`, and bare `state_dict` files, preferring EMA
 weights when present because they evaluate higher.
 
@@ -798,7 +865,7 @@ checkpoint.
 ## 9. Instance segmentation
 
 ```python
-det = Detector("lofop-detect-n-seg", num_classes=80)
+det = Detector("lofop-seg", num_classes=80)
 det.train(data_format="coco", train_source="instances.json", image_root="images/", epochs=100)
 
 hit = det.predict("photo.jpg")[0]
@@ -821,10 +888,17 @@ mask = hit.masks[0].numpy()
 overlay = image * 0.5 + mask[..., None] * np.array([0, 255, 0]) * 0.5
 ```
 
+Segmentation models export like any other (chapter 14). The graph adds two outputs,
+the per-location mask `coefficients` and the shared `prototypes`, and
+`LOFOP("model-seg.onnx")` assembles each kept detection's mask without PyTorch, with the
+same bilinear upsampling, box crop and threshold as `predict`. Measured on one model,
+PyTorch and the ONNX runtime returned the same 22 detections with no mask pixel
+disagreeing.
+
 ## 10. Pose estimation
 
 ```python
-det = Detector("lofop-detect-n-pose", num_classes=1, num_keypoints=17)
+det = Detector("lofop-pos", num_classes=1, num_keypoints=17)
 det.train(data_format="coco", train_source="person_keypoints.json",
           image_root="images/", epochs=200)
 
@@ -850,62 +924,118 @@ for x, y, visibility in hit.keypoints[0].tolist():
         draw_point(x, y)
 ```
 
+Pose models export too: the graph adds a `keypoints` output, `(x, y, visibility)` per
+location, and the ONNX runtime returns `Results.keypoints` in original-image pixels,
+matching PyTorch to 3e-5 px in the parity test.
+
 **Known limit:** horizontal-flip augmentation is disabled for pose training, because
 flipping requires swapping left/right keypoint pairs and that mapping is not implemented
 yet. Pose runs therefore see less augmentation than detection runs.
 
-## 11. NMS-free detection
+## 11. NMS-free detection: LF-DETR
 
-This is new in 1.2.2 and it is worth understanding what it changes.
+A dense head predicts at every pyramid location, so many locations fire on one object
+and a suppression pass is needed to clean up. A **set-prediction** model instead
+outputs a fixed set of query slots, and training assigns each ground-truth object to
+exactly **one** slot (`PivotMatcher`, an exact minimum-cost assignment). The slots learn
+to divide the image between them, so at inference the model emits one box per object
+and **runs no suppression at all** &mdash; no IoU pass, no score decay, no peak test.
+`predict` takes each slot's best class, thresholds and sorts.
 
-A dense head predicts at every pyramid location, so many locations fire on one object and
-a suppression pass is needed to clean up. **SlateHead** instead keeps a fixed slate of
-100 query slots. During training, `PivotMatcher` assigns each ground-truth object to
-exactly **one** slot. The slate therefore learns to divide the image between its slots,
-and at inference the model emits one box per object and **runs no suppression at all**
-&mdash; no IoU pass, no score decay, no peak test. `predict` thresholds and sorts.
+LOFOP has two such families. **LF-DETR** is the transformer one and the one to use;
+the slate-head `lofop-q-*` variants are lighter and older.
 
 ```python
-det = Detector("lofop-detect-q-n", num_classes=80)
-det.train(train_data=train, val_data=val, epochs=300)
+from lofop import LOFOP
 
-hit = det.predict("photo.jpg")[0]
-print(hit.boxes)            # already duplicate-free
+model = LOFOP("lf-detr-s", num_classes=80)
+model.train(data="data.yaml", epochs=300, imgsz=640, batch=16)
+
+hit = model.predict("crowd.jpg")[0]
+print(hit.boxes)                     # already duplicate-free
+model.export("lf-detr-s.onnx")       # NMS-free graph; Python and C++ runtimes skip NMS
 ```
 
 The API is identical to any other variant. Nothing about your calling code changes.
 
+### Inside LF-DETR
+
+LF-DETR is three registered components, so each can be replaced from a config
+(chapter 18):
+
+| Part | Registered as | What it does |
+|---|---|---|
+| backbone | `backbone/LumenNet` | Convolutional stages at strides 4 and 8 (cheap, local detail); transformer stages (`LumenBlock`: depthwise-conv position signal, multi-head self-attention, MLP) where the token count is small &mdash; stride 32 in `n`/`s`, strides 16 and 32 in `ex`. |
+| neck | `neck/LumenEncoder` | A transformer encoder over the stride-32 tokens with 2-D sine positions, then top-down and bottom-up convolutional fusion into `[P3, P4, P5]` of one width. Global context is computed once, where it is cheap, and spread to the fine levels. |
+| head | `head/LumenHead` | Encoder-side query selection: every pyramid location proposes a box (regressed from an anchor at its cell) and a class score; the best `num_queries` (300) proposals seed the decoder as reference boxes. Each decoder layer (self-attention, cross-attention into the pyramid, feed-forward) refines the previous layer's box in logit space. |
+| model | `model/LFDETR` | A `LofopQuery`: same losses, prediction and export contract. |
+
+Training supervises the selected proposals and every decoder layer with focal
+classification, L1 and GIoU losses under the one-to-one matching, so the intermediate
+layers are useful refiners rather than dead weight. Attention is written out as plain
+MatMul and Softmax, with no deformable sampling and no custom operators, so the whole
+network exports to every target in chapter 14.
+
+The variants differ only in widths and depths:
+
+| | `lf-detr-n` | `lf-detr-s` | `lf-detr-ex` |
+|---|---|---|---|
+| backbone widths | 32 / 64 / 128 / 256 | 48 / 96 / 192 / 384 | 64 / 128 / 256 / 512 |
+| attention stages | stride 32 | stride 32 | strides 16 and 32 |
+| pyramid / decoder width | 96 | 128 | 256 |
+| decoder layers | 3 | 4 | 6 |
+| queries | 300 | 300 | 300 |
+| parameters (80 classes) | 2.22M | 6.16M | 23.86M |
+
 ### Why you would choose it
 
 - **Post-processing cost stops depending on scene density.** Greedy NMS is quadratic in
-  surviving candidates; a crowded frame costs more than an empty one. Peak selection is a
-  fixed tensor operation.
-- **It exports cleanly**, in principle, because there is no data-dependent loop &mdash;
-  though ONNX export for this family is not implemented yet (see below).
+  surviving candidates; a crowded frame costs more than an empty one. Threshold-and-sort
+  over 300 slots is a fixed cost.
 - **No IoU threshold to tune.** There is no `nms_iou` because there is no NMS.
+- **Deployment without an NMS step.** The exported graph's contract says
+  `output_format: query`; `LOFOP("model.onnx")` and the C++ SDK read it and skip
+  suppression automatically.
+- **Global context.** Attention relates every region of the image to every other,
+  which helps with large objects and with objects defined by their surroundings.
 
 ### Why you might not
 
-- **Slower convergence.** Set-prediction heads need more epochs than dense heads. Budget
-  for it.
-- **The slate caps detections per image.** 100 slots is ample for ordinary scenes; raise
-  it for dense crowds:
+- **Slower convergence.** Set-prediction models need more epochs than dense heads.
+  Budget for it.
+- **Higher CPU latency.** On CPU, `lf-detr-n` measured 130 ms against 57 ms for
+  `lofop-n` at 640 px (chapter 5).
+- **The slot count caps detections per image.** 300 queries is ample for ordinary
+  scenes; raise `num_queries` for dense crowds:
   ```python
   from lofop.core.config import Config
   from lofop.registries import HUB
-  cfg = Config.load("lofop/configs/lofop-detect/q-s.yaml", resolve=False)
+  cfg = Config.load("lofop/configs/lofop-detect/lf-detr-s.yaml", resolve=False)
   cfg.num_classes = 80
-  cfg.model.head.num_queries = 300
+  cfg.model.head.num_queries = 600
+  cfg.model.max_detections = 600
   cfg.resolve()
   det = Detector(HUB.build(cfg.model))
   ```
 - **`nms_mode` is rejected** with a clear error, because it is meaningless here.
-- **ONNX and TensorRT export raise a clear error** for this family today.
+- **No pretrained weights yet.** Like every native LOFOP model, LF-DETR trains from
+  scratch today.
 
-### Seeding the slate
+### One answer from three runtimes
 
-If you know your dataset's box distribution, you can start the slots somewhere sensible
-instead of at a random spread:
+`tests/test_cross_path_parity.py` exports `lf-detr-n` and runs the same images through
+PyTorch (`Detector.predict`), the torch-free runtime and the C++ SDK. All three take
+the same slots in the same order (a stable sort, so equal scores keep slot order, and
+the first class wins a tie) and agree to 1e-3 px on boxes and 1e-6 on scores. The
+measured gap between PyTorch and the runtime was 2.3e-5 px and 8e-8.
+
+### The slate-head variants: `lofop-q-*`
+
+`lofop-q-n`, `lofop-q-s` and `lofop-mbq-n` pair the dense family's backbone and neck
+with **SlateHead**: 100 learned query slots that read the pyramid through
+cross-attention, with no encoder and no query selection. They are smaller than
+LF-DETR and export the same way. If you know your dataset's box distribution,
+you can start their slots somewhere sensible:
 
 ```python
 import torch
@@ -915,19 +1045,17 @@ det.model.head.initialise_reference_from(priors)
 
 ### The claim, tested
 
-LOFOP's test suite trains `q-n` on two well-separated objects and asserts the model
-returns **exactly two boxes with a maximum pairwise IoU below 0.3**. With no suppression
-running, a duplicate slot would survive into the output, so this test fails loudly if the
-one-to-one matching ever stops working.
+LOFOP's test suite trains `lofop-q-n` on two well-separated objects and asserts the
+model returns **exactly two boxes with a maximum pairwise IoU below 0.3**. With no
+suppression running, a duplicate slot would survive into the output, so this test
+fails loudly if the one-to-one matching ever stops working. Another test checks that
+LF-DETR's loss falls by more than half within 40 steps on one image, and that its
+gradients reach the backbone, neck, proposal heads and every decoder layer.
 
 ## 12. Tracking
 
-```bash
-pip install "lofop[tracking]"
-```
-
 ```python
-det = Detector("lofop-detect-n", num_classes=80)
+det = Detector("lofop-n", num_classes=80)
 
 for frame in det.track(frame_paths):
     print(frame.tracker_ids, frame.boxes)
@@ -1096,59 +1224,95 @@ det.export(format="onnx")                                 # -> runs/export/model
 det.export("model.onnx", dynamic=True)                    # variable input sizes
 det.export("model.engine", half=True)                     # TensorRT FP16 (NVIDIA GPU)
 det.export("model.engine", int8=True, calibration_inputs=batches)   # TensorRT INT8
+det.export("model.xml", half=True)                        # OpenVINO IR, FP16 weights
+det.export("model.tflite")                                # LiteRT / TFLite
+det.export("model.torchscript")                           # TorchScript for LibTorch C++
 ```
 
 The signature is `export(path=None, *, format=None, half=None, int8=None, dynamic=None,
 config=None, **kwargs)`. The format comes from `format=`, else `config.format`, else the
-path suffix (`.onnx`, `.engine`), else ONNX. `ExportConfig` holds the same options as a
-typed dataclass (`format`, `half`, `int8`, `dynamic`, `image_size`, `opset`, `verify`,
-`extra`); explicit arguments override its fields. The earlier keywords still work:
-`fp16=True` means `half=True`, and `opset`, `verify`, `image_size`, `tolerance`,
-`workspace` and so on pass through.
+path suffix, else ONNX. `ExportConfig` holds the same options as a typed dataclass
+(`format`, `half`, `int8`, `dynamic`, `image_size`, `opset`, `verify`, `extra`);
+explicit arguments override its fields. The earlier keywords still work: `fp16=True`
+means `half=True`, and `opset`, `verify`, `image_size`, `tolerance`, `workspace` and so
+on pass through.
 
-| Format | `half` | `int8` | `dynamic` |
-|---|---|---|---|
-| `onnx` | &ndash; | &ndash; | yes |
-| `tensorrt` (alias `engine`) | yes | yes, with `calibration_inputs` | &ndash; |
+| Format | Suffix | Runs on | `half` | `int8` | `dynamic` | Needs |
+|---|---|---|---|---|---|---|
+| `onnx` | `.onnx` | ONNX Runtime, anything ONNX | &ndash; | &ndash; | yes | (included) |
+| `tensorrt` (alias `engine`) | `.engine` | NVIDIA GPUs, Jetson | yes | yes, with `calibration_inputs` | &ndash; | `lofop[tensorrt]` |
+| `openvino` | `.xml` + `.bin` | Intel CPU / iGPU / NPU | yes (FP16 weights) | &ndash; | yes | `lofop[openvino]` |
+| `litert` (alias `tflite`) | `.tflite` | Android, iOS, ARM NPUs | &ndash; | &ndash; | &ndash; | `lofop[litert]` |
+| `torchscript` | `.torchscript` | LibTorch (C++), PyTorch | &ndash; | &ndash; | &ndash; | (included) |
 
 An option the format cannot honour raises `LofopError` before any work starts, and the
-error lists the formats that can. ONNX FP16/INT8 conversion is not built in yet. An ONNX
-export stores the class names and image size in the file's metadata, so
-`LOFOP("model.onnx")` names its detections with no further setup.
+error lists the formats that can. ONNX FP16/INT8 conversion is not built in yet.
+
+Every model exports: dense detection, segmentation and pose, LF-DETR and the
+`lofop-q-*` variants, and the RT-DETR / RF-DETR models of chapter 5.
+
+**Self-describing files.** Every export records its contract next to the weights: ONNX
+in the graph's metadata (`lofop.*` entries), OpenVINO in the IR's runtime info,
+TorchScript in an embedded `lofop.json`, LiteRT in a `.lofop.json` file beside the
+model. The contract holds the class names, image size, task (`detect` / `segment` /
+`pose`), LOFOP version, output layout (`dense` for NMS models, `query` for NMS-free
+ones), the preprocessing (`letterbox`, or `stretch` with mean/std for the third-party
+DETRs) and the names of the graph outputs. So `LOFOP("model.onnx")` returns named
+detections &mdash; with masks or keypoints for seg / pose models, with no NMS for
+LF-DETR &mdash; and nothing has to be configured by hand.
+
+| Model | Graph outputs |
+|---|---|
+| detection | `boxes` (B, N, 4) xyxy input pixels, `scores` (B, N, C) |
+| segmentation | + `coefficients` (B, N, P), `prototypes` (B, P, S/4, S/4) |
+| pose | + `keypoints` (B, N, K, 3) |
+| LF-DETR, `lofop-q-*` | `boxes` (B, Q, 4), `scores` (B, Q, C): one row per query slot; LF-DETR adds `query_index` (B, Q) |
 
 #### The EXPORTERS registry
 
 Every format is an `Exporter` registered in `lofop.registries.EXPORTERS`. The SDK and
-the CLI (`lofop export --format ...`) look formats up there, so a plugin adds a target,
-for example OpenVINO or LiteRT, without touching LOFOP:
+the CLI (`lofop export --format ...`) look formats up there, so a plugin adds a target
+without touching LOFOP:
 
 ```python
 from lofop.deploy.exporters import Exporter
 from lofop.registries import EXPORTERS
 
-@EXPORTERS.register(name="openvino")
-class OpenVinoExporter(Exporter):
-    format, suffix = "openvino", ".xml"
+@EXPORTERS.register(name="my-npu")
+class MyNpuExporter(Exporter):
+    format, suffix = "my-npu", ".npu"
     supports_half = True
 
     def export(self, model, path, config, **metadata):
         onnx_path = EXPORTERS.get("onnx")().export(model, path.with_suffix(".onnx"), config)
-        ...                                   # convert onnx_path with OpenVINO into `path`
+        ...                                   # compile onnx_path with your toolchain
         return path
 
-det.export("model.xml", half=True)            # found by its suffix
+det.export("model.npu", half=True)            # found by its suffix
 ```
 
 ONNX export is **numerically verified** against the torch model at export time, and
 dynamic exports are verified at two resolutions. An export that would silently diverge
-fails instead.
+fails instead (pass `verify=False` to keep the file without the check). TorchScript
+exports are verified the same way.
 
-Export covers dense detection models. Segmentation, pose, and the query variants raise a
-clear error today rather than producing a broken graph.
+LF-DETR needs one refinement. Its query selection is a top-k over proposal scores, and
+in an untrained (or weakly trained) model the 300th and 301st proposals can sit within
+1e-5 of each other, close enough for float noise to rank them differently in PyTorch
+and in ONNX Runtime. So the graph also returns the locations it selected
+(`query_index`), and verification checks two things: that the runtime's selection is
+one PyTorch could have made (every chosen proposal within 1e-3 logits of PyTorch's own
+300th best, no location twice), and that PyTorch, decoding exactly that selection,
+reproduces every output to the usual tolerance. The network is verified end to end;
+only the order of near-ties is left free.
+
+An LF-DETR graph keeps a fixed number of query
+slots, so a dynamic-shape LF-DETR export must only see inputs with at least
+`num_queries` pyramid locations (300 needs about 260 px; 640 px has 8,400).
 
 ### Torch-free serving
 
-The exported graph gives you dense `(boxes, scores)`. Finishing the job needs no PyTorch:
+A dense graph gives you `(boxes, scores)`. Finishing the job needs no PyTorch:
 
 ```python
 from lofop.deploy import postprocess_dense
@@ -1164,8 +1328,17 @@ detections = postprocess_dense(
 )
 ```
 
-A serving host needs only a runtime plus the LOFOP core &mdash; no torch, no numpy. If the
-native ops are compiled there, this path uses the C++ (or CUDA) kernels automatically.
+For an NMS-free graph (LF-DETR) the last step is `select_slots` instead: each slot's
+best class, thresholded and sorted, no suppression:
+
+```python
+from lofop.deploy.postprocess import select_slots
+
+detections = select_slots(boxes[0], scores[0], score_threshold=0.25, max_detections=300)
+```
+
+Both functions import neither torch nor numpy. If the native ops are compiled, this path
+uses the C++ (or CUDA) kernels automatically.
 
 ### CPU inference optimisation
 
@@ -1183,8 +1356,16 @@ PyTorch installed at all**.
 
 `lofop.runtime` is a separate, minimal inference path: it loads an exported
 ONNX model, preprocesses images through LOFOP's native C++ kernels, and
-post-processes with the same ops the training path uses. The dependency
-footprint is the LOFOP core plus an ONNX runtime.
+post-processes with the same ops the training path uses. It reads the file's contract
+and does the right thing for each kind of model:
+
+| The file says | The runtime does |
+|---|---|
+| `output_format: dense`, task `detect` | letterbox, best class per location, class-aware NMS |
+| task `segment` | + assembles each detection's mask from coefficients and prototypes |
+| task `pose` | + maps each detection's keypoints back to the image |
+| `output_format: query`, `letterbox` (LF-DETR, `lofop-q-*`) | letterbox, best class per slot, threshold, sort &mdash; **no NMS** |
+| `output_format: query`, `stretch` (RT-DETR, RF-DETR) | plain resize + mean/std, top-k over (query, class) pairs |
 
 ```python
 from lofop.runtime import Detector
@@ -1273,7 +1454,12 @@ detections = det.predict(image)
 
 The same runtime exists as a C++ library for hosts with no Python at all. It
 links the same `lofop/csrc` kernels, so preprocessing and post-processing are
-bit-identical to the Python path. See [`docs/cpp-sdk.md`](docs/cpp-sdk.md).
+bit-identical to the Python path. It reads `lofop.output_format` from the graph, so an
+LF-DETR export decodes without NMS automatically; `Options::decoding`
+(`Decoding::Auto`, `Nms`, `NmsFree`; `decoding` in the C ABI) overrides that. For
+segmentation and pose graphs the C++ SDK returns the boxes only, and it does not read
+the stretch-preprocessed RT-DETR / RF-DETR exports. See
+[`docs/cpp-sdk.md`](docs/cpp-sdk.md).
 
 ### Which path should you use
 
@@ -1283,7 +1469,7 @@ bit-identical to the Python path. See [`docs/cpp-sdk.md`](docs/cpp-sdk.md).
 | Trains | yes | no |
 | Input | checkpoints and configs | exported ONNX |
 | Batching | yes | one image at a time |
-| Returns | `list[Detections]` | `list[Detection]` |
+| Returns | `list[Results]` | `list[Detection]` (`predict_results` for `Results`) |
 | Preprocessing | letterbox | letterbox (identical) |
 | Use for | development, training, evaluation | serving, edge devices |
 
@@ -1424,6 +1610,26 @@ head:     {type: head/ApexHead, num_classes: 12}
 The standard component groups: `model`, `backbone`, `neck`, `head`, `loss`, `metric`,
 `optimizer`, `scheduler`, `dataset`, `transform`, `hook`.
 
+The built-in models are registrations like any other:
+
+| Group | Registered |
+|---|---|
+| backbone | `RidgeNet`, `RidgeNetV2`, `SwiftNet`, `SwiftNetV2`, `LumenNet` |
+| neck | `DeltaFusion`, `DeltaFusionV2`, `LumenEncoder` |
+| head | `ApexHead`, `StencilHead`, `VertexHead`, `SlateHead`, `LumenHead` |
+| model | `LofopDetect`, `LofopSegment`, `LofopPose`, `LofopQuery`, `LFDETR` |
+
+So a hybrid is a few lines of YAML &mdash; for example LF-DETR's encoder and decoder on
+the dense family's backbone:
+
+```yaml
+extends: [lf-detr-base.yaml]
+model:
+  backbone: {type: backbone/RidgeNetV2, widths: [48, 96, 192, 384], depths: [1, 2, 4, 2]}
+  neck: {in_channels: [96, 192, 384], width: 128}
+  head: {width: 128}
+```
+
 ```python
 cfg.freeze()        # make a config read-only
 cfg.to_dict()
@@ -1475,9 +1681,9 @@ class MyHead(nn.Module):
         ...
 ```
 
-This is exactly how the 1.2.2 task variants were added: `SlateHead`, `StencilHead`,
-`VertexHead` and `SwiftNet` are registrations plus YAML, with no changes to the core
-engine.
+This is exactly how the task variants and LF-DETR were added: `SlateHead`,
+`StencilHead`, `VertexHead`, `SwiftNet`, `LumenNet`, `LumenEncoder` and `LumenHead` are
+registrations plus YAML, with no changes to the core engine.
 
 ## 20. Events and hooks
 
@@ -1560,6 +1766,8 @@ lofop evaluate --config n --checkpoint best.pt --format coco --source val.json
 
 lofop benchmark --config lofop/configs/lofop-detect/n.yaml --results-dir results/
 lofop export    --config lofop/configs/lofop-detect/n.yaml --checkpoint best.pt -o model.onnx
+lofop export    --config lofop/configs/lofop-detect/lf-detr-s.yaml --checkpoint best.pt \
+                --format openvino -o model.xml
 
 lofop runs list --root runs/registry
 ```
@@ -1597,7 +1805,7 @@ print(f"{len(seen)} distinct objects")
 **Fine-tune from an existing checkpoint**
 
 ```python
-det = Detector("lofop-detect-s", num_classes=3, checkpoint="runs/train/best.pt")
+det = Detector("lofop-s", num_classes=3, checkpoint="runs/train/best.pt")
 det.train(train_data=new_data, epochs=50, lr=0.002)      # lower LR for fine-tuning
 ```
 
@@ -1641,18 +1849,22 @@ RUN pip install lofop && \
 
 ## 23. Troubleshooting
 
-**`LofopError: ... pip install "lofop[tracking]"`** or **`DependencyError: ... pip install "lofop[models]"`**
-Working as designed. Install the named extra (or, for serving only, use the torch-free
-`lofop.runtime.Detector`).
+**`DependencyError: ... pip install "lofop[openvino]"`** (or `litert`, `tensorrt`)
+Working as designed: edge toolchains are opt-in. Install the named extra.
 
-**`Unknown model 'lofop-detect-x'`**
+**`Unknown model 'lofop-x'`**
 The error lists every valid variant. See chapter 5.
 
-**`nms_mode does not apply to the NMS-free query variants`**
-Query variants never suppress. Drop the argument, or use a dense variant.
+**`'rfdetr-xl' is an rfdetr[plus] model ... rather than Apache-2.0`**
+The licence guardrail (chapter 5). Use one of the Apache-2.0 RF-DETR sizes it lists.
 
-**`ONNX export does not yet cover the NMS-free query variants`**
-Accurate, not a bug. Export a dense variant for now.
+**`nms_mode does not apply to the NMS-free query variants`**
+LF-DETR and the query variants never suppress. Drop the argument, or use a dense
+variant.
+
+**`ONNX outputs diverge from torch outputs`**
+Verification caught a graph that does not reproduce the model. The error gives the
+largest difference; `export(..., verify=False)` keeps the file without the check.
 
 **`class_names length must match num_classes`**
 Exactly what it says; the error reports both numbers.
@@ -1661,8 +1873,8 @@ Exactly what it says; the error reports both numbers.
 and how large your validation set is, since it is evaluated every epoch. Variant `ex` is
 roughly 7&times; the cost of `n`.
 
-**Predictions are duplicated.** Lower `nms_iou`, try `nms_mode="soft"`, or move to a
-query variant which cannot duplicate by construction.
+**Predictions are duplicated.** Lower `nms_iou`, try `nms_mode="soft"`, or move to
+LF-DETR, which does not duplicate by construction.
 
 **Everything is detected as one class.** A single-class model detects one class. Train
 with the class count you actually need.
@@ -1678,7 +1890,8 @@ Use more data, fewer classes, more epochs, and `strong_augment=True`.
 ### lofop
 
 `Config`, `HUB`, `EVENTS`, `PLUGINS`, `LofopError`, `get_logger`, `configure_logging`,
-and, loaded on first use, `LOFOP`, `Results` (both torch-free) and `Detector`.
+and, loaded on first use, `LOFOP`, `Results`, `list_models` (all torch-free) and
+`Detector`.
 
 ### lofop.api
 
@@ -1690,10 +1903,31 @@ OnnxModel(model, *, score_threshold=0.25, nms_iou=0.6, max_detections=300,
 .predict / .track / .add_callback / .names / .summary()   # as on Detector
 ```
 
+### lofop.zoo
+
+```python
+list_models() -> {"lofop": [...], "lf-detr": [...], "lofop-v1": [...],
+                  "rtdetr": [...], "rfdetr": [...]}
+native_variant(name) -> config stem | None     # "lf-detr-n", "n-seg", ...
+adapter_spec(name) -> AdapterSpec               # raises ModelError for excluded models
+NATIVE_MODELS, ADAPTER_MODELS, EXCLUDED_MODELS
+```
+
+Torch-free: name checks and the licence guardrail run before any model library loads.
+
+### lofop.models.adapters
+
+```python
+RTDETRModel(model, *, weights=None, score_threshold=0.25, max_detections=300,
+            class_names=None, device=None, hf_model=None, processor=None)
+RFDETRModel(model, *, ..., rf_model=None, **model_kwargs)
+.predict / .track / .export / .names / .summary()    # train / evaluate raise LofopError
+```
+
 ### lofop.sdk
 
 ```python
-Detector(model="lofop-detect-s", *, num_classes=None, checkpoint=None, class_names=None,
+Detector(model="lofop-s", *, num_classes=None, checkpoint=None, class_names=None,
          image_size=None, device=None, num_keypoints=None, nms_mode=None)
 Detector.load(path, **kwargs) -> Detector
 
@@ -1732,9 +1966,12 @@ ExportConfig(format="onnx", half=False, int8=False, dynamic=False, image_size=No
 
 ### lofop.models
 
-`RidgeNet`, `SwiftNet`, `InvertedResidual`, `DeltaFusion`, `ApexHead`, `StencilHead`,
-`VertexHead`, `SlateHead`, `LofopDetect`, `LofopSegment`, `LofopPose`, `LofopQuery`,
-`DynamicTopKAssigner`, `PivotMatcher`, `sigmoid_focal_loss`, `giou_loss`, `pairwise_iou`
+`RidgeNet`, `RidgeNetV2`, `SwiftNet`, `SwiftNetV2`, `InvertedResidual`, `DeltaFusion`,
+`DeltaFusionV2`, `ApexHead`, `StencilHead`, `VertexHead`, `SlateHead`, `LofopDetect`,
+`LofopSegment`, `LofopPose`, `LofopQuery`, `DynamicTopKAssigner`, `PivotMatcher`,
+`sigmoid_focal_loss`, `giou_loss`, `ciou_loss`, `dfl_loss`, `pairwise_iou`; LF-DETR:
+`LumenNet`, `LumenEncoder`, `LumenHead`, `LFDETR` (and in `lofop.models.lf_detr`:
+`LumenBlock`, `Attention`, `sine_position_2d`, `box_sine_embedding`)
 
 ### lofop.training
 
@@ -1766,7 +2003,12 @@ ExportConfig(format="onnx", half=False, int8=False, dynamic=False, image_size=No
 
 `Results` (alias `Detections`), `postprocess_dense`, `ExportConfig`, `Exporter`,
 `get_exporter`, `export_onnx`, `export_tensorrt`, `DenseExportWrapper`,
-`build_engine_from_onnx`; `lofop.registries.EXPORTERS` holds the export formats.
+`build_engine_from_onnx`; `lofop.registries.EXPORTERS` holds the export formats
+(`OnnxExporter`, `TensorRTExporter`, `OpenVinoExporter`, `LiteRTExporter`,
+`TorchScriptExporter`; `prepare_export` resolves format and options).
+`lofop.deploy.onnx_export`: `ExportModule`, `DenseExportWrapper`, `QueryExportWrapper`,
+`as_export_module`, `verify_onnx`. `lofop.deploy.postprocess`: `select_dense`,
+`select_slots`, `postprocess_query`, `assemble_masks`, `unletterbox_keypoints`.
 
 ### lofop.runtime
 
@@ -1803,12 +2045,17 @@ except LofopError as error:
 
 Stated plainly, so you can plan around it:
 
-- **No published pretrained checkpoints.** Every model trains from scratch today. This is
-  LOFOP's largest gap and its top roadmap item.
+- **No published pretrained LOFOP or LF-DETR checkpoints.** Every native model trains
+  from scratch today. This is LOFOP's largest gap and its top roadmap item. (RT-DETR and
+  RF-DETR come pretrained from their own releases.)
 - **Box-only evaluation.** No mask mAP, no keypoint OKS.
-- **Export gaps.** ONNX and TensorRT cover dense detection only; ONNX FP16/INT8
-  conversion is not built in; `.engine` files are not opened from Python (use ONNX
-  Runtime's TensorRT provider).
+- **Export gaps.** ONNX FP16/INT8 conversion is not built in; `.engine` files are not
+  opened from Python (use ONNX Runtime's TensorRT provider). The TensorRT and LiteRT
+  exporters are tested against stand-ins in CI, not on device. RT-DETR exports are
+  verified on randomly initialised models only (the test machine cannot download the
+  pretrained weights).
+- **The C++ SDK reads boxes only** from segmentation and pose graphs, and does not
+  decode the stretch-preprocessed RT-DETR / RF-DETR exports. It does decode LF-DETR.
 - **Pose flip augmentation disabled**, pending left/right keypoint pair mapping.
 - **`strong_augment` unsupported** for segmentation and pose.
 - **CUDA ops tier and the DDP training path** are implemented and guarded but have not

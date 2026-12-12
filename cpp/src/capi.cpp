@@ -45,6 +45,9 @@ lofop::Options to_cpp_options(const lofop_options* options) {
     result.pad_value = options->pad_value;
     result.soft_nms = options->soft_nms != 0;
     result.soft_sigma = options->soft_sigma;
+    result.decoding = options->decoding == 1   ? lofop::Decoding::Nms
+                      : options->decoding == 2 ? lofop::Decoding::NmsFree
+                                               : lofop::Decoding::Auto;
     return result;
 }
 
@@ -84,6 +87,7 @@ void lofop_options_default(lofop_options* options) {
     options->pad_value = defaults.pad_value;
     options->soft_nms = defaults.soft_nms ? 1 : 0;
     options->soft_sigma = defaults.soft_sigma;
+    options->decoding = static_cast<int32_t>(defaults.decoding);
 }
 
 lofop_detector* lofop_detector_create(const char* model_path, const lofop_options* options) {

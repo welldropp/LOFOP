@@ -49,50 +49,56 @@ def optimal_assignment(cost: CostMatrix) -> list[int]:
         or ``-1`` when row ``i`` is left unassigned (only possible when
         ``M < N``).
 
-    The solver works on a row-major copy padded to a square matrix, so
-    rectangular inputs are handled without special-casing at the call site.
+    The solver runs with the shorter side as rows (transposing when needed),
+    so its cost is O(n^2 m) for ``n <= m``: matching a handful of objects to
+    hundreds of query slots stays cheap, and no square padding is built.
     """
     rows, columns = _validate(cost)
     if rows == 0 or columns == 0:
         return [-1] * rows
+    if rows > columns:
+        transposed = [[float(cost[i][j]) for i in range(rows)] for j in range(columns)]
+        assignment = [-1] * rows
+        for column, row in enumerate(_assign_rows(transposed, columns, rows)):
+            assignment[row] = column
+        return assignment
+    matrix = [[float(value) for value in row] for row in cost]
+    return _assign_rows(matrix, rows, columns)
 
-    # Pad to square with zero-cost dummy entries; dummies absorb the surplus
-    # side and are stripped from the result below.
-    size = max(rows, columns)
-    padded = [
-        [float(cost[i][j]) if i < rows and j < columns else 0.0 for j in range(size)]
-        for i in range(size)
-    ]
 
+def _assign_rows(matrix: list[list[float]], rows: int, columns: int) -> list[int]:
+    """Exact assignment of every row of a ``rows <= columns`` matrix.
+
+    Shortest augmenting paths over dual potentials: each row is added in
+    turn and routed along the cheapest reduced-cost path to a free column.
+    """
     # row_potential/column_potential are the dual variables; column_match[j]
     # holds the 1-based row currently matched to column j (0 = unmatched).
     # Index 0 of the column arrays is the virtual "entry" column the search
-    # starts from, which is why they are sized size + 1.
-    row_potential = [0.0] * (size + 1)
-    column_potential = [0.0] * (size + 1)
-    column_match = [0] * (size + 1)
-    predecessor = [0] * (size + 1)
+    # starts from, which is why they are sized columns + 1.
+    row_potential = [0.0] * (rows + 1)
+    column_potential = [0.0] * (columns + 1)
+    column_match = [0] * (columns + 1)
+    predecessor = [0] * (columns + 1)
 
-    for row in range(1, size + 1):
+    for row in range(1, rows + 1):
         column_match[0] = row
         current_column = 0
-        slack = [_INFINITY] * (size + 1)
-        visited = [False] * (size + 1)
+        slack = [_INFINITY] * (columns + 1)
+        visited = [False] * (columns + 1)
 
         while True:
             visited[current_column] = True
             current_row = column_match[current_column]
+            costs = matrix[current_row - 1]
+            offset = row_potential[current_row]
             best_delta = _INFINITY
             next_column = -1
 
-            for column in range(1, size + 1):
+            for column in range(1, columns + 1):
                 if visited[column]:
                     continue
-                reduced = (
-                    padded[current_row - 1][column - 1]
-                    - row_potential[current_row]
-                    - column_potential[column]
-                )
+                reduced = costs[column - 1] - offset - column_potential[column]
                 if reduced < slack[column]:
                     slack[column] = reduced
                     predecessor[column] = current_column
@@ -104,7 +110,7 @@ def optimal_assignment(cost: CostMatrix) -> list[int]:
                 raise LofopError("Assignment failed: cost matrix has no finite completion")
 
             # Shift the potentials so the chosen edge becomes tight.
-            for column in range(size + 1):
+            for column in range(columns + 1):
                 if visited[column]:
                     row_potential[column_match[column]] += best_delta
                     column_potential[column] -= best_delta
@@ -122,9 +128,9 @@ def optimal_assignment(cost: CostMatrix) -> list[int]:
             current_column = previous
 
     assignment = [-1] * rows
-    for column in range(1, size + 1):
+    for column in range(1, columns + 1):
         row = column_match[column]
-        if 0 < row <= rows and column <= columns:
+        if row > 0:
             assignment[row - 1] = column - 1
     return assignment
 
