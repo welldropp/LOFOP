@@ -28,13 +28,19 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Union
 
 from lofop.core.exceptions import LofopError
 from lofop.core.logging import get_logger
-from lofop.deploy.postprocess import Results, postprocess_dense
+from lofop.deploy.postprocess import (
+    Results,
+    assemble_masks,
+    postprocess_query,
+    select_dense,
+    unletterbox_keypoints,
+)
 from lofop.ops import backend as ops_backend
 from lofop.ops.preprocess import (
     DEFAULT_PAD_VALUE,
@@ -46,7 +52,7 @@ from lofop.runtime.image import Image
 
 logger = get_logger(__name__)
 
-__all__ = ["Detection", "Detector"]
+__all__ = ["Detection", "Detector", "stretch_image", "to_runtime_image"]
 
 ImageSource = Union[str, Path, Image, Any]  # also PIL images and HWC uint8 arrays
 
@@ -87,7 +93,8 @@ class Detector:
             :func:`lofop.deploy.export_onnx`.
         score_threshold: Minimum class score for a candidate to survive.
         nms_iou: IoU threshold for class-aware NMS.
-        max_detections: Cap on detections returned per image.
+        max_detections: Cap on detections returned per image (default: the
+            cap the export recorded, else 300).
         class_names: Optional class-index to name mapping. Defaults to the
             names stored in the model file by ``Detector.export``, if any.
         image_size: Model input side length. Inferred from the graph when it
@@ -110,7 +117,7 @@ class Detector:
         *,
         score_threshold: float = 0.25,
         nms_iou: float = 0.6,
-        max_detections: int = 300,
+        max_detections: int | None = None,
         class_names: Sequence[str] | None = None,
         image_size: int | None = None,
         providers: Sequence[str] | None = None,
@@ -124,20 +131,22 @@ class Detector:
             )
         self.score_threshold = float(score_threshold)
         self.nms_iou = float(nms_iou)
-        self.max_detections = int(max_detections)
         self.soft_nms = bool(soft_nms)
         self.pad_value = float(pad_value)
 
         self._session = self._open_session(providers)
-        outputs = [o.name for o in self._session.get_outputs()]
-        if len(outputs) < 2:
-            raise LofopError(
-                "Model does not expose LOFOP's dense (boxes, scores) outputs",
-                context={"outputs": outputs, "path": str(self.model_path)},
-            )
         self._input_name = self._session.get_inputs()[0].name
-        self._output_names = outputs[:2]
+        self._all_outputs = [o.name for o in self._session.get_outputs()]
         self.metadata = self._read_metadata()
+        stored_cap = self.metadata.get("max_detections")
+        self.max_detections = int(
+            max_detections if max_detections is not None
+            else stored_cap if isinstance(stored_cap, int) else 300
+        )
+        self.task = str(self.metadata.get("task", "detect"))
+        self.output_format = str(self.metadata.get("output_format", "dense"))
+        self.preprocess = dict(self.metadata.get("preprocess") or {"resize": "letterbox"})
+        self._outputs = self._map_outputs()
         self.image_size = image_size or self._infer_image_size()
         stored_names = self.metadata.get("class_names")
         self._class_names = (
@@ -146,9 +155,39 @@ class Detector:
             else None
         )
         logger.info(
-            "Loaded %s (input %d, ops backend %s)",
-            self.model_path.name, self.image_size, ops_backend(),
+            "Loaded %s (%s %s, input %d, ops backend %s)",
+            self.model_path.name, self.task, self.output_format, self.image_size, ops_backend(),
         )
+
+    def _map_outputs(self) -> dict[str, str]:
+        """Graph output name for each role (boxes, scores, masks, ...)."""
+        outputs = self._all_outputs
+        if self.output_format not in ("dense", "query"):
+            raise LofopError(
+                "Unknown output_format in model metadata",
+                context={"got": self.output_format, "path": str(self.model_path)},
+            )
+        if len(outputs) < 2:
+            raise LofopError(
+                "Model does not expose LOFOP's dense (boxes, scores) outputs",
+                context={"outputs": outputs, "path": str(self.model_path)},
+            )
+        named = dict(self.metadata.get("outputs") or {})
+        roles = {"boxes": outputs[0], "scores": outputs[1]}
+        for role in ("boxes", "scores", "coefficients", "prototypes", "keypoints", "masks"):
+            if role in named:
+                roles[role] = str(named[role])
+            elif role in outputs:
+                roles[role] = role
+        needed = {"segment": ("coefficients", "prototypes"), "pose": ("keypoints",)}
+        if self.output_format == "dense":
+            missing = [r for r in needed.get(self.task, ()) if r not in roles]
+            if missing:
+                raise LofopError(
+                    f"A {self.task} model must expose {', '.join(missing)}",
+                    context={"outputs": outputs, "path": str(self.model_path)},
+                )
+        return roles
 
     # -- construction helpers ----------------------------------------------
 
@@ -229,36 +268,29 @@ class Detector:
         """Like :meth:`predict`, as one :class:`~lofop.deploy.postprocess.Results`.
 
         The form :class:`lofop.LOFOP` uses: it adds class names, the source
-        image's shape, and per-stage timings (``results.speed``).
+        image's shape, per-stage timings (``results.speed``) and, for
+        segmentation and pose models, ``masks`` and ``keypoints``.
         """
         start = time.perf_counter()
         image = to_runtime_image(source)
         threshold = self.score_threshold if score_threshold is None else float(score_threshold)
-        tensor, meta = letterbox(
-            image.pixels, image.width, image.height,
-            channels=image.channels, size=self.image_size, pad_value=self.pad_value,
-        )
+        if self.preprocess.get("resize", "letterbox") == "letterbox":
+            tensor, meta = letterbox(
+                image.pixels, image.width, image.height,
+                channels=image.channels, size=self.image_size, pad_value=self.pad_value,
+            )
+        else:
+            tensor, meta = self._stretch(image), None
         prepared = time.perf_counter()
-        boxes, scores = self._run(tensor)
+        outputs = self._run(tensor)
         inferred = time.perf_counter()
-        # The same torch-free post-processing the documented deployment path
-        # uses: dense best-class decode plus class-aware NMS, both native.
-        detections = postprocess_dense(
-            boxes, scores,
-            score_threshold=threshold,
-            nms_iou=self.nms_iou,
-            max_detections=self.max_detections,
-            soft=self.soft_nms,
-        )
-        mapped = unletterbox_boxes(detections.boxes, meta)
-        # Predictions lying wholly in the padding clamp to zero area; drop
-        # them, as lofop.Detector.predict and the C++ SDK do.
-        keep = nonempty_boxes(mapped)
+        if self.output_format == "query":
+            result = self._decode_query(outputs, image, threshold)
+        else:
+            result = self._decode_dense(outputs, meta, threshold)
         done = time.perf_counter()
-        return Results(
-            boxes=[[float(v) for v in mapped[i]] for i in keep],
-            scores=[float(detections.scores[i]) for i in keep],
-            labels=[int(detections.labels[i]) for i in keep],
+        return replace(
+            result,
             class_names=self.class_names,
             orig_shape=(image.height, image.width),
             speed={
@@ -270,14 +302,63 @@ class Detector:
             source=str(source) if isinstance(source, (str, Path)) else None,
         )
 
+    def _decode_dense(self, outputs: dict[str, Any], meta: Any, threshold: float) -> Results:
+        boxes, scores = outputs["boxes"][0], outputs["scores"][0]
+        # The same torch-free post-processing the documented deployment path
+        # uses: dense best-class decode plus class-aware NMS, both native.
+        locations, detections = select_dense(
+            boxes, scores,
+            score_threshold=threshold,
+            nms_iou=self.nms_iou,
+            max_detections=self.max_detections,
+            soft=self.soft_nms,
+        )
+        mapped = unletterbox_boxes(detections.boxes, meta)
+        # Predictions lying wholly in the padding clamp to zero area; drop
+        # them, as lofop.Detector.predict and the C++ SDK do.
+        keep = nonempty_boxes(mapped)
+        masks = keypoints = None
+        if self.task == "segment":
+            masks = assemble_masks(
+                outputs["coefficients"][0][locations], outputs["prototypes"][0],
+                detections.boxes, input_size=self.image_size, letterbox=meta,
+                threshold=float(self.metadata.get("mask_threshold", 0.5)),
+            )[keep]
+        if self.task == "pose":
+            points = outputs["keypoints"][0][locations][keep]
+            keypoints = unletterbox_keypoints(points, meta)
+        return Results(
+            boxes=[[float(v) for v in mapped[i]] for i in keep],
+            scores=[float(detections.scores[i]) for i in keep],
+            labels=[int(detections.labels[i]) for i in keep],
+            masks=masks, keypoints=keypoints,
+        )
+
+    def _decode_query(self, outputs: dict[str, Any], image: Image, threshold: float) -> Results:
+        return postprocess_query(
+            outputs["boxes"][0], outputs["scores"][0],
+            image_size=(image.height, image.width),
+            score_threshold=threshold, max_detections=self.max_detections,
+            box_format=str(self.metadata.get("box_format", "cxcywh")),
+            score_kind=str(self.metadata.get("score_kind", "logits")),
+            masks=outputs["masks"][0] if "masks" in outputs else None,
+        )
+
+    def _stretch(self, image: Image) -> Any:
+        """Plain resize to the square input (DETR models), then optional mean/std."""
+        return stretch_image(
+            image, self.image_size,
+            mean=self.preprocess.get("mean"), std=self.preprocess.get("std"),
+        )
+
     def predict_batch(
         self, sources: Sequence[ImageSource], *, score_threshold: float | None = None
     ) -> list[list[Detection]]:
         """Detect objects in several images; one result list per input."""
         return [self.predict(item, score_threshold=score_threshold) for item in sources]
 
-    def _run(self, tensor: Any) -> tuple[list[list[float]], list[list[float]]]:
-        """Execute the graph; return dense boxes (N,4) and scores (N,C)."""
+    def _run(self, tensor: Any) -> dict[str, Any]:
+        """Execute the graph; return its outputs (numpy arrays) by role."""
         size = self.image_size
         try:
             import numpy as np
@@ -288,18 +369,23 @@ class Detector:
         try:
             # Zero-copy view of letterbox's float32 buffer -- no per-element
             # conversion of the 3 * size * size input.
-            batch = np.frombuffer(tensor, dtype=np.float32).reshape(1, 3, size, size)
-            raw_boxes, raw_scores = self._session.run(
-                self._output_names, {self._input_name: batch}
-            )
+            batch = (
+                tensor[None] if isinstance(tensor, np.ndarray)
+                else np.frombuffer(tensor, dtype=np.float32)
+            ).reshape(1, 3, size, size)
+            names = list(dict.fromkeys(self._outputs.values()))
+            values = self._session.run(names, {self._input_name: batch})
         except Exception as exc:
             raise LofopError(
                 f"Inference failed: {exc}", context={"path": str(self.model_path)}
             ) from exc
-        boxes = np.asarray(raw_boxes).reshape(-1, 4).tolist()
-        scores_array = np.asarray(raw_scores)
-        scores = scores_array.reshape(-1, int(scores_array.shape[-1])).tolist()
-        return boxes, scores
+        by_name = {name: np.asarray(value) for name, value in zip(names, values)}
+        outputs = {role: by_name[name] for role, name in self._outputs.items()}
+        boxes = outputs["boxes"]
+        outputs["boxes"] = boxes.reshape(1, -1, 4)
+        scores = outputs["scores"]
+        outputs["scores"] = scores.reshape(1, -1, int(scores.shape[-1]))
+        return outputs
 
     # -- introspection -------------------------------------------------------
 
@@ -329,6 +415,52 @@ class Detector:
             f"Detector(model={self.model_path.name!r}, image_size={self.image_size}, "
             f"providers={self.providers}, ops={self.ops_backend})"
         )
+
+
+def stretch_image(
+    source: ImageSource,
+    size: int,
+    *,
+    mean: Sequence[float] | None = None,
+    std: Sequence[float] | None = None,
+) -> Any:
+    """The (3, size, size) float32 input a DETR-style model takes.
+
+    A plain (aspect-changing) bilinear resize to ``size x size`` with half-pixel
+    centres and no antialiasing -- the same arithmetic as torch's
+    ``F.interpolate(..., mode="bilinear", align_corners=False)`` -- scaled to
+    ``[0, 1]``, then normalized with ``mean``/``std`` when given. The RT-DETR
+    adapter and the runtime share this function, so a model and its export
+    see identical pixels.
+    """
+    import numpy as np
+
+    image = to_runtime_image(source)
+    pixels = np.frombuffer(image.pixels, dtype=np.uint8).reshape(
+        image.height, image.width, image.channels
+    ).astype(np.float32) / 255.0
+    if image.channels == 1:
+        pixels = np.repeat(pixels, 3, axis=2)
+    rows = _linear_taps(image.height, size)
+    cols = _linear_taps(image.width, size)
+    pixels = pixels[rows[0]] * rows[2][:, None, None] + pixels[rows[1]] * rows[3][:, None, None]
+    pixels = (pixels[:, cols[0]] * cols[2][None, :, None]
+              + pixels[:, cols[1]] * cols[3][None, :, None])
+    if mean is not None and std is not None:
+        pixels = (pixels - np.asarray(mean, dtype=np.float32)) / np.asarray(std, dtype=np.float32)
+    return np.ascontiguousarray(pixels.transpose(2, 0, 1), dtype=np.float32)
+
+
+def _linear_taps(source: int, target: int) -> tuple[Any, Any, Any, Any]:
+    """``(low index, high index, low weight, high weight)`` per output pixel."""
+    import numpy as np
+
+    src = (np.arange(target, dtype=np.float64) + 0.5) * (source / target) - 0.5
+    src = np.clip(src, 0.0, None)
+    low = np.minimum(np.floor(src).astype(np.int64), source - 1)
+    high = np.minimum(low + 1, source - 1)
+    frac = (src - low).astype(np.float32)
+    return low, high, 1.0 - frac, frac
 
 
 def to_runtime_image(source: ImageSource) -> Image:
