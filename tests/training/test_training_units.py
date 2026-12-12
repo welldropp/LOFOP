@@ -23,7 +23,8 @@ def shapes(tmp_path_factory):
 
 
 class TestTorchData:
-    def test_item_shapes_and_scaling(self, shapes):
+    @staticmethod
+    def test_item_shapes_and_scaling(shapes):
         ds = DetectionTorchDataset(shapes, image_size=32)
         image, target = ds[0]
         assert image.shape == (3, 32, 32)
@@ -31,7 +32,8 @@ class TestTorchData:
         assert target["boxes"].shape[1] == 4
         assert (target["boxes"] <= 32.0 + 1e-5).all()  # scaled from 64 to 32
 
-    def test_flip_preserves_box_extents(self, shapes):
+    @staticmethod
+    def test_flip_preserves_box_extents(shapes):
         ds = DetectionTorchDataset(shapes, image_size=64, augment=True, flip_probability=1.0)
         plain = DetectionTorchDataset(shapes, image_size=64)
         _, flipped = ds[0]
@@ -43,7 +45,8 @@ class TestTorchData:
             flipped["boxes"][:, 0], 64 - original["boxes"][:, 2], atol=1e-4
         )
 
-    def test_collate(self, shapes):
+    @staticmethod
+    def test_collate(shapes):
         ds = DetectionTorchDataset(shapes, image_size=32)
         images, targets = detection_collate([ds[0], ds[1]])
         assert images.shape == (2, 3, 32, 32)
@@ -51,7 +54,8 @@ class TestTorchData:
 
 
 class TestSchedule:
-    def test_warmup_then_cosine(self):
+    @staticmethod
+    def test_warmup_then_cosine():
         kwargs = {"warmup_steps": 10, "total_steps": 100}
         assert warmup_cosine_lr(0, **kwargs) == pytest.approx(0.1)
         assert warmup_cosine_lr(9, **kwargs) == pytest.approx(1.0)
@@ -62,7 +66,8 @@ class TestSchedule:
 
 
 class TestEMA:
-    def test_tracks_toward_model(self):
+    @staticmethod
+    def test_tracks_toward_model():
         model = torch.nn.Linear(4, 4, bias=False)
         ema = ModelEMA(model, decay=0.5, warmup_updates=1)
         with torch.no_grad():
@@ -72,7 +77,8 @@ class TestEMA:
         distance = (ema.module.weight - 1.0).abs().max().item()
         assert distance < 0.05
 
-    def test_state_roundtrip(self):
+    @staticmethod
+    def test_state_roundtrip():
         model = torch.nn.Linear(2, 2)
         ema = ModelEMA(model)
         ema.update(model)
@@ -84,7 +90,8 @@ class TestEMA:
 
 
 class TestCheckpoints:
-    def test_save_load_and_best_tracking(self, tmp_path):
+    @staticmethod
+    def test_save_load_and_best_tracking(tmp_path):
         model = torch.nn.Linear(3, 3)
         manager = CheckpointManager(tmp_path / "ckpt")
         manager.save(model, epoch=0, metric=0.1)
@@ -95,7 +102,8 @@ class TestCheckpoints:
         best = manager.load(tmp_path / "ckpt" / "best.pt")
         assert best["epoch"] == 1 and best["metric"] == pytest.approx(0.3)
 
-    def test_missing_checkpoint_raises(self, tmp_path):
+    @staticmethod
+    def test_missing_checkpoint_raises(tmp_path):
         from lofop.core.exceptions import LofopError
 
         with pytest.raises(LofopError):
@@ -103,31 +111,34 @@ class TestCheckpoints:
 
 
 class TestEvaluator:
-    def targets(self):
+    @staticmethod
+    def targets():
         return [{
             "boxes": torch.tensor([[10.0, 10.0, 50.0, 50.0], [60.0, 60.0, 90.0, 90.0]]),
             "labels": torch.tensor([0, 1]),
         }]
 
-    def test_perfect_predictions_score_one(self):
+    @staticmethod
+    def test_perfect_predictions_score_one():
         predictions = [{
-            "boxes": self.targets()[0]["boxes"].clone(),
+            "boxes": TestEvaluator.targets()[0]["boxes"].clone(),
             "scores": torch.tensor([0.9, 0.8]),
             "labels": torch.tensor([0, 1]),
         }]
-        metrics = evaluate_detections(predictions, self.targets())
+        metrics = evaluate_detections(predictions, TestEvaluator.targets())
         assert metrics.map50 == pytest.approx(1.0, abs=0.01)
         assert metrics.map50_95 == pytest.approx(1.0, abs=0.01)
         assert metrics.precision == pytest.approx(1.0)
         assert metrics.recall == pytest.approx(1.0)
 
-    def test_missing_object_halves_recall(self):
+    @staticmethod
+    def test_missing_object_halves_recall():
         predictions = [{
             "boxes": torch.tensor([[10.0, 10.0, 50.0, 50.0]]),
             "scores": torch.tensor([0.9]),
             "labels": torch.tensor([0]),
         }]
-        metrics = evaluate_detections(predictions, self.targets())
+        metrics = evaluate_detections(predictions, TestEvaluator.targets())
         assert metrics.recall == pytest.approx(0.5)
         assert metrics.precision == pytest.approx(1.0)
 

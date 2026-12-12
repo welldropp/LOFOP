@@ -63,7 +63,7 @@ class RidgeNet(nn.Module):
     @property
     def out_channels(self) -> tuple[int, int, int]:
         """Channels of the returned C3/C4/C5 maps."""
-        return self.widths[1:]
+        return self.widths[1], self.widths[2], self.widths[3]
 
     def forward(self, x: Tensor) -> list[Tensor]:
         x = self.stem(x)

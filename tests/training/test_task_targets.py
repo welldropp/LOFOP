@@ -27,7 +27,8 @@ def tiny_dataset(tmp_path, *, with_polygons=False, with_keypoints=False, images=
 
 
 class TestMaskTargets:
-    def test_polygon_rasterized_at_quarter_resolution(self, tmp_path):
+    @staticmethod
+    def test_polygon_rasterized_at_quarter_resolution(tmp_path):
         ds = DetectionTorchDataset(
             tiny_dataset(tmp_path, with_polygons=True), image_size=64, include_masks=True
         )
@@ -37,7 +38,8 @@ class TestMaskTargets:
         # Polygon covers pixels 4..24 of 32 -> mask cells ~2..12 of 16.
         assert masks[0, 8, 8] == 1.0 and masks[0, 0, 0] == 0.0
 
-    def test_box_fallback_when_no_polygons(self, tmp_path):
+    @staticmethod
+    def test_box_fallback_when_no_polygons(tmp_path):
         ds = DetectionTorchDataset(
             tiny_dataset(tmp_path), image_size=64, include_masks=True
         )
@@ -45,7 +47,8 @@ class TestMaskTargets:
         assert target["masks"].shape == (1, 16, 16)
         assert target["masks"].sum() > 0
 
-    def test_flip_flips_masks_with_boxes(self, tmp_path):
+    @staticmethod
+    def test_flip_flips_masks_with_boxes(tmp_path):
         ds = DetectionTorchDataset(
             tiny_dataset(tmp_path, with_polygons=True), image_size=64,
             augment=True, flip_probability=1.0, include_masks=True,
@@ -61,7 +64,8 @@ class TestMaskTargets:
 
 
 class TestKeypointTargets:
-    def test_scaled_to_image_size(self, tmp_path):
+    @staticmethod
+    def test_scaled_to_image_size(tmp_path):
         ds = DetectionTorchDataset(
             tiny_dataset(tmp_path, with_keypoints=True), image_size=64,
             include_keypoints=True,
@@ -72,7 +76,8 @@ class TestKeypointTargets:
         assert kp[0, 0].tolist() == [16.0, 16.0, 2.0]  # 8 * (64/32)
         assert kp[0, 2, 2] == 0.0  # unlabeled keypoint preserved
 
-    def test_flip_disabled_for_keypoints(self, tmp_path):
+    @staticmethod
+    def test_flip_disabled_for_keypoints(tmp_path):
         ds = DetectionTorchDataset(
             tiny_dataset(tmp_path, with_keypoints=True), image_size=64,
             augment=True, flip_probability=1.0, include_keypoints=True,
@@ -80,13 +85,15 @@ class TestKeypointTargets:
         _, target = ds[0]
         assert target["boxes"][0][0] == pytest.approx(8.0)  # unflipped
 
-    def test_strong_augment_rejected_with_extras(self, tmp_path):
+    @staticmethod
+    def test_strong_augment_rejected_with_extras(tmp_path):
         with pytest.raises(DataError):
             DetectionTorchDataset(
                 tiny_dataset(tmp_path), strong_augment=True, include_masks=True
             )
 
-    def test_default_path_unchanged(self, tmp_path):
+    @staticmethod
+    def test_default_path_unchanged(tmp_path):
         _, target = DetectionTorchDataset(tiny_dataset(tmp_path), image_size=64)[0]
         assert sorted(target) == ["boxes", "labels"]
 

@@ -43,7 +43,6 @@ if str(REPO_ROOT) not in sys.path:
 
 import torch  # noqa: E402
 
-import lofop.models  # noqa: E402, F401
 from lofop.core.config import Config  # noqa: E402
 from lofop.data.synthetic import generate_shapes_dataset  # noqa: E402
 from lofop.models.losses import pairwise_iou  # noqa: E402

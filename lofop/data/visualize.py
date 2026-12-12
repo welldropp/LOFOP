@@ -70,7 +70,7 @@ def render_sample(dataset: Dataset, sample: Sample, *, width: int = 3) -> Image.
     boxes = [ann.bbox for ann in sample.annotations]
     labels = [ann.category_id for ann in sample.annotations]
     names = {cat.id: cat.name for cat in dataset.categories}
-    captions = _CategoryNames(names)
+    captions = list(map(_CategoryNames(names).__getitem__, range(max(labels, default=-1) + 1)))
     return draw_boxes(image, boxes, labels=labels, class_names=captions, width=width)
 
 
@@ -135,5 +135,5 @@ def _text_color(background: str) -> str:
     return "#000000" if luminance > 140 else "#ffffff"
 
 
-def _default_font() -> ImageFont.ImageFont:
+def _default_font() -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     return ImageFont.load_default()

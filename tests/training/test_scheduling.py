@@ -17,11 +17,13 @@ def _optimizer(lr=1.0):
 
 
 class TestSchedulers:
-    def test_all_registered(self):
+    @staticmethod
+    def test_all_registered():
         for name in ("warmup_cosine", "warmup_linear", "constant", "step"):
             assert name in SCHEDULERS
 
-    def test_warmup_cosine_matches_legacy_multiplier(self):
+    @staticmethod
+    def test_warmup_cosine_matches_legacy_multiplier():
         # The registered default must reproduce the historical schedule.
         opt = _optimizer()
         sched = warmup_cosine(opt, warmup_steps=2, total_steps=10)
@@ -34,21 +36,24 @@ class TestSchedulers:
         ]
         assert got == pytest.approx(expected)
 
-    def test_warmup_ramps_up(self):
+    @staticmethod
+    def test_warmup_ramps_up():
         opt = _optimizer()
         sched = build_scheduler("warmup_linear", opt, warmup_steps=4, total_steps=20)
         first = opt.param_groups[0]["lr"]
         sched.step()
         assert opt.param_groups[0]["lr"] > first  # still warming up
 
-    def test_constant_holds_peak_after_warmup(self):
+    @staticmethod
+    def test_constant_holds_peak_after_warmup():
         opt = _optimizer(lr=0.5)
         sched = build_scheduler("constant", opt, warmup_steps=1, total_steps=10)
         sched.step()  # past warmup
         sched.step()
         assert opt.param_groups[0]["lr"] == pytest.approx(0.5)
 
-    def test_step_decay_drops_at_milestone(self):
+    @staticmethod
+    def test_step_decay_drops_at_milestone():
         opt = _optimizer(lr=1.0)
         sched = build_scheduler(
             "step", opt, warmup_steps=0, total_steps=10, gamma=0.1, milestones=[0.5],
@@ -59,7 +64,8 @@ class TestSchedulers:
 
 
 class TestEarlyStopping:
-    def test_stops_when_no_improvement(self, tmp_path):
+    @staticmethod
+    def test_stops_when_no_improvement(tmp_path):
         from lofop.data.synthetic import generate_shapes_dataset
         from lofop.models import ApexHead, DeltaFusion, LofopDetect, RidgeNet
         from lofop.training import DetectionTorchDataset, Trainer
@@ -97,7 +103,8 @@ class TestEarlyStopping:
 
 
 class TestTensorBoardHook:
-    def test_logs_scalars(self, tmp_path):
+    @staticmethod
+    def test_logs_scalars(tmp_path):
         pytest.importorskip("torch.utils.tensorboard")
         from lofop.training import attach_tensorboard
 

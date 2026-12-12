@@ -14,7 +14,8 @@ def manager():
 
 
 class TestProgrammaticPlugins:
-    def test_add_and_activate(self, manager):
+    @staticmethod
+    def test_add_and_activate(manager):
         calls = []
 
         def setup(context):
@@ -33,21 +34,25 @@ class TestProgrammaticPlugins:
         manager.activate("tiny-nets")  # idempotent
         assert calls == [1]
 
-    def test_duplicate_name_rejected_unless_override(self, manager):
+    @staticmethod
+    def test_duplicate_name_rejected_unless_override(manager):
         manager.add("p", lambda ctx: None)
         with pytest.raises(PluginError):
             manager.add("p", lambda ctx: None)
         manager.add("p", lambda ctx: None, override=True)
 
-    def test_non_callable_setup_rejected(self, manager):
+    @staticmethod
+    def test_non_callable_setup_rejected(manager):
         with pytest.raises(PluginError):
             manager.add("p", 42)
 
-    def test_unknown_plugin(self, manager):
+    @staticmethod
+    def test_unknown_plugin(manager):
         with pytest.raises(PluginError, match="Unknown plugin"):
             manager.activate("ghost")
 
-    def test_setup_failure_wrapped(self, manager):
+    @staticmethod
+    def test_setup_failure_wrapped(manager):
         def setup(context):
             raise RuntimeError("bad wiring")
 
@@ -56,7 +61,8 @@ class TestProgrammaticPlugins:
             manager.activate("broken")
         assert not manager.is_active("broken")
 
-    def test_activate_all(self, manager):
+    @staticmethod
+    def test_activate_all(manager):
         order = []
         manager.add("b", lambda ctx: order.append("b"))
         manager.add("a", lambda ctx: order.append("a"))
