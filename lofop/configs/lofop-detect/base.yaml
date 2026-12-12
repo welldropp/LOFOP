@@ -1,5 +1,8 @@
-# Shared settings for the LOFOP-Detect family. Size variants extend this file
-# and override widths/depths only -- the architecture is identical.
+# Shared settings for the LOFOP-Detect v2 family (LOFOP 1.3+): RidgeNetV2 or
+# SwiftNetV2 backbone, DeltaFusionV2 neck (SPPF + weighted fusion), and the
+# ApexHead with distribution regression (reg_max 16) trained with
+# focal + CIoU + DFL losses. Size variants override widths/depths only.
+# The 1.2 architecture lives on in base-v1.yaml and the *-v1.yaml variants.
 num_classes: 80
 
 model:
@@ -7,13 +10,16 @@ model:
   score_threshold: 0.05
   nms_iou: 0.6
   max_detections: 300
+  box_loss: ciou
+  box_weight: 2.0
+  dfl_weight: 0.5
   backbone:
-    type: backbone/RidgeNet
-    expansion: 2.0
+    type: backbone/RidgeNetV2
   neck:
-    type: neck/DeltaFusion
+    type: neck/DeltaFusionV2
   head:
     type: head/ApexHead
     num_classes: ${num_classes}
     strides: [8, 16, 32]
     num_convs: 2
+    reg_max: 16

@@ -1,10 +1,11 @@
-# LOFOP-Detect nano: edge-first variant.
+# LOFOP-Detect nano: edge-first variant. Measured 1.79M parameters at 80
+# classes.
 extends: [base.yaml]
 
 model:
   backbone:
-    widths: [32, 64, 128, 256]
-    depths: [1, 1, 2, 1]
+    base_width: 32              # stage widths 32 / 64 / 128 / 256
+    depths: [1, 2, 3, 1]
   neck:
     in_channels: [64, 128, 256]
     width: 64

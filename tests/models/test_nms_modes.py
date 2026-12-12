@@ -65,11 +65,17 @@ class TestNmsModes:
         model = build(nms_mode="soft")
         greedy = build(nms_mode="greedy")
         greedy.load_state_dict(model.state_dict())
+        # Soft decays every overlapping score a little (Gaussian), so near the
+        # threshold it can drop a box greedy keeps; a negligible threshold
+        # isolates the property under test.
+        model.score_threshold = greedy.score_threshold = 1e-4
         images = torch.rand(1, 3, 64, 64)
         [soft] = model.predict(images)
         [base] = greedy.predict(images)
-        # Soft keeps at least as many detections as greedy on the same input.
+        # Soft keeps at least as many detections as greedy on the same input,
+        # and never raises a score.
         assert soft["boxes"].shape[0] >= base["boxes"].shape[0]
+        assert soft["scores"].max() <= base["scores"].max() + 1e-6
 
     @staticmethod
     def test_task_variants_inherit_modes():

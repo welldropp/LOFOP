@@ -5,5 +5,5 @@ model:
   type: model/LofopSegment
   mask_head:
     type: head/StencilHead
-    width: 192
+    width: 160
     num_prototypes: 16

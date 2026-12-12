@@ -2,9 +2,11 @@
 
 Requires PyTorch (install with ``pip install lofop[models]``); the rest of
 the framework stays importable without it. Importing this package registers
-``backbone/RidgeNet``, ``neck/DeltaFusion``, ``head/ApexHead``,
-``head/StencilHead``, ``head/VertexHead``, ``model/LofopDetect``,
-``model/LofopSegment``, and ``model/LofopPose``.
+``backbone/RidgeNet``, ``backbone/RidgeNetV2``, ``backbone/SwiftNet``,
+``backbone/SwiftNetV2``, ``neck/DeltaFusion``, ``neck/DeltaFusionV2``,
+``head/ApexHead``, ``head/StencilHead``, ``head/VertexHead``,
+``head/SlateHead``, ``model/LofopDetect``, ``model/LofopSegment``,
+``model/LofopPose`` and ``model/LofopQuery``.
 Design document: docs/lofop-detect.md.
 """
 
@@ -18,13 +20,28 @@ except ModuleNotFoundError as exc:
     raise missing_dependency("PyTorch", "models", feature="lofop.models") from exc
 
 from lofop.models.assigner import DynamicTopKAssigner
-from lofop.models.backbone import RidgeNet
+from lofop.models.backbone import RidgeNet, RidgeNetV2, structured_widths
+from lofop.models.blocks import FusedMBConv, NeXtBlock, fuse_conv_bn, fuse_modules
 from lofop.models.detector import LofopDetect
-from lofop.models.head import ApexHead
-from lofop.models.losses import giou_loss, pairwise_iou, sigmoid_focal_loss
+from lofop.models.head import ApexHead, HeadOutputs
+from lofop.models.losses import (
+    ciou_loss,
+    dfl_loss,
+    giou_loss,
+    pairwise_iou,
+    sigmoid_focal_loss,
+)
 from lofop.models.matcher import PivotMatcher
-from lofop.models.mobile_backbone import InvertedResidual, SwiftNet
-from lofop.models.neck import DeltaFusion
+from lofop.models.mobile_backbone import (
+    HardInvertedResidual,
+    InvertedResidual,
+    ShuffleUnit,
+    SwiftNet,
+    SwiftNetV2,
+    channel_shuffle,
+    shuffle_index,
+)
+from lofop.models.neck import DeltaFusion, DeltaFusionV2
 from lofop.models.pose_head import VertexHead
 from lofop.models.poser import LofopPose
 from lofop.models.query_detector import LofopQuery
@@ -34,10 +51,23 @@ from lofop.models.segmenter import LofopSegment
 
 __all__ = [
     "RidgeNet",
+    "RidgeNetV2",
+    "structured_widths",
     "SwiftNet",
+    "SwiftNetV2",
     "InvertedResidual",
+    "HardInvertedResidual",
+    "ShuffleUnit",
+    "channel_shuffle",
+    "shuffle_index",
+    "FusedMBConv",
+    "NeXtBlock",
+    "fuse_conv_bn",
+    "fuse_modules",
     "DeltaFusion",
+    "DeltaFusionV2",
     "ApexHead",
+    "HeadOutputs",
     "StencilHead",
     "VertexHead",
     "SlateHead",
@@ -49,5 +79,7 @@ __all__ = [
     "PivotMatcher",
     "sigmoid_focal_loss",
     "giou_loss",
+    "ciou_loss",
+    "dfl_loss",
     "pairwise_iou",
 ]

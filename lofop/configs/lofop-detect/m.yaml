@@ -1,0 +1,13 @@
+# LOFOP-Detect medium: the balanced GPU variant. Measured 11.00M parameters
+# at 80 classes.
+extends: [base.yaml]
+
+model:
+  backbone:
+    base_width: 64              # stage widths 64 / 128 / 256 / 512
+    depths: [2, 3, 6, 2]
+  neck:
+    in_channels: [128, 256, 512]
+    width: 128
+  head:
+    width: 128

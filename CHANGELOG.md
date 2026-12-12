@@ -6,7 +6,83 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **LOFOP-Detect v2 architecture**, now the default for `n`, `s`, `ex`,
+  `mb-n`, `mb-s` and the seg/pose variants:
+  - `backbone/RidgeNetV2`: a 4x4 patchify stem, Fused-MBConv stages at
+    strides 4/8 and NeXt-block stages (7x7 depthwise, layer scale) at
+    strides 16/32, with structured geometric widths.
+  - `backbone/SwiftNetV2`: channel-split shuffle units (shuffle exported as
+    one ONNX `Gather`) and hard-swish inverted residuals with hard
+    squeeze-excite, for the `mb-*` edge variants.
+  - `neck/DeltaFusionV2`: SPPF on C5, `PulseAttention` on stride 32, and
+    BiFPN-style learnable normalized fusion weights.
+  - `ApexHead(reg_max=16)`: decoupled classification and regression towers
+    (`cls_width`, `reg_width`) and distribution-based box regression.
+    `reg_max=0`, the default, is the v1 head with unchanged state-dict keys.
+  - `lofop.models.ciou_loss` and `lofop.models.dfl_loss`. `LofopDetect`
+    takes `box_loss="giou"|"ciou"` and `dfl_weight`, and reports a `dfl`
+    term when the head regresses distributions.
+- New variant **`m`** (`lofop-detect-m`, 11.0M parameters). The family is
+  `mb-n` 0.91M, `mb-s` 3.46M, `n` 1.79M, `s` 5.12M, `m` 11.00M and `ex`
+  21.69M.
+- `LofopDetect.fuse()`, `LofopQueryDetect.fuse()` and `Detector.fuse()` fold
+  Conv2d + BatchNorm2d pairs (and the NeXt layer scale) in place for
+  deployment. Helpers: `lofop.models.fuse_conv_bn` and `fuse_modules`.
+- `Trainer` scaling options, all settable from a config's `training:`
+  section:
+  - `grad_accum_steps` for gradient accumulation. A short final group is
+    scaled by its own size, and the scheduler counts optimizer steps.
+  - Multi-GPU DDP under `torchrun`: a `DistributedSampler`, evaluation and
+    checkpoints on rank 0, and the early-stopping metric broadcast to every
+    rank.
+  - `sync_batchnorm`: SyncBatchNorm on multi-GPU CUDA, reverted when `fit()`
+    returns.
+  - `close_mosaic_epochs`, which turns mosaic off for the final epochs and
+    emits a `train.close_mosaic` event.
+  - `find_unused_parameters`.
+- `configs/train/coco.yaml`, a COCO recipe for one GPU or `torchrun`.
+- `python -m lofop` runs the CLI, so `torchrun -m lofop train ...` works.
+- `Detector.summary(input_size=None, depth=2)`: prints and returns a
+  Keras-style table of the model's submodules (class, output shapes,
+  parameters, trainable/frozen) from one dummy pass on the detector's
+  device. The footer gives total, trainable and non-trainable parameters,
+  estimated GFLOPs, and weight size at FP32 and INT8. The pass goes through
+  `predict`, so segmentation and pose heads are included. The structured
+  form is `lofop.utils.summarize_model` / `ModelSummary`.
+- `Detector.preview_batch(...)`: validates a dataset (warning on any issue),
+  builds the same `DetectionTorchDataset` that `train()` would, and renders
+  one augmented batch with its ground-truth boxes and class names (masks
+  and keypoints for task variants) as an image grid.
+- `Detector.predict(..., save=True, save_dir="runs/predict", show_labels=True,
+  show_conf=True)`: draws results (boxes, captions, masks, keypoints) onto
+  copies of the original images and writes them without ever overwriting a
+  file. The path is returned as the new `Detections.save_path` field.
+  Calls without `save=True` behave exactly as before.
+- `lofop.data.draw_masks`, `draw_keypoints` and `tile_images`;
+  `draw_boxes(show_labels=...)`; `lofop.training.tensor_to_image` (the
+  inverse of `image_to_tensor`, NumPy-free).
+- `count_flops` takes `(height, width)` sizes and a `forward=` callable, and
+  builds its dummy input on the model's device (it was always created on
+  the CPU, which failed for CUDA models).
+- `lofop.ops.letterbox_geometry`, `nonempty_boxes` and `DEFAULT_PAD_VALUE`;
+  `lofop.training.torch_data.letterbox_image` / `letterbox_tensor`;
+  `lofop.runtime.Detector(pad_value=...)`.
+- `cpp/tests/parity_dump.cpp` (`lofop_parity_dump`, built with ONNX
+  Runtime), driven by the cross-path parity test.
+- `lofop.core.DependencyError` (a `LofopError` and an `ImportError`) and
+  `missing_dependency()`, the standard missing-extra error.
+- `scripts/check_version_sync.py` also checks `cpp/CMakeLists.txt` and
+  `lofop::kVersion`, so the C++ SDK version cannot drift again.
+- `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
+  to make `soft_nms` class-aware).
 ### Changed
+- **Migration: the default configs are now v2.** The LOFOP 1.2 models are
+  frozen as `-v1` configs (`n-v1`, `s-v1`, `ex-v1`, `mb-n-v1`, `mb-s-v1`,
+  `n-seg-v1`, ...; `base.yaml` became `base-v1.yaml`).
+  - Checkpoints store their config, so `Detector.load(path)` keeps working.
+  - Code that rebuilds an old checkpoint by name must use the `-v1` name.
+  - `ex-seg` and `ex-pose` now use width 160, to match the v2 `ex` neck.
 - **Training and PyTorch inference now letterbox**, with the same kernel as
   `lofop.runtime` and the C++ SDK. `DetectionTorchDataset` and
   `Detector.predict` used to stretch images to a square, so a model trained
@@ -25,6 +101,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `list(...)`.
 
 ### Fixed
+- DDP training reduced gradients outside the `DistributedDataParallel`
+  forward: the trainer called `model.module.compute_losses` directly, which
+  bypasses DDP's per-step bookkeeping, so gradient synchronization was not
+  guaranteed. The loss now runs through the wrapped module.
 - Letterbox parity is now exact rather than approximate. The Python
   fallback computed the scale in float64 where the C++ kernel uses float32,
   so some sizes got a different content extent: a 448x7 image at 416 px was
@@ -59,41 +139,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The numpy-blocking dependency-hygiene test used the
   `find_module`/`load_module` import protocol, which Python 3.12 dropped, so
   it failed on 3.12+. It now uses a `find_spec` finder.
-
-### Added
-- `Detector.summary(input_size=None, depth=2)`: prints and returns a
-  Keras-style table of the model's submodules (class, output shapes,
-  parameters, trainable/frozen) from one dummy pass on the detector's
-  device. The footer gives total, trainable and non-trainable parameters,
-  estimated GFLOPs, and weight size at FP32 and INT8. The pass goes through
-  `predict`, so segmentation and pose heads are included. The structured
-  form is `lofop.utils.summarize_model` / `ModelSummary`.
-- `Detector.preview_batch(...)`: validates a dataset (warning on any issue),
-  builds the same `DetectionTorchDataset` that `train()` would, and renders
-  one augmented batch with its ground-truth boxes and class names (masks
-  and keypoints for task variants) as an image grid.
-- `Detector.predict(..., save=True, save_dir="runs/predict", show_labels=True,
-  show_conf=True)`: draws results (boxes, captions, masks, keypoints) onto
-  copies of the original images and writes them without ever overwriting a
-  file. The path is returned as the new `Detections.save_path` field.
-  Calls without `save=True` behave exactly as before.
-- `lofop.data.draw_masks`, `draw_keypoints` and `tile_images`;
-  `draw_boxes(show_labels=...)`; `lofop.training.tensor_to_image` (the
-  inverse of `image_to_tensor`, NumPy-free).
-- `count_flops` takes `(height, width)` sizes and a `forward=` callable, and
-  builds its dummy input on the model's device (it was always created on
-  the CPU, which failed for CUDA models).
-- `lofop.ops.letterbox_geometry`, `nonempty_boxes` and `DEFAULT_PAD_VALUE`;
-  `lofop.training.torch_data.letterbox_image` / `letterbox_tensor`;
-  `lofop.runtime.Detector(pad_value=...)`.
-- `cpp/tests/parity_dump.cpp` (`lofop_parity_dump`, built with ONNX
-  Runtime), driven by the cross-path parity test.
-- `lofop.core.DependencyError` (a `LofopError` and an `ImportError`) and
-  `missing_dependency()`, the standard missing-extra error.
-- `scripts/check_version_sync.py` also checks `cpp/CMakeLists.txt` and
-  `lofop::kVersion`, so the C++ SDK version cannot drift again.
-- `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
-  to make `soft_nms` class-aware).
 
 ### Removed
 - `lofop.ops.boxes.CLASS_OFFSET`. A fixed offset cannot be precise in

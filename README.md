@@ -29,7 +29,8 @@ your first detection through tracking, NMS-free models, deployment and extending
   and torch-free visualization (`lofop dataset show` / `lofop.data.draw_boxes`).
 - **LOFOP-Detect** — an original anchor-free detector (RidgeNet backbone, DeltaFusion neck with
   attention only on the cheap stride-32 level, ApexHead with an IoU-quality branch, dynamic top-k
-  label assignment). Variants are pure config: `n` = 1.3M params, `s` = 3.8M, `ex` = 20.1M.
+  label assignment). Variants are pure config: `mb-n` 0.9M, `mb-s` 3.5M, `n` 1.8M, `s` 5.1M, `m` 11.0M, `ex` 21.7M
+  params (v2: RidgeNetV2/SwiftNetV2, DeltaFusionV2, CIoU + DFL); the 1.2 models stay as `*-v1`.
   Design + trade-offs: [`docs/lofop-detect.md`](docs/lofop-detect.md).
 - **Instance segmentation** — `lofop-detect-{n,s,ex}-seg`: a prototype-based mask branch
   (StencilHead) on the same detector; trains from COCO polygons through the same SDK/CLI and

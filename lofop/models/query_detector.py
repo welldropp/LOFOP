@@ -25,6 +25,7 @@ import torch
 from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
+from lofop.models.blocks import fuse_modules
 from lofop.models.matcher import PivotMatcher
 from lofop.models.query_head import SlateHead, slate_losses
 from lofop.registries import MODELS
@@ -115,6 +116,11 @@ class LofopQuery(nn.Module):
             box_weight=self.box_weight,
             giou_weight=self.giou_weight,
         )
+
+    def fuse(self) -> LofopQuery:
+        """Fold Conv2d + BatchNorm2d pairs in place (eval mode, inference only)."""
+        fuse_modules(self)
+        return self
 
     def optimize_for_inference(self) -> LofopQuery:
         """Switch to eval mode and channels_last memory format, in place."""

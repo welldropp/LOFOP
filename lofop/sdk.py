@@ -56,11 +56,12 @@ from lofop.training.torch_data import letterbox_image, letterbox_tensor, tensor_
 
 _CONFIG_DIR = Path(__file__).resolve().parent / "configs" / "lofop-detect"
 _VARIANTS = (
-    "n", "s", "ex",
+    "mb-n", "mb-s", "n", "s", "m", "ex",
     "n-seg", "s-seg", "ex-seg",
     "n-pose", "s-pose", "ex-pose",
-    "q-n", "q-s",
-    "mb-n", "mb-s", "mbq-n",
+    "q-n", "q-s", "mbq-n",
+    "mb-n-v1", "mb-s-v1", "n-v1", "s-v1", "ex-v1",
+    "n-seg-v1", "s-seg-v1", "ex-seg-v1", "n-pose-v1", "s-pose-v1", "ex-pose-v1",
 )
 
 # Every model the SDK can drive. LofopQuery is not a LofopDetect subclass --
@@ -165,10 +166,13 @@ class Detector:
     Args:
         model: What to build. One of:
 
-            * a variant name -- detection ``"lofop-detect-n" | "s" | "ex"``,
-              segmentation ``"lofop-detect-n-seg" | "s-seg" | "ex-seg"``, or
-              pose ``"lofop-detect-n-pose" | "s-pose" | "ex-pose"``
-              (with or without the ``lofop-detect-`` prefix);
+            * a variant name -- detection ``"lofop-detect-mb-n" | "mb-s" |
+              "n" | "s" | "m" | "ex"``, segmentation ``"n-seg" | "s-seg" |
+              "ex-seg"``, pose ``"n-pose" | "s-pose" | "ex-pose"``, NMS-free
+              ``"q-n" | "q-s" | "mbq-n"`` (with or without the
+              ``lofop-detect-`` prefix). Append ``-v1`` (``"s-v1"``,
+              ``"n-seg-v1"``, ...) for the LOFOP 1.2 architecture, which
+              checkpoints trained before 1.3 need;
             * a path to a model config YAML;
             * a :class:`~lofop.core.config.Config`/dict with a ``model`` spec;
             * an already-built :class:`~lofop.models.LofopDetect` module.
@@ -673,6 +677,17 @@ class Detector:
         return path
 
     # -- introspection -------------------------------------------------------
+
+    def fuse(self) -> Detector:
+        """Fold every Conv2d + BatchNorm2d pair into one convolution, in place.
+
+        Fewer layers and no normalization pass at inference, with outputs equal
+        to the unfused model up to float32 rounding. Leaves the model in eval
+        mode and is meant for inference and export: train, then fuse. Returns
+        ``self`` so it chains (``Detector(...).fuse().export("m.onnx")``).
+        """
+        self.model.fuse()
+        return self
 
     def optimize(self) -> Detector:
         """Apply CPU inference optimizations (channels_last); see

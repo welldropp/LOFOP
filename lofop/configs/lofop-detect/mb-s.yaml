@@ -1,11 +1,12 @@
-# SwiftNet small: wider inverted-residual backbone on the dense ApexHead.
+# SwiftNetV2 small: the wider edge variant. Measured 3.46M parameters at 80
+# classes.
 extends: [base.yaml]
 
 model:
   backbone:
-    type: backbone/SwiftNet
+    type: backbone/SwiftNetV2
     widths: [32, 64, 128, 256]
-    depths: [2, 3, 4, 2]
+    depths: [2, 4, 4, 2]
     expansion: 4.0
   neck:
     in_channels: [64, 128, 256]

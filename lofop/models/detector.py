@@ -16,8 +16,9 @@ from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
 from lofop.models.assigner import DynamicTopKAssigner
+from lofop.models.blocks import fuse_modules
 from lofop.models.head import ApexHead
-from lofop.models.losses import giou_loss, sigmoid_focal_loss
+from lofop.models.losses import ciou_loss, dfl_loss, giou_loss, sigmoid_focal_loss
 from lofop.ops import nms, soft_nms
 from lofop.registries import MODELS
 
@@ -62,7 +63,10 @@ class LofopDetect(nn.Module):
             built ``backbone/RidgeNet`` spec).
         neck: Fusion module mapping those to ``[P3, P4, P5]``.
         head: Dense prediction head (an :class:`ApexHead`).
-        box_weight: Weight of the GIoU loss term.
+        box_weight: Weight of the box (IoU-family) loss term.
+        box_loss: ``"giou"`` (v1 default) or ``"ciou"`` (Complete IoU, v2).
+        dfl_weight: Weight of the Distribution Focal Loss term; used when the
+            head regresses distributions (``reg_max > 0``).
         score_threshold: Minimum score for a detection at inference.
         nms_iou: IoU threshold for class-aware NMS.
         max_detections: Detections kept per image after NMS.
@@ -76,6 +80,7 @@ class LofopDetect(nn.Module):
     """
 
     _NMS_MODES = ("greedy", "soft", "free")
+    _BOX_LOSSES = {"giou": giou_loss, "ciou": ciou_loss}
 
     def __init__(
         self,
@@ -83,6 +88,8 @@ class LofopDetect(nn.Module):
         neck: nn.Module,
         head: ApexHead,
         box_weight: float = 2.0,
+        box_loss: str = "giou",
+        dfl_weight: float = 0.5,
         score_threshold: float = 0.05,
         nms_iou: float = 0.6,
         max_detections: int = 300,
@@ -97,11 +104,17 @@ class LofopDetect(nn.Module):
             raise ModelError(
                 "Unknown nms_mode", context={"got": nms_mode, "known": list(self._NMS_MODES)}
             )
+        if box_loss not in self._BOX_LOSSES:
+            raise ModelError(
+                "Unknown box_loss", context={"got": box_loss, "known": list(self._BOX_LOSSES)}
+            )
         self.backbone = backbone
         self.neck = neck
         self.head = head
         self.assigner = DynamicTopKAssigner()
         self.box_weight = box_weight
+        self.box_loss = box_loss
+        self.dfl_weight = dfl_weight
         self.score_threshold = score_threshold
         self.nms_iou = nms_iou
         self.max_detections = max_detections
@@ -140,7 +153,8 @@ class LofopDetect(nn.Module):
 
         Returns:
             ``{"cls": ..., "box": ..., "quality": ..., "total": ...}`` scalar
-            tensors (box/quality are zero when the batch has no objects).
+            tensors (box/quality are zero when the batch has no objects),
+            plus ``"dfl"`` when the head regresses distributions.
         """
         outputs = self.forward(images)
         losses, _ = self._detection_losses(outputs, images, targets)
@@ -162,9 +176,15 @@ class LofopDetect(nn.Module):
         cls_out, box_out, quality_out = outputs
         points, strides = self.head.level_points(cls_out)
         cls, box, quality = self._flatten(cls_out, box_out, quality_out)
+        box_logits = getattr(outputs, "box_logits", None)
+        bins = self.head.reg_max + 1
+        if box_logits is not None:
+            box_logits = flatten_levels(box_logits, 4 * bins)
+        box_loss = self._BOX_LOSSES[self.box_loss]
 
         total_cls = images.new_zeros(())
         total_box = images.new_zeros(())
+        total_dfl = images.new_zeros(())
         total_quality = images.new_zeros(())
         total_pos = 0
         aux: list[dict[str, Tensor]] = []
@@ -181,9 +201,17 @@ class LofopDetect(nn.Module):
             cls_targets = torch.zeros_like(cls[image_index])
             if positive.any():
                 cls_targets[positive, gt_labels[assigned[positive]]] = 1.0
-                total_box = total_box + giou_loss(
-                    decoded[positive], gt_boxes[assigned[positive]]
-                ).sum()
+                matched = gt_boxes[assigned[positive]]
+                total_box = total_box + box_loss(decoded[positive], matched).sum()
+                if box_logits is not None:
+                    # Target distances from each positive location to its
+                    # GT edges, in stride units (the distribution's bins).
+                    centre = points[positive]
+                    edges = torch.cat([centre - matched[:, :2], matched[:, 2:] - centre], dim=1)
+                    total_dfl = total_dfl + dfl_loss(
+                        box_logits[image_index][positive].reshape(-1, 4, bins),
+                        edges / strides[positive].unsqueeze(1),
+                    ).sum()
                 total_pos += int(positive.sum())
             # Quality on positives: plain BCE against assigned IoU (full
             # weight -- this drives the localization-quality estimate).
@@ -216,7 +244,23 @@ class LofopDetect(nn.Module):
             "quality": total_quality / norm,
         }
         losses["total"] = losses["cls"] + losses["box"] + losses["quality"]
+        if box_logits is not None:
+            losses["dfl"] = self.dfl_weight * total_dfl / norm
+            losses["total"] = losses["total"] + losses["dfl"]
         return losses, aux
+
+    def fuse(self) -> LofopDetect:
+        """Fold every Conv2d + BatchNorm2d pair into one convolution, in place.
+
+        Works for v1 and v2 components alike (see
+        :func:`lofop.models.blocks.fuse_modules`). Switches to eval mode: the
+        fused weights bake in the batch-norm running statistics, so a fused
+        model is for inference and export only -- fusing before training, or
+        loading an unfused checkpoint into it, is not supported. Outputs match
+        the unfused model to float32 rounding.
+        """
+        fuse_modules(self)
+        return self
 
     def optimize_for_inference(self) -> LofopDetect:
         """Switch to eval mode and channels_last memory format, in place.

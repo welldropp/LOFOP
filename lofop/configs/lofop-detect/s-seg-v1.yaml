@@ -1,0 +1,10 @@
+# LOFOP-Detect s + instance segmentation (StencilHead prototypes).
+# v1 (LOFOP 1.2) architecture, frozen so existing checkpoints keep loading.
+extends: [s-v1.yaml]
+
+model:
+  type: model/LofopSegment
+  mask_head:
+    type: head/StencilHead
+    width: 96
+    num_prototypes: 16

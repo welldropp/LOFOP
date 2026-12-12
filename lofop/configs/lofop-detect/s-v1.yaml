@@ -1,0 +1,13 @@
+# LOFOP-Detect small: the reference variant of the model family.
+# v1 (LOFOP 1.2) architecture, frozen so existing checkpoints keep loading.
+extends: [base-v1.yaml]
+
+model:
+  backbone:
+    widths: [48, 96, 192, 384]
+    depths: [1, 2, 4, 2]
+  neck:
+    in_channels: [96, 192, 384]
+    width: 96
+  head:
+    width: 96
