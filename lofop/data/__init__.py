@@ -11,7 +11,14 @@ from lofop.data.formats import FORMATS, DatasetAdapter
 from lofop.data.manager import convert_dataset, get_adapter, load_dataset, save_dataset
 from lofop.data.statistics import DatasetStats, compute_stats
 from lofop.data.validator import Issue, Severity, ValidationReport, validate_dataset
-from lofop.data.visualize import draw_boxes, render_sample, visualize_dataset
+from lofop.data.visualize import (
+    draw_boxes,
+    draw_keypoints,
+    draw_masks,
+    render_sample,
+    tile_images,
+    visualize_dataset,
+)
 
 __all__ = [
     "BoxAnnotation",
@@ -31,6 +38,9 @@ __all__ = [
     "compute_stats",
     "DatasetStats",
     "draw_boxes",
+    "draw_masks",
+    "draw_keypoints",
+    "tile_images",
     "render_sample",
     "visualize_dataset",
 ]

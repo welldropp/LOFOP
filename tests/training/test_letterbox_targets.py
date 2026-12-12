@@ -12,6 +12,7 @@ torch = pytest.importorskip("torch")
 
 from PIL import Image  # noqa: E402
 
+from lofop.core.exceptions import DataError  # noqa: E402
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample  # noqa: E402
 from lofop.ops.preprocess import DEFAULT_PAD_VALUE, letterbox  # noqa: E402
 from lofop.training import torch_data  # noqa: E402
@@ -109,3 +110,27 @@ class TestTensorLetterbox:
         with Image.open(path) as handle:
             out, meta = letterbox_image(handle, SIZE)
         assert out.shape == (3, SIZE, SIZE) and meta.pad_top == 16.0
+
+
+class TestTensorToImage:
+    @staticmethod
+    def test_round_trips_an_rgb_image():
+        image = Image.new("RGB", (7, 5))
+        image.putdata([(x * 30, y * 50, (x + y) * 10) for y in range(5) for x in range(7)])
+        back = torch_data.tensor_to_image(torch_data.image_to_tensor(image))
+        assert back.mode == "RGB" and back.tobytes() == image.tobytes()
+
+    @staticmethod
+    def test_masks_and_single_channel():
+        mask = torch.zeros((3, 4), dtype=torch.bool)
+        mask[1, 2] = True
+        image = torch_data.tensor_to_image(mask)
+        assert image.mode == "L" and image.size == (4, 3)
+        assert image.getpixel((2, 1)) == 255 and image.getpixel((0, 0)) == 0
+        gray = torch_data.tensor_to_image(torch.full((1, 1, 2, 2), 2.0))
+        assert gray.mode == "L" and gray.getpixel((0, 0)) == 255
+
+    @staticmethod
+    def test_rejects_other_shapes():
+        with pytest.raises(DataError):
+            torch_data.tensor_to_image(torch.zeros((2, 4, 4)))
