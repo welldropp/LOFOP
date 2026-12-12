@@ -21,6 +21,7 @@ lower-level API remains public for users who need more control. Requires the
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Union
 
@@ -40,6 +41,7 @@ from lofop.core.config import Config
 from lofop.core.exceptions import LofopError, ModelError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import Dataset
+from lofop.data.visualize import draw_boxes, draw_keypoints, draw_masks, tile_images
 from lofop.deploy.postprocess import Detections
 from lofop.models.detector import LofopDetect
 from lofop.models.query_detector import LofopQuery
@@ -50,7 +52,7 @@ from lofop.ops.preprocess import (
     unletterbox_boxes,
 )
 from lofop.registries import HUB
-from lofop.training.torch_data import letterbox_image, letterbox_tensor
+from lofop.training.torch_data import letterbox_image, letterbox_tensor, tensor_to_image
 
 _CONFIG_DIR = Path(__file__).resolve().parent / "configs" / "lofop-detect"
 _VARIANTS = (
@@ -85,6 +87,61 @@ def _resolve_model_spec(model: str | Path | Config | dict) -> Config:
             context={"variants": [f"lofop-detect-{v}" for v in _VARIANTS]},
         )
     return Config.load(path, resolve=False)
+
+
+def _source_image(source: ImageSource) -> Image.Image:
+    """The original-resolution RGB image behind one predict input."""
+    if isinstance(source, torch.Tensor):
+        return tensor_to_image(source).convert("RGB")
+    if isinstance(source, Image.Image):
+        return source.convert("RGB")
+    with Image.open(source) as image:
+        return image.convert("RGB")
+
+
+def _render_annotations(
+    image: Image.Image,
+    boxes: Sequence[Sequence[float]],
+    labels: Sequence[int],
+    *,
+    scores: Sequence[float] | None,
+    class_names: Sequence[str],
+    show_labels: bool = True,
+    masks: Sequence[Image.Image] | None = None,
+    keypoints: Sequence[Sequence[Sequence[float]]] | None = None,
+    visibility_threshold: float = 0.0,
+) -> Image.Image:
+    """Draw masks, then boxes and captions, then keypoints onto a copy of ``image``."""
+    if masks:
+        image = draw_masks(image, masks, labels=labels)
+    image = draw_boxes(
+        image, boxes, labels=labels, scores=scores, class_names=class_names,
+        width=max(1, round(max(image.size) / 320)), show_labels=show_labels,
+    )
+    if keypoints is not None and len(keypoints):
+        image = draw_keypoints(
+            image, keypoints, labels=labels, visibility_threshold=visibility_threshold,
+        )
+    return image
+
+
+def _write_new_file(image: Image.Image, directory: Path, stem: str, suffix: str) -> Path:
+    """Save under ``directory`` as ``stem``/``stem_<n>`` -- never replacing a file.
+
+    The exclusive-create open makes the no-overwrite rule hold even when
+    several processes write into the same directory.
+    """
+    fmt = "JPEG" if suffix == ".jpg" else "PNG"
+    for attempt in range(100_000):
+        path = directory / (f"{stem}{suffix}" if attempt == 0 else f"{stem}_{attempt}{suffix}")
+        try:
+            with path.open("xb") as handle:
+                image.save(handle, format=fmt, **({"quality": 95} if fmt == "JPEG" else {}))
+        except FileExistsError:
+            continue
+        return path
+    raise LofopError("No free file name for the rendered prediction",
+                     context={"directory": str(directory), "stem": stem})
 
 
 def load_checkpoint_state(path: str | Path) -> dict:
@@ -194,6 +251,10 @@ class Detector:
         source: ImageSource | Sequence[ImageSource],
         *,
         score_threshold: float | None = None,
+        save: bool = False,
+        save_dir: str | Path = "runs/predict",
+        show_labels: bool = True,
+        show_conf: bool = True,
     ) -> list[Detections]:
         """Detect objects; boxes come back in ORIGINAL image coordinates.
 
@@ -202,6 +263,16 @@ class Detector:
                 path, a PIL image, or a CHW/1xCHW float tensor in ``[0, 1]``.
             score_threshold: Override the model's confidence threshold for
                 this call only.
+            save: Also draw each result onto a copy of its original image
+                (boxes, plus masks and keypoints for segmentation and pose
+                models) and write it under ``save_dir``. The written path is
+                set as ``save_path`` on the returned detections.
+            save_dir: Output directory, created when missing. Files are named
+                after the source file (``image_<i>`` for in-memory images);
+                an existing file is never overwritten -- a numeric suffix is
+                added instead.
+            show_labels: Put class names in the drawn captions.
+            show_conf: Put confidence scores in the drawn captions.
 
         Returns:
             One :class:`~lofop.deploy.postprocess.Detections` per input image
@@ -217,7 +288,45 @@ class Detector:
             results = [self._predict_one(item) for item in items]
         finally:
             self.model.score_threshold = old_threshold
+        if save:
+            directory = Path(save_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            results = [
+                replace(result, save_path=self._save_prediction(
+                    item, index, result, directory,
+                    show_labels=show_labels, show_conf=show_conf,
+                ))
+                for index, (item, result) in enumerate(zip(items, results))
+            ]
         return results
+
+    def _save_prediction(
+        self,
+        source: ImageSource,
+        index: int,
+        result: Detections,
+        directory: Path,
+        *,
+        show_labels: bool,
+        show_conf: bool,
+    ) -> Path:
+        """Render one result on its original image and write it without overwriting."""
+        image = _source_image(source)
+        masks = None
+        if result.masks is not None and len(result.masks):
+            masks = [tensor_to_image(mask) for mask in result.masks]
+        rendered = _render_annotations(
+            image, result.boxes, result.labels,
+            scores=result.scores if show_conf else None,
+            class_names=self.class_names, show_labels=show_labels,
+            masks=masks, keypoints=result.keypoints,
+            # Predicted visibility is a probability; ground truth uses 0/1/2.
+            visibility_threshold=0.5,
+        )
+        path_like = source if isinstance(source, (str, Path)) else getattr(source, "filename", "")
+        stem = Path(path_like).stem if path_like else f"image_{index}"
+        suffix = ".jpg" if Path(str(path_like)).suffix.lower() in (".jpg", ".jpeg") else ".png"
+        return _write_new_file(rendered, directory, stem, suffix)
 
     def _predict_one(self, source: ImageSource) -> Detections:
         tensor, meta = self._load_image(source)
@@ -360,7 +469,6 @@ class Detector:
             when no validation data was provided.
         """
         from lofop.data import load_dataset
-        from lofop.models import LofopPose, LofopSegment
         from lofop.training import DetectionTorchDataset, Trainer
 
         if train_data is None:
@@ -372,12 +480,7 @@ class Detector:
             train_data = load_dataset(data_format, train_source, **kwargs)
             if val_source:
                 val_data = load_dataset(data_format, val_source, **kwargs)
-        # Task variants pull their extra supervision from the same canonical
-        # dataset: seg rasterizes polygons, pose scales keypoints.
-        extras = {
-            "include_masks": isinstance(self.model, LofopSegment),
-            "include_keypoints": isinstance(self.model, LofopPose),
-        }
+        extras = self._task_extras()
         train_ds = DetectionTorchDataset(
             train_data, image_size=self.image_size, augment=True,
             strong_augment=strong_augment, **extras,
@@ -395,6 +498,116 @@ class Detector:
         self.model.load_state_dict(trainer.ema.module.state_dict())
         self.model.to(self.device).eval()
         return metrics
+
+    def _task_extras(self) -> dict[str, bool]:
+        """Target extras for this model's task, for :class:`DetectionTorchDataset`.
+
+        Task variants pull their extra supervision from the same canonical
+        dataset: segmentation rasterizes polygons, pose scales keypoints.
+        """
+        from lofop.models import LofopPose, LofopSegment
+
+        return {
+            "include_masks": isinstance(self.model, LofopSegment),
+            "include_keypoints": isinstance(self.model, LofopPose),
+        }
+
+    def preview_batch(
+        self,
+        data_format: str = "coco",
+        source: str | Path | Dataset | None = None,
+        image_root: str | Path = "",
+        batch_size: int = 4,
+        strong_augment: bool = True,
+        output_path: str | Path = "runs/preview/batch_preview.png",
+    ) -> Path:
+        """Render one augmented training batch, with its targets, to an image grid.
+
+        Builds the same :class:`~lofop.training.DetectionTorchDataset` that
+        :meth:`train` would -- this detector's ``image_size``, letterbox and
+        task targets -- draws a random batch with its ground-truth boxes and
+        class names (plus masks for segmentation and keypoints for pose
+        models), and tiles the images into one picture. Use it to check
+        labels and augmentation before committing to a long run.
+
+        The dataset is validated first (:func:`lofop.data.validate_dataset`);
+        any issues are logged as a warning and the preview still renders
+        when it can.
+
+        Args:
+            data_format: Dataset format of ``source`` (``coco``/``yolo``/``voc``).
+            source: Annotation source for that format, or an already-loaded
+                canonical :class:`~lofop.data.Dataset`.
+            image_root: Directory the annotation's image paths are relative to.
+            batch_size: Images in the batch (capped at the dataset size).
+            strong_augment: Preview the strong recipe (mosaic + color jitter)
+                instead of the default flip-only one. Like :meth:`train`,
+                segmentation and pose models support only the default recipe.
+            output_path: Where the grid image is written; parent directories
+                are created and an existing file at this path is replaced.
+
+        Returns:
+            The path of the written image.
+        """
+        from torch.utils.data import DataLoader
+
+        from lofop.data import load_dataset, validate_dataset
+        from lofop.training import DetectionTorchDataset
+        from lofop.training.torch_data import detection_collate
+
+        if batch_size < 1:
+            raise LofopError("batch_size must be >= 1", context={"batch_size": batch_size})
+        if isinstance(source, Dataset):
+            dataset = source
+        elif source is None:
+            raise LofopError("preview_batch needs a source: an annotation path or a Dataset")
+        else:
+            kwargs = {"image_root": image_root} if image_root else {}
+            dataset = load_dataset(data_format, source, **kwargs)
+        report = validate_dataset(dataset)
+        if report.issues:
+            shown = "\n".join(f"  {issue}" for issue in report.issues[:10])
+            more = len(report.issues) - 10
+            if more > 0:
+                shown += f"\n  ... and {more} more"
+            logger.warning(
+                "Dataset check found issues -- fix them before training: %s\n%s",
+                report.summary(), shown,
+            )
+        torch_ds = DetectionTorchDataset(
+            dataset, image_size=self.image_size, augment=True,
+            strong_augment=strong_augment, **self._task_extras(),
+        )
+        if len(torch_ds) == 0:
+            raise LofopError("Dataset has no samples to preview",
+                             context={"dataset": dataset.name})
+        loader = DataLoader(
+            torch_ds, batch_size=min(batch_size, len(torch_ds)), shuffle=True,
+            collate_fn=detection_collate,
+        )
+        images, targets = next(iter(loader))
+        index_of = torch_ds.class_index
+        names_by_index = {index_of[c.id]: c.name for c in dataset.categories if c.id in index_of}
+        class_names = [names_by_index.get(i, str(i)) for i in range(len(index_of))]
+        size = self.image_size
+        tiles = []
+        for image, target in zip(images, targets):
+            masks = None
+            if "masks" in target and len(target["masks"]):
+                masks = [
+                    tensor_to_image(mask > 0.5).resize((size, size), Image.NEAREST)
+                    for mask in target["masks"]
+                ]
+            keypoints = target["keypoints"].tolist() if "keypoints" in target else None
+            tiles.append(_render_annotations(
+                tensor_to_image(image), target["boxes"].tolist(), target["labels"].tolist(),
+                scores=None, class_names=class_names, masks=masks, keypoints=keypoints,
+            ))
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tile_images(tiles).save(path)
+        logger.info("Saved a %d-image batch preview to %s", len(tiles), path)
+        return path
 
     def evaluate(self, val_data: Dataset, *, batch_size: int = 8):
         """COCO-protocol evaluation on a canonical dataset.
@@ -466,6 +679,37 @@ class Detector:
         :meth:`LofopDetect.optimize_for_inference`."""
         self.model.optimize_for_inference()
         return self
+
+    def summary(
+        self, input_size: int | tuple[int, int] | None = None, depth: int = 2
+    ) -> str:
+        """Print and return a layer-by-layer summary of the model.
+
+        Runs one dummy batch through :meth:`LofopDetect.predict` on this
+        detector's device -- so task heads (segmentation masks, pose
+        keypoints) are included -- and lists every submodule down to
+        ``depth`` levels with its class, output shape(s), parameter count and
+        whether those parameters train. The footer gives total, trainable and
+        frozen parameters, estimated GFLOPs
+        (:func:`lofop.utils.count_flops`) and weight size at FP32 and INT8.
+
+        Args:
+            input_size: Dummy input side, or ``(height, width)``; defaults to
+                this detector's ``image_size``.
+            depth: Deepest nesting level listed (1 = top-level blocks).
+
+        Returns:
+            The summary text, exactly as printed. For the structured data use
+            :func:`lofop.utils.summarize_model`.
+        """
+        from lofop.utils.model_summary import summarize_model
+
+        text = summarize_model(
+            self.model, input_size or self.image_size, depth=depth,
+            forward=self.model.predict, device=self.device,
+        ).render()
+        print(text)
+        return text
 
     @property
     def num_parameters(self) -> int:

@@ -185,11 +185,13 @@ hit = det.predict("pets.jpg")[0]
 print([det.class_names[i] for i in hit.labels])     # ['cat', 'dog']
 ```
 
-### The eight methods
+### The methods
 
 | Method | Purpose | Chapter |
 |---|---|---|
-| `predict(source)` | detect in images | 3 |
+| `predict(source)` | detect in images (and optionally save annotated copies) | 3 |
+| `summary()` | Keras-style layer table, GFLOPs and size | 5 |
+| `preview_batch(...)` | render an augmented training batch with its labels | 7 |
 | `track(frames)` | detect + assign identities across frames | 12 |
 | `train(...)` | train the model | 7 |
 | `evaluate(val_data)` | COCO-protocol metrics | 8 |
@@ -201,7 +203,8 @@ print([det.class_names[i] for i in hit.labels])     # ['cat', 'dog']
 ### predict in detail
 
 ```python
-predict(source, *, score_threshold=None) -> list[Detections]
+predict(source, *, score_threshold=None, save=False, save_dir="runs/predict",
+        show_labels=True, show_conf=True) -> list[Detections]
 ```
 
 `source` accepts a file path, a PIL image, a CHW float tensor in `[0, 1]`, or a sequence
@@ -226,6 +229,29 @@ Boxes come back in the original image's coordinate system. LOFOP letterboxes int
 to `image_size` (an aspect-preserving resize with grey padding, the same transform used in
 training and by every deployment runtime) and maps the boxes back, so you never do that
 arithmetic yourself. A prediction that lies entirely in the padding is dropped.
+
+#### Saving annotated images
+
+`save=True` draws each result onto a copy of its **original** image and writes it to
+`save_dir` (created if missing). Boxes carry class names and scores; segmentation
+variants also get their masks tinted in the class colour, and pose variants get a dot for
+every keypoint whose visibility probability is above 0.5.
+
+```python
+results = det.predict(["a.jpg", "b.png"], save=True)          # -> runs/predict/
+print(results[0].save_path)                                    # runs/predict/a.jpg
+
+det.predict("a.jpg", save=True, save_dir="out", show_conf=False)  # names only
+det.predict("a.jpg", save=True, show_labels=False)                # scores only
+```
+
+Files are named after the source file; PIL images and tensors without a file name become
+`image_<i>.png`, where `i` is the position in the call. JPEG sources are saved as JPEG
+(quality 95) and everything else as PNG. **Nothing is ever overwritten:** if the name is
+taken, LOFOP writes `a_1.jpg`, `a_2.jpg`, ... instead. The check uses an exclusive file
+create, so it is safe even when several processes save into the same directory. The
+path written is set as `save_path` on each returned `Detections`; without `save=True` it
+stays `None` and nothing touches the disk.
 
 ### Duplicate removal on dense variants
 
@@ -257,6 +283,7 @@ class Detections:
     masks: Any = None             # (K, H, W) bool tensor  -- segmentation variants
     keypoints: Any = None         # (K, num_kp, 3)         -- pose variants
     tracker_ids: list[int] = None # K identities           -- from track()
+    save_path: Path = None        # rendered image          -- predict(save=True)
 ```
 
 ```python
@@ -309,6 +336,74 @@ det = Detector("q-n", num_classes=80)
 print(det.num_parameters)     # 1276701
 print(det)                    # Detector(classes=80, parameters=1,276,701, ...)
 ```
+
+### Inspecting a model: summary()
+
+```python
+summary(input_size=None, depth=2) -> str
+```
+
+`summary()` runs one dummy batch through the model on the detector's device and prints a
+Keras-style table: every submodule down to `depth` levels, its class, the shape of each
+output it produced, its parameter count, and whether those parameters train. It returns
+the same text.
+
+```python
+det = Detector("n-seg", num_classes=3, image_size=128)
+det.summary(depth=1)
+```
+
+```text
+Model: "LofopSegment"
+Input: (1, 3, 128, 128) on cpu
+===============================================================
+Layer (type)              Output Shape      Param #   Trainable
+===============================================================
+backbone (RidgeNet)       (1, 64, 16, 16)   841,456   yes
+                          (1, 128, 8, 8)
+                          (1, 256, 4, 4)
+neck (DeltaFusion)        (1, 64, 16, 16)   267,657   yes
+                          (1, 64, 8, 8)
+                          (1, 64, 4, 4)
+head (ApexHead)           (1, 3, 16, 16)    152,587   yes
+                          (1, 3, 8, 8)
+                          (1, 3, 4, 4)
+                          ... (+6 more)
+mask_head (StencilHead)   (1, 16, 32, 32)   158,240   yes
+                          (1, 16, 16, 16)
+                          (1, 16, 8, 8)
+                          (1, 16, 4, 4)
+===============================================================
+Total params:          1,419,940
+Trainable params:      1,419,940
+Non-trainable params:  0
+Estimated GFLOPs:      0.33
+Model size (FP32):     5.68 MB
+Model size (INT8):     1.42 MB
+---------------------------------------------------------------
+```
+
+How to read it:
+
+- **Output Shape** lists every tensor the module returned, one per line; a module called
+  more than once (a head shared across pyramid levels) lists each call's outputs. After
+  four entries the rest collapse into `... (+N more)`. A `-` means the module never ran
+  as a unit (a `ModuleList` container, for example).
+- **Param #** includes the module's children, so nested rows add up to their parent.
+  The footer counts each parameter once.
+- **Trainable** is `yes`, `no` (all frozen), `partial`, or `-` for modules without
+  parameters. Freeze a backbone with `requires_grad_(False)` and the table shows it.
+- The dummy pass goes through `predict`, not the bare forward, so segmentation and pose
+  heads appear with their shapes and count towards the FLOPs.
+- **GFLOPs** come from `lofop.utils.count_flops`: 2 &times; multiply-accumulates of every
+  convolution and linear layer, at `input_size` (default: the detector's `image_size`;
+  pass an int or `(height, width)`). Normalisation and activations are not counted.
+- **Model size** is the weights alone: 4 bytes per parameter at FP32, 1 byte at INT8
+  (quantisation scales and buffers excluded). Use it as an estimate of the file size.
+
+The model's train/eval mode is restored afterwards. For the numbers as data rather than
+text, call `lofop.utils.summarize_model(det.model, 640, forward=det.model.predict)`. It
+returns a `ModelSummary` with a `rows` tuple and the totals as attributes.
 
 ---
 
@@ -447,6 +542,35 @@ det.train(train_data=train, epochs=200, strong_augment=True)
 
 Recommended for real-data runs. It is off by default so existing runs and benchmarks are
 unchanged. It is **not** yet supported for segmentation or pose variants.
+
+### Previewing a batch
+
+Before a long run, look at what the network will actually see:
+
+```python
+path = det.preview_batch("coco", "train.json", image_root="images/", batch_size=8)
+# runs/preview/batch_preview.png
+```
+
+```python
+preview_batch(data_format="coco", source=None, image_root="", batch_size=4,
+              strong_augment=True, output_path="runs/preview/batch_preview.png") -> Path
+```
+
+`preview_batch` builds the same `DetectionTorchDataset` that `train()` would, with this
+detector's `image_size`, the shared letterbox, and the task's targets. It then draws one
+random batch and tiles the images into a grid, with the ground-truth boxes and class names
+drawn on. Segmentation variants also show their instance masks and pose variants their
+labelled keypoints. `strong_augment=True` (the default here) previews mosaic and colour
+jitter. Like `train()`, segmentation and pose models accept only the default recipe, so
+pass `strong_augment=False` for them. `source` may also be an already-loaded `Dataset`.
+`batch_size` is capped at the dataset size, and the grid is the smallest square that
+fits. The file at `output_path` is replaced if it exists, and its directory is created.
+
+The dataset is checked with `validate_dataset()` first. Any finding is logged as a
+warning that lists the first ten issues (duplicate images, out-of-bounds or degenerate
+boxes, missing files, ...). The preview still renders when it can, so you can see the
+problem rather than just read about it.
 
 ### Dropping to the Trainer
 
@@ -1341,7 +1465,11 @@ Use more data, fewer classes, more epochs, and `strong_augment=True`.
 Detector(model="lofop-detect-s", *, num_classes=80, checkpoint=None, class_names=None,
          image_size=640, device=None, num_keypoints=None, nms_mode=None)
 
-.predict(source, *, score_threshold=None) -> list[Detections]
+.predict(source, *, score_threshold=None, save=False, save_dir="runs/predict",
+         show_labels=True, show_conf=True) -> list[Detections]
+.summary(input_size=None, depth=2) -> str
+.preview_batch(data_format="coco", source=None, image_root="", batch_size=4,
+               strong_augment=True, output_path="runs/preview/batch_preview.png") -> Path
 .track(source, *, score_threshold=0.1, strong_threshold=0.5, weak_threshold=0.1,
        max_cost=0.8, grace_frames=30, confirm_after=3, class_aware=True,
        tracker=None) -> Iterator[Detections]
@@ -1360,7 +1488,7 @@ Detector(model="lofop-detect-s", *, num_classes=80, checkpoint=None, class_names
 `Dataset`, `Sample`, `BoxAnnotation`, `Category`, `load_dataset`, `save_dataset`,
 `convert_dataset`, `get_adapter`, `FORMATS`, `DatasetAdapter`, `validate_dataset`,
 `ValidationReport`, `Issue`, `Severity`, `compute_stats`, `DatasetStats`, `draw_boxes`,
-`render_sample`, `visualize_dataset`
+`draw_masks`, `draw_keypoints`, `tile_images`, `render_sample`, `visualize_dataset`
 
 ### lofop.models
 
@@ -1370,7 +1498,8 @@ Detector(model="lofop-detect-s", *, num_classes=80, checkpoint=None, class_names
 
 ### lofop.training
 
-`Trainer`, `DetectionTorchDataset`, `detection_collate`, `image_to_tensor`, `ModelEMA`,
+`Trainer`, `DetectionTorchDataset`, `detection_collate`, `image_to_tensor`,
+`tensor_to_image`, `ModelEMA`,
 `CheckpointManager`, `DetectionMetrics`, `evaluate_detections`, `build_scheduler`,
 `warmup_cosine_lr`, `TensorBoardHook`, `attach_tensorboard`
 
@@ -1386,6 +1515,12 @@ Detector(model="lofop-detect-s", *, num_classes=80, checkpoint=None, class_names
 `backend`,
 `build_native`, `find_library`, `load_native`, `load_native_cuda`,
 `assignment.optimal_assignment`, `assignment.greedy_assignment`
+
+### lofop.utils
+
+`count_flops`, `module_device`, `summarize_model`, `ModelSummary`, `LayerRow`,
+`benchmark_model`, `ModelReport`, `render_table`, `render_csv`, `render_json`,
+`write_reports`
 
 ### lofop.deploy
 

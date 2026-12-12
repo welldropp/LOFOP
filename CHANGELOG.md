@@ -61,6 +61,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it failed on 3.12+. It now uses a `find_spec` finder.
 
 ### Added
+- `Detector.summary(input_size=None, depth=2)`: prints and returns a
+  Keras-style table of the model's submodules (class, output shapes,
+  parameters, trainable/frozen) from one dummy pass on the detector's
+  device. The footer gives total, trainable and non-trainable parameters,
+  estimated GFLOPs, and weight size at FP32 and INT8. The pass goes through
+  `predict`, so segmentation and pose heads are included. The structured
+  form is `lofop.utils.summarize_model` / `ModelSummary`.
+- `Detector.preview_batch(...)`: validates a dataset (warning on any issue),
+  builds the same `DetectionTorchDataset` that `train()` would, and renders
+  one augmented batch with its ground-truth boxes and class names (masks
+  and keypoints for task variants) as an image grid.
+- `Detector.predict(..., save=True, save_dir="runs/predict", show_labels=True,
+  show_conf=True)`: draws results (boxes, captions, masks, keypoints) onto
+  copies of the original images and writes them without ever overwriting a
+  file. The path is returned as the new `Detections.save_path` field.
+  Calls without `save=True` behave exactly as before.
+- `lofop.data.draw_masks`, `draw_keypoints` and `tile_images`;
+  `draw_boxes(show_labels=...)`; `lofop.training.tensor_to_image` (the
+  inverse of `image_to_tensor`, NumPy-free).
+- `count_flops` takes `(height, width)` sizes and a `forward=` callable, and
+  builds its dummy input on the model's device (it was always created on
+  the CPU, which failed for CUDA models).
 - `lofop.ops.letterbox_geometry`, `nonempty_boxes` and `DEFAULT_PAD_VALUE`;
   `lofop.training.torch_data.letterbox_image` / `letterbox_tensor`;
   `lofop.runtime.Detector(pad_value=...)`.
