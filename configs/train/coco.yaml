@@ -1,8 +1,9 @@
 # MS COCO 2017 training recipe for the LOFOP-Detect v2 family.
 #
-# Point the data.* paths at your COCO download, pick a variant in `extends`
-# (mb-n, mb-s, n, s, m or ex), then run on one GPU:
+# Download COCO once (about 19 GB; resumable, run it again if interrupted),
+# pick a variant in `extends` (mb-n, mb-s, n, s, m or ex), then run on one GPU:
 #
+#     lofop dataset download --name coco
 #     lofop train --config configs/train/coco.yaml
 #
 # or on 8 GPUs of one machine (each process takes batch_size images; the
@@ -20,10 +21,12 @@ extends: [../../lofop/configs/lofop-detect/s.yaml]
 num_classes: 80
 
 data:
-  format: coco
-  train_source: /path/to/coco/annotations/instances_train2017.json
-  val_source: /path/to/coco/annotations/instances_val2017.json
-  image_root: /path/to/coco/images          # holds train2017/ and val2017/
+  dataset: coco                             # the prepared download; or give the files:
+  # format: coco
+  # train_source: /path/to/coco/annotations/instances_train2017.json
+  # train_image_root: /path/to/coco/train2017
+  # val_source: /path/to/coco/annotations/instances_val2017.json
+  # val_image_root: /path/to/coco/val2017
   image_size: 640
   strong_augment: true                      # mosaic + colour jitter + flip
 

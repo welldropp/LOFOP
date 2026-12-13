@@ -164,6 +164,29 @@ Writes one PNG per sample (`<id>_<image>.png`) with each box outlined and captio
 colors are stable per class. Pillow only, so it runs without the `models` extra. The same drawing
 primitive is available in code as `lofop.data.draw_boxes` for rendering predictions.
 
+**Download public datasets** (the dataset hub):
+
+```bash
+lofop dataset list                                   # coco, coco128, voc, objects365
+lofop dataset download --name coco                   # train + val, 19.3 GB
+lofop dataset download --name voc --splits val --root /data/datasets
+```
+
+| Flag | Meaning |
+|---|---|
+| `--name` | registered dataset (`lofop dataset list`) |
+| `--splits` | splits to prepare (default `train val`) |
+| `--root` | datasets directory (default `$LOFOP_DATASETS_DIR`, else `~/.cache/lofop/datasets`) |
+| `--mirror` | download from this base URL instead of the dataset's own |
+| `--keep-archives` | keep the zip/tar files after extracting |
+| `--retries` | attempts per file (default 5) |
+| `--force` | prepare again even if already prepared |
+
+Downloads resume: an interrupted file is kept as `<name>.part`, and running the same command
+again continues it with HTTP range requests. Every split ends as COCO JSON plus an image
+folder, which `lofop train` reads as `data: coco` (or `data: {dataset: coco}`), and
+`lofop evaluate --data coco` evaluates on.
+
 ### 4.3 `lofop train`
 
 ```bash
@@ -246,7 +269,10 @@ lofop evaluate --config s --checkpoint runs/train/best.pt \
     --format coco --source instances_val.json --image-root images/
 lofop evaluate --config s --checkpoint best.pt \
     --format yolo --source dataset_root/ --json -o metrics.json
+lofop evaluate --config s --checkpoint best.pt --data coco --split val   # hub dataset
 ```
+
+`--data` takes a hub dataset name or a data YAML and replaces `--format` / `--source`.
 
 ### 4.8 `lofop doctor`
 
@@ -325,6 +351,12 @@ model.export("lf-detr-s.onnx")     # PyTorch, Python runtime and C++ agree on it
 Measured at 640 px on CPU (fused, 4 threads): `lf-detr-n` 130 ms,
 `lf-detr-s` 230 ms, `lf-detr-ex` 845 ms; 2.22M / 6.16M / 23.86M parameters.
 See SDK_BOOK chapter 11 for the design and trade-offs.
+
+`lf-detr-seg`, `lf-detr-s-seg` and `lf-detr-ex-seg` add instance masks: each query
+predicts coefficients for a shared prototype bank, so masks stay NMS-free too.
+LF-DETR and the slate variants train with contrastive denoising queries
+(`denoising_queries` in the head config, 0 to disable); it changes training
+only. `export(..., nms_free=True)` refuses any model that would need NMS.
 
 ### NMS-free query variants
 
@@ -477,6 +509,10 @@ formats.
 Round-trip caveats: COCO preserves category/image ids and `iscrowd`; YOLO reassigns contiguous
 class indices (inherent to the format) and reads image sizes from the files; VOC preserves the
 `difficult` flag. Full reference: [`docs/data.md`](docs/data.md).
+
+The dataset hub prepares `coco`, `coco128`, `voc` and `objects365` for you
+(section 4.2): `model.train(data="coco128")` downloads the 128-image smoke-test set on
+first use, and the large datasets download with `lofop dataset download --name <name>`.
 
 **Always validate before training** — it catches the defects that otherwise appear hours in as NaN
 losses:

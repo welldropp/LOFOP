@@ -1,0 +1,11 @@
+# LF-DETR ex + instance segmentation: NMS-free masks. The decoder's queries
+# predict mask coefficients over a shared StencilHead prototype bank.
+extends: [lf-detr-ex.yaml]
+
+model:
+  type: model/LofopDETRSegment
+  mask_head:
+    type: head/StencilHead
+    width: 256
+    num_prototypes: 32
+    dense_coefficients: false

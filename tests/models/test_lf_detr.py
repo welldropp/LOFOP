@@ -199,7 +199,7 @@ class TestLFDETR:
         torch.manual_seed(0)
         model = build().train()
         losses = model.compute_losses(torch.rand(2, 3, SIZE, SIZE), targets())
-        assert set(losses) == {"cls", "box", "giou", "total"}
+        assert set(losses) == {"cls", "box", "giou", "dn_cls", "dn_box", "dn_giou", "total"}
         assert all(torch.isfinite(v) for v in losses.values())
         losses["total"].backward()
         for part in ("backbone", "neck", "head.proposal_class", "head.proposal_box",
@@ -263,7 +263,8 @@ class TestSdk:
     def test_listed():
         from lofop import list_models
 
-        assert list_models()["lf-detr"] == list(VARIANTS)
+        assert list_models()["lf-detr"] == [
+            *VARIANTS, "lf-detr-seg", "lf-detr-s-seg", "lf-detr-ex-seg"]
         assert not any(n.startswith("lf-detr") for n in list_models()["lofop"])
 
     @staticmethod

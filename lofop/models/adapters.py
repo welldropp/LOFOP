@@ -304,7 +304,7 @@ class RTDETRModel(DetrModel):
 
         exporter, cfg, target = prepare_export(
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
-            default_image_size=self.image_size, **kwargs,
+            default_image_size=self.image_size, nms_free_graph=True, **kwargs,
         )
         if cfg.image_size != self.image_size:
             raise LofopError("RT-DETR exports at the resolution it was trained for",
@@ -491,7 +491,7 @@ class RFDETRModel(DetrModel):
 
         exporter, cfg, target = prepare_export(
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
-            default_image_size=self.image_size, **kwargs,
+            default_image_size=self.image_size, nms_free_graph=True, **kwargs,
         )
         if exporter.format not in _RFDETR_FORMATS:
             raise LofopError(

@@ -153,7 +153,9 @@ Segmentation and pose variants now export to ONNX too (extra `coefficients` /
 `prototypes` or `keypoints` outputs after `boxes` and `scores`). The Python
 runtime (`LOFOP("seg.onnx")`) assembles their masks and keypoints; the C++ SDK
 reads the leading `boxes`/`scores` outputs of any of these graphs and returns
-detections only. LF-DETR graphs decode in full (see *NMS-free models* above).
+detections only. LF-DETR graphs decode in full (see *NMS-free models* above);
+from an `lf-detr-seg` graph the C++ SDK returns the NMS-free boxes and scores, and
+`lofop.runtime` adds the masks.
 The RT-DETR / RF-DETR exports use a different contract (plain resize with
 mean/std, `cxcywh` boxes in normalised units, and logits for RF-DETR) that the
 C++ SDK does not implement. Serve those with the Python runtime.

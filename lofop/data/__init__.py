@@ -8,6 +8,15 @@ the training subsystem.
 
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample
 from lofop.data.formats import FORMATS, DatasetAdapter
+from lofop.data.hub import (
+    DATASETS,
+    DatasetSpec,
+    PreparedDataset,
+    download_dataset,
+    expand_data,
+    extract_archive,
+    resolve_dataset,
+)
 from lofop.data.manager import convert_dataset, get_adapter, load_dataset, save_dataset
 from lofop.data.statistics import DatasetStats, compute_stats
 from lofop.data.validator import Issue, Severity, ValidationReport, validate_dataset
@@ -27,6 +36,13 @@ __all__ = [
     "Sample",
     "FORMATS",
     "DatasetAdapter",
+    "DATASETS",
+    "DatasetSpec",
+    "PreparedDataset",
+    "download_dataset",
+    "expand_data",
+    "extract_archive",
+    "resolve_dataset",
     "load_dataset",
     "save_dataset",
     "convert_dataset",

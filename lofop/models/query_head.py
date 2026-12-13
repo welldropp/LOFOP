@@ -29,6 +29,11 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
+from lofop.models.denoising import (
+    ContrastiveDenoising,
+    DenoisingQueries,
+    drop_unused_denoising_keys,
+)
 from lofop.registries import HEADS
 
 
@@ -59,11 +64,13 @@ class _DecoderLayer(nn.Module):
         self.norm_ff = nn.LayerNorm(width)
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, queries: Tensor, memory: Tensor, memory_pos: Tensor) -> Tensor:
+    def forward(self, queries: Tensor, memory: Tensor, memory_pos: Tensor,
+                self_mask: Tensor | None = None) -> Tensor:
         # Slots talk to each other first: this is what lets the slate divide
         # the image and stop two slots claiming one object.
         normed = self.norm_self(queries)
-        attended, _ = self.self_attention(normed, normed, normed, need_weights=False)
+        attended, _ = self.self_attention(normed, normed, normed, attn_mask=self_mask,
+                                          need_weights=False)
         queries = queries + self.dropout(attended)
 
         normed = self.norm_cross(queries)
@@ -88,6 +95,13 @@ class SlateHead(nn.Module):
         num_heads: Attention heads; must divide ``width``.
         feedforward: Hidden width of the per-layer feed-forward block.
         dropout: Dropout inside the decoder.
+        denoising_queries: Contrastive denoising queries per image during
+            training (positives and negatives; see
+            :mod:`lofop.models.denoising`); 0 disables denoising. Inference
+            and export never use them.
+        denoising_box_noise: Box noise scale of the denoising queries.
+        denoising_label_noise: Probability of a denoising query's class
+            being replaced by a random one.
 
     Forward takes the fused pyramid ``[P3, P4, P5]`` and returns
     ``(class_logits, boxes)`` where class logits are ``(B, L, Q, C)`` and
@@ -105,6 +119,9 @@ class SlateHead(nn.Module):
         num_heads: int = 4,
         feedforward: int = 256,
         dropout: float = 0.0,
+        denoising_queries: int = 0,
+        denoising_box_noise: float = 1.0,
+        denoising_label_noise: float = 0.25,
     ) -> None:
         super().__init__()
         if num_classes < 1:
@@ -144,6 +161,15 @@ class SlateHead(nn.Module):
         nn.init.constant_(self.class_head.bias, -4.595)
         nn.init.zeros_(self.box_head[-1].weight)
         nn.init.zeros_(self.box_head[-1].bias)
+        self.denoising = (
+            ContrastiveDenoising(num_classes, width, denoising_queries,
+                                 denoising_box_noise, denoising_label_noise)
+            if denoising_queries > 0 else None
+        )
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):  # noqa: ANN001
+        drop_unused_denoising_keys(self, state_dict, prefix)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def _flatten_pyramid(self, features: list[Tensor]) -> tuple[Tensor, Tensor]:
         """Concatenate levels into (B, N, width) memory plus a level encoding."""
@@ -168,15 +194,41 @@ class SlateHead(nn.Module):
         return self.input_norm(torch.cat(tokens, dim=1)), torch.cat(positions, dim=1)
 
     def forward(self, features: list[Tensor]) -> tuple[Tensor, Tensor]:
+        class_logits, boxes = self._decode(features, None)
+        return class_logits, boxes
+
+    def forward_with_denoising(
+        self, features: list[Tensor], denoising: DenoisingQueries
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Training forward with denoising queries alongside the slate.
+
+        Returns:
+            ``(class_logits, boxes, denoising_logits, denoising_boxes)``: the
+            slate's outputs as :meth:`forward` returns them, and the same per
+            layer for the ``D`` denoising queries, ``(B, L, D, C)`` and
+            ``(B, L, D, 4)``.
+        """
+        class_logits, boxes = self._decode(features, denoising)
+        count = denoising.count
+        return (class_logits[:, :, count:], boxes[:, :, count:],
+                class_logits[:, :, :count], boxes[:, :, :count])
+
+    def _decode(self, features: list[Tensor],
+                denoising: DenoisingQueries | None) -> tuple[Tensor, Tensor]:
         memory, memory_pos = self._flatten_pyramid(features)
         batch = memory.shape[0]
 
         queries = self.query_embed.weight.unsqueeze(0).expand(batch, -1, -1)
         reference = self.reference_points.weight.unsqueeze(0).expand(batch, -1, -1)
+        mask = None
+        if denoising is not None:
+            queries = torch.cat([denoising.content, queries], dim=1)
+            reference = torch.cat([denoising.reference, reference], dim=1)
+            mask = denoising.attention_mask(self.num_queries)
 
         class_outputs, box_outputs = [], []
         for layer in self.layers:
-            queries = layer(queries, memory, memory_pos)
+            queries = layer(queries, memory, memory_pos, mask)
             normed = self.output_norm(queries)
             # Residual refinement: each layer nudges the running reference
             # rather than regressing a box from nothing.
@@ -289,16 +341,7 @@ def slate_losses(
                 if layer_index == layers - 1:
                     matched_objects += int(slot_index.numel())
 
-            probability = logits.sigmoid()
-            focal_weight = torch.where(
-                class_target > 0.5,
-                focal_alpha * (1.0 - probability) ** focal_gamma,
-                (1.0 - focal_alpha) * probability**focal_gamma,
-            )
-            total_cls = total_cls + (
-                focal_weight
-                * F.binary_cross_entropy_with_logits(logits, class_target, reduction="none")
-            ).sum()
+            total_cls = total_cls + _focal_sum(logits, class_target, focal_alpha, focal_gamma)
 
     # Normalise by matched objects so loss scale is independent of how many
     # objects a batch happens to contain.
@@ -310,3 +353,80 @@ def slate_losses(
     }
     losses["total"] = losses["cls"] + losses["box"] + losses["giou"]
     return losses
+
+
+def _focal_sum(logits: Tensor, target: Tensor, alpha: float, gamma: float) -> Tensor:
+    """Summed sigmoid focal loss of ``logits`` against a 0/1 ``target``."""
+    probability = logits.sigmoid()
+    weight = torch.where(
+        target > 0.5, alpha * (1.0 - probability) ** gamma, (1.0 - alpha) * probability**gamma,
+    )
+    return (weight * F.binary_cross_entropy_with_logits(logits, target, reduction="none")).sum()
+
+
+def denoising_losses(
+    class_logits: Tensor,
+    boxes_normalised: Tensor,
+    denoising: DenoisingQueries,
+    targets: list[dict[str, Tensor]],
+    image_size: float,
+    *,
+    class_weight: float = 2.0,
+    box_weight: float = 5.0,
+    giou_weight: float = 2.0,
+    focal_alpha: float = 0.25,
+    focal_gamma: float = 2.0,
+) -> dict[str, Tensor]:
+    """Losses of the contrastive denoising queries; no matching needed.
+
+    Positive queries must reconstruct their object (its true class, box L1
+    and GIoU); negative queries must predict no object (an all-zero class
+    target, no box loss). Padding queries of less crowded images are left
+    out. Summed over decoder layers and normalised by the positive count per
+    layer, like :func:`slate_losses`.
+
+    Args:
+        class_logits: (B, L, D, C) per-layer logits of the denoising queries.
+        boxes_normalised: (B, L, D, 4) per-layer normalised ``cxcywh`` boxes.
+        denoising: The :class:`~lofop.models.denoising.DenoisingQueries`
+            these outputs came from.
+        targets: The batch targets the queries were built from.
+        image_size: Side length the pixel boxes are expressed in.
+
+    Returns:
+        ``{"dn_cls", "dn_box", "dn_giou"}`` scalar tensors.
+    """
+    from lofop.models.matcher import _generalized_iou
+
+    device = class_logits.device
+    total_cls = class_logits.new_zeros(())
+    total_box = class_logits.new_zeros(())
+    total_giou = class_logits.new_zeros(())
+    positives = 0
+    for image_index, target in enumerate(targets):
+        used = denoising.positive[image_index] | denoising.negative[image_index]
+        if not bool(used.any()):
+            continue
+        positive = denoising.positive[image_index]
+        objects = denoising.target_index[image_index][positive]
+        gt_boxes = target["boxes"].to(device)[objects]
+        gt_labels = target["labels"].to(device)[objects]
+        gt_normalised = SlateHead.to_normalised(gt_boxes, image_size)
+        positives += int(positive.sum())
+        for layer_index in range(class_logits.shape[1]):
+            logits = class_logits[image_index, layer_index]
+            class_target = torch.zeros_like(logits)
+            rows = positive.nonzero(as_tuple=True)[0]
+            class_target[rows, gt_labels] = 1.0
+            total_cls = total_cls + _focal_sum(
+                logits[used], class_target[used], focal_alpha, focal_gamma)
+            predicted = boxes_normalised[image_index, layer_index][positive]
+            total_box = total_box + F.l1_loss(predicted, gt_normalised, reduction="sum")
+            giou = _generalized_iou(SlateHead.to_corners(predicted, image_size), gt_boxes)
+            total_giou = total_giou + (1.0 - giou.diagonal()).sum()
+    norm = max(positives, 1)
+    return {
+        "dn_cls": class_weight * total_cls / norm,
+        "dn_box": box_weight * total_box / norm,
+        "dn_giou": giou_weight * total_giou / norm,
+    }

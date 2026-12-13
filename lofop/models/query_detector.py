@@ -27,7 +27,7 @@ from torch import Tensor, nn
 from lofop.core.exceptions import ModelError
 from lofop.models.blocks import fuse_modules
 from lofop.models.matcher import PivotMatcher
-from lofop.models.query_head import SlateHead, slate_losses
+from lofop.models.query_head import SlateHead, denoising_losses, slate_losses
 from lofop.registries import MODELS
 
 
@@ -107,9 +107,23 @@ class LofopQuery(nn.Module):
                 "labels": (M,)}``.
 
         Returns:
-            ``{"cls", "box", "giou", "total"}`` scalar tensors.
+            ``{"cls", "box", "giou", "total"}`` scalar tensors, plus
+            ``{"dn_cls", "dn_box", "dn_giou"}`` when the head trains with
+            contrastive denoising queries (``denoising_queries > 0``).
         """
-        class_logits, boxes = self.forward(images)
+        features = self.neck(self.backbone(images))
+        denoising = self._denoising_queries(targets, images)
+        dn_outputs = None
+        if denoising is None:
+            class_logits, boxes = self.head(features)
+        else:
+            class_logits, boxes, *dn_outputs = self.head.forward_with_denoising(
+                features, denoising)
+        losses = self._set_losses(class_logits, boxes, targets, images)
+        return self._add_denoising_losses(losses, dn_outputs, denoising, targets, images)
+
+    def _set_losses(self, class_logits: Tensor, boxes: Tensor,
+                    targets: list[dict[str, Tensor]], images: Tensor) -> dict[str, Tensor]:
         return slate_losses(
             class_logits,
             boxes,
@@ -121,6 +135,32 @@ class LofopQuery(nn.Module):
             box_weight=self.box_weight,
             giou_weight=self.giou_weight,
         )
+
+    def _denoising_queries(self, targets: list[dict[str, Tensor]], images: Tensor) -> Any:
+        """The batch's contrastive denoising queries, if the head trains with them."""
+        builder = getattr(self.head, "denoising", None)
+        if builder is None:
+            return None
+        return builder.build(targets, float(images.shape[-1]), images.device, images.dtype)
+
+    def _add_denoising_losses(self, losses: dict[str, Tensor], outputs: list[Tensor] | None,
+                              denoising: Any, targets: list[dict[str, Tensor]],
+                              images: Tensor) -> dict[str, Tensor]:
+        builder = getattr(self.head, "denoising", None)
+        if builder is None:
+            return losses
+        if denoising is None:  # no objects in the batch: zeros, every parameter used
+            zero = builder.placeholder_loss()
+            extra = {"dn_cls": zero, "dn_box": zero, "dn_giou": zero}
+        else:
+            extra = denoising_losses(
+                outputs[0], outputs[1], denoising, targets, float(images.shape[-1]),
+                class_weight=self.class_weight, box_weight=self.box_weight,
+                giou_weight=self.giou_weight,
+            )
+        losses.update(extra)
+        losses["total"] = losses["total"] + extra["dn_cls"] + extra["dn_box"] + extra["dn_giou"]
+        return losses
 
     def fuse(self) -> LofopQuery:
         """Fold Conv2d + BatchNorm2d pairs in place (eval mode, inference only)."""
@@ -144,6 +184,14 @@ class LofopQuery(nn.Module):
         if self._channels_last:
             images = images.contiguous(memory_format=torch.channels_last)
         class_logits, boxes = self.forward(images)
+        results = self._select_slots(class_logits, boxes, images)
+        for result in results:
+            result.pop("slots")
+        return results
+
+    def _select_slots(self, class_logits: Tensor, boxes: Tensor,
+                      images: Tensor) -> list[dict[str, Any]]:
+        """Threshold-and-sort over the final layer; adds each kept detection's ``slots``."""
         # Only the final decoder layer is read; earlier layers exist to be
         # supervised during training.
         scores_all = class_logits[:, -1].sigmoid()
@@ -154,9 +202,12 @@ class LofopQuery(nn.Module):
             scores, labels = scores_all[image_index].max(dim=1)
             keep = scores >= self.score_threshold
             if not keep.any():
-                results.append(self._empty_result(images))
+                empty = self._empty_result(images)
+                empty["slots"] = torch.zeros((0,), dtype=torch.long, device=images.device)
+                results.append(empty)
                 continue
-            kept_scores = scores[keep]
+            slots = keep.nonzero(as_tuple=False).squeeze(1)
+            kept_scores = scores[slots]
             # Stable, so equal scores keep slot order -- exactly what the
             # torch-free runtime and the C++ SDK do with an exported graph.
             order = kept_scores.argsort(descending=True, stable=True)
@@ -164,9 +215,10 @@ class LofopQuery(nn.Module):
                 order = order[: self.max_detections]
             results.append(
                 {
-                    "boxes": pixel_boxes[image_index][keep][order],
+                    "boxes": pixel_boxes[image_index][slots][order],
                     "scores": kept_scores[order],
-                    "labels": labels[keep][order],
+                    "labels": labels[slots][order],
+                    "slots": slots[order],
                 }
             )
         return results

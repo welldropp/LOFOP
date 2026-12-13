@@ -16,7 +16,7 @@ modern computer-vision engineering practices while remaining self-contained.
 > CLI, Python SDK, LF-DETR (native NMS-free transformers), RT-DETR / RF-DETR adapters,
 > verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
-> 1,016 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> 1,104 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
@@ -26,6 +26,21 @@ your first detection through tracking, NMS-free models, deployment and extending
 
 ## Unreleased (since 1.3.0)
 
+- **Datasets by name**: `model.train(data="coco128")` just works, and
+  `lofop dataset download --name coco` (also `voc`, `objects365`) downloads with
+  resume, extracts and converts to COCO JSON in `~/.cache/lofop/datasets`.
+  `evaluate("coco")`, `preview_batch(data=...)` and `lofop evaluate --data coco`
+  read the same names.
+- **NMS-free instance segmentation**: `lf-detr-seg`, `lf-detr-s-seg` and
+  `lf-detr-ex-seg` put prototype masks on LF-DETR's query slots. The ONNX export
+  carries the masks, and the torch-free runtime assembles them.
+- **`export(..., nms_free=True)`** guarantees the exported graph has no NMS step,
+  and refuses a dense model.
+- **Contrastive denoising** trains LF-DETR and the `lofop-q-*` heads with noised
+  ground-truth queries for steadier matching. It is training-only, so exports are
+  unchanged.
+- **Faster mask assembly**: 300 masks at 640x480 take 0.3 s in the runtime, where
+  they took minutes.
 - **Real-time inference**: `predict(source, show=True, classes=["person"], vid_stride=2)`
   on images, folders, videos, webcams (`0`) and RTSP streams; `track()` takes the same
   options. Also `Results.show()` and `Results.save_crop()`.
@@ -69,6 +84,9 @@ your first detection through tracking, NMS-free models, deployment and extending
 - **Datasets** — COCO, YOLO, and VOC support through one canonical model: any-to-any conversion,
   validation (degenerate/out-of-bounds boxes, missing files, dangling categories), statistics,
   and torch-free visualization (`lofop dataset show` / `lofop.data.draw_boxes`).
+- **Dataset hub** — `coco`, `coco128`, `voc` and `objects365` by name: resumable HTTP
+  downloads, safe archive extraction, conversion to COCO JSON, and `data="coco128"` anywhere
+  a dataset is read. Register your own with a YAML file. Torch-free.
 - **LOFOP-Detect** — an original anchor-free detector (RidgeNet backbone, DeltaFusion neck with
   attention only on the cheap stride-32 level, ApexHead with an IoU-quality branch, dynamic top-k
   label assignment). Variants are pure config: `mb-n` 0.9M, `mb-s` 3.5M, `n` 1.8M, `s` 5.1M, `m` 11.0M, `ex` 21.7M
@@ -86,6 +104,12 @@ your first detection through tracking, NMS-free models, deployment and extending
   matching, so inference emits one box per object and runs **no suppression pass at
   all**. Exports to ONNX, TensorRT, OpenVINO, LiteRT and TorchScript; PyTorch, the
   torch-free runtime and the C++ SDK return the same detections.
+- **NMS-free instance segmentation** — `lf-detr-{seg,s-seg,ex-seg}`: per-query mask
+  coefficients over a StencilHead prototype bank, trained on the set matcher's assignments.
+  Exports to ONNX with the masks, and `lofop.runtime` assembles them without PyTorch.
+- **Contrastive denoising** — LF-DETR and the slate heads train with positive and negative
+  noised copies of the ground truth behind an attention mask (`denoising_queries` in the
+  head config). Training-only: inference and exports are unchanged.
 - **Slate-head NMS-free variants** — `lofop-{q-n,q-s,mbq-n}`: 100 learned query slots
   (SlateHead) on the dense family's backbone; lighter than LF-DETR, also exportable.
 - **Edge backbone** — `backbone/SwiftNet`: inverted residuals with squeeze-excite on the
@@ -185,6 +209,88 @@ Requires Python 3.10+. The core, data, runtime and ops layers stay torch-free
 at import, so an inference host can run exported models without loading
 PyTorch. Maintainer release steps live in [`docs/packaging.md`](docs/packaging.md).
 
+## Playbook
+
+Goal-first recipes. Each runs as written once its data is in place; the [SDK Book](SDK_BOOK.md)
+explains every option.
+
+**1. Check the pipeline end to end** (downloads 270 MB on first use):
+
+```python
+from lofop import LOFOP
+
+model = LOFOP("lofop-n", num_classes=80)
+model.preview_batch(data="coco128")            # runs/preview/batch_preview.png: check labels
+model.train(data="coco128", epochs=3, imgsz=320, batch=8)
+print(model.evaluate("coco128").map50)
+```
+
+**2. Train on COCO**:
+
+```bash
+lofop dataset download --name coco             # 19.3 GB; rerun to resume after an interruption
+lofop train --config configs/train/coco.yaml   # data: {dataset: coco}
+```
+
+```python
+model = LOFOP("lofop-s", num_classes=80)
+model.train(data="coco", epochs=300, imgsz=640, batch=32, strong_augment=True)
+model.evaluate("coco")                         # the val2017 split
+```
+
+The other hub datasets work the same way: `--name voc` (20 classes, VOC2007+2012) and
+`--name objects365` (365 classes, 712 GB). Pass `--splits val` to fetch only the
+validation split, or set `$LOFOP_DATASETS_DIR` to put the datasets on a larger disk.
+
+**3. Train on your own data** (COCO, YOLO or VOC labels):
+
+```python
+model = LOFOP("lofop-s", class_names=["widget", "gadget"])
+model.train(data={"format": "yolo", "train_source": "data/train", "val_source": "data/val",
+                  "image_size": 640}, epochs=100)
+```
+
+Each YOLO folder holds `classes.txt`, `images/` and `labels/`. For COCO JSON, give
+`"format": "coco"`, the JSON files as sources and `train_image_root` / `val_image_root`.
+
+**4. Detect without NMS** (crowded scenes, a fixed post-processing cost):
+
+```python
+model = LOFOP("lf-detr-s", num_classes=80)
+model.train(data="coco", epochs=300)
+model.export("lf-detr-s.onnx", nms_free=True)  # fails loudly for a dense model
+```
+
+**5. Segment without NMS**:
+
+```python
+model = LOFOP("lf-detr-seg", num_classes=80)
+model.train(data="coco", epochs=300)           # reads the COCO polygons
+model.predict("street.jpg")[0].masks           # (K, H, W) bool
+LOFOP(model.export("lf-detr-seg.onnx")).predict("street.jpg")   # same masks, no PyTorch
+```
+
+**6. Run live video**:
+
+```python
+for result in LOFOP("best.pt").predict("rtsp://camera/stream", stream=True, show=True,
+                                         classes=["person"], vid_stride=2):
+    print(len(result.boxes))
+```
+
+**7. Ship to the edge**:
+
+```python
+model = LOFOP("runs/train/best.pt")
+model.export("model.onnx")                     # ONNX Runtime, C++ SDK, lofop.runtime
+model.export("model.engine", half=True)        # TensorRT FP16 (NVIDIA)
+model.export("model.xml", half=True)           # OpenVINO (Intel CPU / iGPU / NPU)
+model.export("model.tflite")                   # LiteRT (Android, ARM NPUs)
+```
+
+Then serve the `.onnx` with `from lofop.runtime import Detector` (no PyTorch) or
+`lofop::Detector` in C++ (below).
+
 ## Quickstart
 
 **Dataset tools** (no torch needed):
@@ -194,6 +300,8 @@ lofop dataset convert  --from coco --source instances.json --to yolo --target ou
 lofop dataset validate --format yolo --source out/            # exit 1 on errors
 lofop dataset stats    --format coco --source instances.json -o stats.md
 lofop dataset show     --format coco --source instances.json -o vis/ --limit 10
+lofop dataset list                                            # hub datasets and their state
+lofop dataset download --name coco128                         # also coco, voc, objects365
 ```
 
 **Train and benchmark** (five-minute CPU demo that fills the metric table end to end):
@@ -204,6 +312,7 @@ lofop benchmark --config lofop/configs/lofop-detect/n.yaml --config lofop/config
 lofop predict  --model n --checkpoint runs/shapes/checkpoints/best.pt --source image.png
 lofop predict  --model model.onnx --source clip.mp4 --classes person --vid-stride 2 --save
 lofop evaluate --config n --checkpoint runs/shapes/checkpoints/best.pt --format coco --source val.json
+lofop evaluate --config n --checkpoint best.pt --data coco128          # a hub dataset
 lofop export --config lofop/configs/lofop-detect/n.yaml --checkpoint runs/shapes/checkpoints/best.pt -o model.onnx
 lofop export --config lofop/configs/lofop-detect/n.yaml --format tensorrt --fp16 -o model.engine   # NVIDIA GPU
 lofop doctor   # environment + backend diagnostics
@@ -233,7 +342,10 @@ det.export("model.onnx")
 
 # LF-DETR: a native NMS-free transformer; its export needs no NMS anywhere
 nms_free = Detector("lf-detr-s", num_classes=2)
-nms_free.export("lf-detr-s.onnx")
+nms_free.export("lf-detr-s.onnx", nms_free=True)
+
+# Hub datasets by name: coco128 downloads on first use
+LOFOP("lf-detr-seg", num_classes=80).train(data="coco128", epochs=3)
 
 # Tracking across frames (pip install "lofop[tracking]")
 for frame in det.track(frame_paths):
@@ -285,8 +397,10 @@ class MyNet: ...
 ```
 lofop/
   core/          # registry, config, events, plugins, logging, exceptions (torch-free)
-  data/          # canonical dataset model, COCO/YOLO/VOC adapters, validator, statistics
-  models/        # LOFOP-Detect, LF-DETR (lf_detr.py), query models, RT-/RF-DETR adapters
+  data/          # canonical dataset model, COCO/YOLO/VOC adapters, validator, statistics,
+                 # dataset hub (hub.py: download, extract, convert)
+  models/        # LOFOP-Detect, LF-DETR (lf_detr.py, lf_detr_seg.py), query models,
+                 # contrastive denoising, RT-/RF-DETR adapters
   training/      # trainer, EMA, checkpoints, torch data bridge, COCO-protocol evaluator
   deploy/        # ONNX/TensorRT/OpenVINO/LiteRT/TorchScript export, torch-free post-processing
   ops/ + csrc/   # native C++/CUDA IoU, NMS, Soft-NMS, decode + assignment solver
@@ -298,7 +412,7 @@ lofop/
   mlops/         # experiment registry (lofop runs list / show / compare)
   runtime/       # torch-free ONNX inference: Detector, Detection, Image
   csrc/          # C++ kernels: box ops + shared letterbox preprocessing
-  configs/       # packaged model family definitions (LOFOP-Detect, query, LF-DETR)
+  configs/       # packaged model families (LOFOP-Detect, query, LF-DETR) + hub datasets (data/)
   cli.py         # `lofop` command: dataset / train / benchmark / export
 cpp/             # C++ inference SDK (CMake): headers, C ABI, tests, example
 configs/         # training config examples
@@ -306,7 +420,7 @@ docker/          # CPU, CUDA, and ONNX Runtime images
 docs/            # architecture, per-module references, LOFOP-Detect design doc
 benchmarks/      # reusable performance measurement scripts
 examples/        # end-to-end runnable demos
-tests/           # pytest suite mirroring the package layout (1,016 tests)
+tests/           # pytest suite mirroring the package layout (1,104 tests)
 ```
 
 ## Development
@@ -335,7 +449,7 @@ vulnerabilities. Bug reports and feature requests use the issue templates.
 ## Roadmap
 
 Ordered by expected return: published pretrained checkpoints for LOFOP and LF-DETR
-(GPU training runs), mask/keypoint evaluation metrics, C++ SDK decoding of masks and
+(GPU training runs on the hub's COCO and Objects365), mask/keypoint evaluation metrics, C++ SDK decoding of masks and
 keypoints, then REST serving. The full
 subsystem map with per-phase status lives in [`docs/architecture.md`](docs/architecture.md).
 

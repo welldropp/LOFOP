@@ -10,7 +10,8 @@ Two families live behind one entry point:
   variants. The earlier ``lofop-detect-*`` names stay valid aliases.
 * **LF-DETR native** -- ``lf-detr-n``, ``lf-detr-s``, ``lf-detr-ex``
   (also spelled ``lfdetr-n`` or ``LF-DETR-n``): LOFOP's own NMS-free
-  transformer detectors.
+  transformer detectors, and their segmentation variants ``lf-detr-seg``
+  (``lf-detr-n-seg``), ``lf-detr-s-seg`` and ``lf-detr-ex-seg``.
 * **Apache-2.0 DETR adapters** -- RT-DETR (``rtdetr-l``, ``rtdetr-x``,
   ``rtdetr-v2-s|m|l``) through ``transformers`` and RF-DETR
   (``rfdetr-nano|small|medium|large``, ``rfdetr-seg-*``) through ``rfdetr``.
@@ -44,6 +45,8 @@ NATIVE_MODELS: dict[str, str] = {
     "lofop-mb-n": "mb-n", "lofop-mb-s": "mb-s",
     "lofop-q-n": "q-n", "lofop-q-s": "q-s", "lofop-mbq-n": "mbq-n",
     "lf-detr-n": "lf-detr-n", "lf-detr-s": "lf-detr-s", "lf-detr-ex": "lf-detr-ex",
+    "lf-detr-seg": "lf-detr-n-seg", "lf-detr-s-seg": "lf-detr-s-seg",
+    "lf-detr-ex-seg": "lf-detr-ex-seg",
     "lofop-n-v1": "n-v1", "lofop-s-v1": "s-v1", "lofop-ex-v1": "ex-v1",
     "lofop-mb-n-v1": "mb-n-v1", "lofop-mb-s-v1": "mb-s-v1",
     "lofop-n-seg-v1": "n-seg-v1", "lofop-s-seg-v1": "s-seg-v1",
@@ -56,6 +59,8 @@ _SHORT_ALIASES = {
     "seg": "n-seg", "pos": "n-pose", "pose": "n-pose",
     "n-pos": "n-pose", "s-pos": "s-pose", "ex-pos": "ex-pose",
     "lfdetr-n": "lf-detr-n", "lfdetr-s": "lf-detr-s", "lfdetr-ex": "lf-detr-ex",
+    "lfdetr-seg": "lf-detr-n-seg", "lfdetr-n-seg": "lf-detr-n-seg",
+    "lfdetr-s-seg": "lf-detr-s-seg", "lfdetr-ex-seg": "lf-detr-ex-seg",
 }
 
 _CHECKPOINT_SUFFIXES = (".pt", ".pth")
