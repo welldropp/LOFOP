@@ -442,7 +442,9 @@ def _export_graph(
             with _quiet_loggers(_DYNAMO_LOGGERS):
                 torch.onnx.export(
                     wrapper, (example,), str(path), opset_version=opset, dynamo=True,
-                    dynamic_shapes=shapes, verbose=False, report=False, **names,
+                    dynamic_shapes=shapes, verbose=False, report=False,
+                    external_data=False,  # one self-contained file, no "<name>.onnx.data"
+                    **names,
                 )
         else:
             axes = {name: wrapper.dynamic_axes[name]

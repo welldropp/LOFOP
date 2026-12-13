@@ -490,7 +490,9 @@ class OnnxModel(LOFOP):
         **runtime_kwargs: Any,
     ) -> None:
         from lofop.runtime.detector import Detector as RuntimeDetector
+        from lofop.weights import resolve_weights
 
+        model = resolve_weights(model) or model  # "lofop-n.onnx": cache, then hub
         if nms_mode not in (None, "greedy", "soft"):
             raise LofopError(
                 "Exported models support nms_mode 'greedy' or 'soft'",
@@ -579,14 +581,14 @@ def _model_class(model: Any) -> type[LOFOP]:
     torch-free runtime without importing torch, and the RT-DETR / RF-DETR
     adapters (and their libraries) load only when one of them is named.
     """
-    from lofop.zoo import adapter_spec, is_adapter_name, native_variant
+    from lofop.zoo import adapter_spec, is_adapter_name
 
     if isinstance(model, (str, Path)):
         path = Path(str(model))
         suffix = path.suffix.lower()
         if suffix == ".onnx":
-            if path.is_file() or native_variant(model) is None:
-                return OnnxModel  # a missing, unknown file errors there
+            # A variant name ("lofop-n.onnx") resolves to hub weights there.
+            return OnnxModel
         if suffix in (".engine", ".plan", ".trt"):
             raise LofopError(
                 "Running TensorRT engines from Python is not supported yet; "
