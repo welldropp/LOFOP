@@ -882,10 +882,12 @@ class Detector(LOFOP):
         logger.info("Saved a %d-image batch preview to %s", len(tiles), path)
         return path
 
-    def evaluate(self, val_data: Any, *, batch_size: int = 8, split: str = "val"):
+    def evaluate(self, val_data: Any = None, *, batch_size: int = 8, split: str = "val",
+                 data: Any = None):
         """COCO-protocol evaluation on a canonical dataset.
 
-        ``val_data`` is a :class:`~lofop.data.Dataset`, a dataset-hub name
+        ``val_data`` (or ``data=``, the keyword every LOFOP model family
+        takes) is a :class:`~lofop.data.Dataset`, a dataset-hub name
         (``"coco"`` evaluates on its ``val`` split; see ``split``) or a
         ``data:`` mapping / YAML, as for :meth:`train`.
 
@@ -902,6 +904,10 @@ class Detector(LOFOP):
         )
         from lofop.training.torch_data import detection_collate
 
+        if val_data is None:
+            val_data = data
+        if val_data is None:
+            raise LofopError("evaluate() needs data= (a Dataset, hub name or data: YAML)")
         if not isinstance(val_data, Dataset):
             val_data = _load_split(val_data, split)
         loader = DataLoader(

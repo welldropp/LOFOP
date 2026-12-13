@@ -85,6 +85,10 @@ class CocoAdapter(DatasetAdapter):
             attributes = {}
             if ann.get("iscrowd"):
                 attributes["iscrowd"] = int(ann["iscrowd"])
+            # OCR transcriptions: LOFOP's "text", or COCO-Text's "utf8_string".
+            text = ann.get("text", ann.get("utf8_string"))
+            if isinstance(text, str):
+                attributes["text"] = text
             category_id = int(ann["category_id"])
             if category_id not in known_categories:
                 raise DataError(
@@ -130,6 +134,8 @@ class CocoAdapter(DatasetAdapter):
                     "area": box.area,
                     "iscrowd": int(box.attributes.get("iscrowd", 0)),
                 }
+                if isinstance(box.attributes.get("text"), str):
+                    record["text"] = box.attributes["text"]
                 if box.segmentation is not None:
                     record["segmentation"] = box.segmentation
                 if box.keypoints is not None:

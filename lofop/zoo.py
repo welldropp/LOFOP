@@ -13,7 +13,8 @@ Two families live behind one entry point:
   transformer detectors, and their segmentation variants ``lf-detr-seg``
   (``lf-detr-n-seg``), ``lf-detr-s-seg`` and ``lf-detr-ex-seg``.
 * **Apache-2.0 DETR adapters** -- RT-DETR (``rtdetr-l``, ``rtdetr-x``,
-  ``rtdetr-v2-s|m|l``) through ``transformers`` and RF-DETR
+  ``rtdetr-v2-s|m|l``), D-FINE (``dfine-n|s|m|l|x``) and DEIMv2
+  (``deim-n``) through ``transformers``, and RF-DETR
   (``rfdetr-nano|small|medium|large``, ``rfdetr-seg-*``) through ``rfdetr``.
 
 This module only maps names; it imports nothing heavy, so name checks --
@@ -73,8 +74,10 @@ class AdapterSpec:
 
     Attributes:
         name: The name ``LOFOP(...)`` takes.
-        family: ``"rtdetr"`` (transformers) or ``"rfdetr"`` (rfdetr).
-        source: Hugging Face hub id (RT-DETR) or ``rfdetr`` class name.
+        family: ``"rtdetr"``, ``"dfine"``, ``"deim"`` (transformers) or
+            ``"rfdetr"`` (rfdetr).
+        source: Hugging Face hub id (transformers families) or ``rfdetr``
+            class name.
         task: ``"detect"`` or ``"segment"``.
         license: Licence of the code and weights.
     """
@@ -111,7 +114,25 @@ ADAPTER_MODELS: dict[str, AdapterSpec] = _specs(
     AdapterSpec("rfdetr-seg-small", "rfdetr", "RFDETRSegSmall", task="segment"),
     AdapterSpec("rfdetr-seg-medium", "rfdetr", "RFDETRSegMedium", task="segment"),
     AdapterSpec("rfdetr-seg-large", "rfdetr", "RFDETRSegLarge", task="segment"),
+    AdapterSpec("rfdetr-seg-xlarge", "rfdetr", "RFDETRSegXLarge", task="segment"),
+    AdapterSpec("rfdetr-seg-2xlarge", "rfdetr", "RFDETRSeg2XLarge", task="segment"),
+    AdapterSpec("dfine-n", "dfine", "ustc-community/dfine-nano-coco"),
+    AdapterSpec("dfine-s", "dfine", "ustc-community/dfine-small-coco"),
+    AdapterSpec("dfine-m", "dfine", "ustc-community/dfine-medium-coco"),
+    AdapterSpec("dfine-l", "dfine", "ustc-community/dfine-large-coco"),
+    AdapterSpec("dfine-x", "dfine", "ustc-community/dfine-xlarge-coco"),
+    # DEIMv2 sizes built on the HGNetv2 backbone (Apache-2.0 code and weights).
+    AdapterSpec("deim-n", "deim", "Intellindust/DEIMv2_HGNetv2_N_COCO"),
 )
+
+# Alternative spellings of adapter names.
+_ADAPTER_ALIASES = {
+    "dfine-nano": "dfine-n", "dfine-small": "dfine-s", "dfine-medium": "dfine-m",
+    "dfine-large": "dfine-l", "dfine-xlarge": "dfine-x",
+    "deimv2-n": "deim-n", "deim-v2-n": "deim-n", "deim-nano": "deim-n",
+    "deimv2-nano": "deim-n",
+    "rfdetr-seg-xl": "rfdetr-seg-xlarge", "rfdetr-seg-2xl": "rfdetr-seg-2xlarge",
+}
 
 # Models deliberately not offered, with the reason shown to the user.
 _PLUS_REASON = (
@@ -119,12 +140,21 @@ _PLUS_REASON = (
     "License rather than Apache-2.0. LOFOP excludes it so that everything "
     "LOFOP(...) loads stays Apache-2.0 and safe for commercial use"
 )
+_DINOV3_REASON = (
+    "is a DEIMv2 size built on a DINOv3-derived backbone, whose weights are "
+    "covered by Meta's DINOv3 License rather than Apache-2.0. LOFOP offers only "
+    "the HGNetv2-based DEIMv2 sizes (deim-n) so that everything LOFOP(...) loads "
+    "stays Apache-2.0 and safe for commercial use"
+)
 EXCLUDED_MODELS: dict[str, str] = {
-    name: _PLUS_REASON
-    for name in (
+    **{name: _PLUS_REASON for name in (
         "rfdetr-atto", "rfdetr-femto", "rfdetr-pico", "rfdetr-xl", "rfdetr-xlarge",
         "rfdetr-2xl", "rfdetr-2xlarge", "rfdetr-xxl", "rfdetr-xxlarge",
-    )
+    )},
+    **{name: _DINOV3_REASON for name in (
+        "deim-s", "deim-m", "deim-l", "deim-x", "deimv2-s", "deimv2-m", "deimv2-l",
+        "deimv2-x",
+    )},
 }
 # rfdetr class names that only rfdetr_plus provides; refused if reached by
 # any route (a checkpoint naming its class, a future rfdetr release).
@@ -132,7 +162,7 @@ EXCLUDED_RFDETR_CLASSES = frozenset(
     {"RFDETRAtto", "RFDETRFemto", "RFDETRPico", "RFDETRXLarge", "RFDETR2XLarge"}
 )
 
-_ADAPTER_PREFIXES = ("rtdetr", "rt-detr", "rfdetr", "rf-detr")
+_ADAPTER_PREFIXES = ("rtdetr", "rt-detr", "rfdetr", "rf-detr", "dfine", "d-fine", "deim")
 
 
 def _normalize(name: str) -> str:
@@ -176,7 +206,7 @@ def public_name(stem: str) -> str:
 
 
 def is_adapter_name(model: Any) -> bool:
-    """Whether ``model`` names (or tries to name) an RT-DETR / RF-DETR model."""
+    """Whether ``model`` names (or tries to name) a DETR adapter model."""
     if not isinstance(model, str) or Path(model).suffix:
         return False
     return _normalize(model).startswith(_ADAPTER_PREFIXES)
@@ -190,14 +220,15 @@ def adapter_spec(name: str) -> AdapterSpec:
             reason), or an unknown name (listing the known ones).
     """
     key = _normalize(name).replace("rt-detr", "rtdetr").replace("rf-detr", "rfdetr")
-    key = key.replace("rtdetrv2", "rtdetr-v2")
+    key = key.replace("rtdetrv2", "rtdetr-v2").replace("d-fine", "dfine")
+    key = _ADAPTER_ALIASES.get(key, key)
+    family = next((f for f in ("rfdetr", "dfine", "deim") if key.startswith(f)), "rtdetr")
     if key in EXCLUDED_MODELS:
         raise ModelError(
             f"{name!r} {EXCLUDED_MODELS[key]}",
-            context={"apache_2_rfdetr_models": _names("rfdetr")},
+            context={f"apache_2_{family}_models": _names(family)},
         )
     if key not in ADAPTER_MODELS:
-        family = "rfdetr" if key.startswith("rfdetr") else "rtdetr"
         raise ModelError(
             f"Unknown model {name!r}", context={"known": _names(family)}
         )
@@ -217,4 +248,13 @@ def list_models() -> dict[str, list[str]]:
         "lofop-v1": [n for n in native if "-v1" in n],
         "rtdetr": _names("rtdetr"),
         "rfdetr": _names("rfdetr"),
+        "dfine": _names("dfine"),
+        "deim": _names("deim"),
+        "ocr": _ocr_names(),
     }
+
+
+def _ocr_names() -> list[str]:
+    from lofop.ocr import OCR_MODELS
+
+    return list(OCR_MODELS)

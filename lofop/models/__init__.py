@@ -54,6 +54,7 @@ from lofop.models.mobile_backbone import (
     shuffle_index,
 )
 from lofop.models.neck import DeltaFusion, DeltaFusionV2
+from lofop.models.ocr_net import DBHead, LofopOCR, TextFPN, TextRecognizer
 from lofop.models.pose_head import VertexHead
 from lofop.models.poser import LofopPose
 from lofop.models.query_detector import LofopQuery
@@ -89,6 +90,10 @@ __all__ = [
     "LofopSegment",
     "LofopPose",
     "LofopQuery",
+    "LofopOCR",
+    "DBHead",
+    "TextFPN",
+    "TextRecognizer",
     "LFDETR",
     "LofopDETRSegment",
     "LumenNet",
