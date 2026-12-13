@@ -42,6 +42,11 @@ BOX_TOLERANCE = 1e-3   # px in the original image; measured worst case 3e-5
 SCORE_TOLERANCE = 1e-6  # measured worst case 9e-8
 CPP_DUMP = os.environ.get("LOFOP_CPP_PARITY_DUMP")
 
+# Stored in the exported graph's lofop.class_names metadata. Non-ASCII and
+# spaces on purpose: json.dumps writes \uXXXX escapes (a surrogate pair for the
+# emoji) that the C++ SDK must decode back to the same UTF-8.
+CLASS_NAMES = ["person", "caf\u00e9 table", "stop sign", "car \U0001F697"]
+
 # Non-square on purpose: letterboxing (and its inverse) only does real work
 # when the aspect ratio differs from the model's square input.
 IMAGE_SHAPES = [(150, 90), (70, 130), (96, 96), (321, 47)]
@@ -60,7 +65,8 @@ def make_image(width: int, height: int) -> Image.Image:
 def setup(tmp_path_factory):
     root = tmp_path_factory.mktemp("parity")
     torch.manual_seed(0)
-    detector = Detector("lofop-detect-n", num_classes=4, image_size=SIZE, device="cpu")
+    detector = Detector("lofop-detect-n", class_names=CLASS_NAMES, image_size=SIZE,
+                        device="cpu")
     detector.model.score_threshold = THRESHOLD
     detector.model.max_detections = MAX_DETECTIONS
     model_path = detector.export(root / "model.onnx")
@@ -85,17 +91,24 @@ def from_runtime(runtime, path):
     return [(hit.label, hit.score, list(hit.box)) for hit in runtime.predict(str(path))]
 
 
-def from_cpp(model_path, path):
+def run_cpp(model_path, path, threshold):
+    """(label, score, box) rows and the names the C++ SDK gave them."""
     completed = subprocess.run(
-        [CPP_DUMP, str(model_path), str(path), str(THRESHOLD), str(MAX_DETECTIONS)],
-        capture_output=True, text=True, check=False,
+        [CPP_DUMP, str(model_path), str(path), str(threshold), str(MAX_DETECTIONS)],
+        capture_output=True, text=True, encoding="utf-8", check=False,
     )
     assert completed.returncode == 0, completed.stderr
-    rows = []
+    rows, names = [], []
     for line in completed.stdout.splitlines():
-        label, score, *box = line.split()
+        numbers, name = line.split("\t", 1)
+        label, score, *box = numbers.split()
         rows.append((int(label), float(score), [float(v) for v in box]))
-    return rows
+        names.append(name)
+    return rows, names
+
+
+def from_cpp(model_path, path):
+    return run_cpp(model_path, path, THRESHOLD)[0]
 
 
 def assert_same(left, right, *, box_tol, score_tol):
@@ -121,6 +134,33 @@ def test_cpp_matches_runtime(setup, shape):
     # outputs by float32 ulps. Measured: boxes 1.5e-5 px, scores 9e-8.
     _, runtime, model_path, images = setup
     assert_same(from_cpp(model_path, images[shape]), from_runtime(runtime, images[shape]),
+                box_tol=1e-3, score_tol=1e-6)
+
+
+@pytest.mark.skipif(not CPP_DUMP, reason="set LOFOP_CPP_PARITY_DUMP to the C++ dump binary")
+def test_cpp_reads_class_names_from_the_model(setup):
+    # Zero-config: the dump sets no Options::class_names, so every name comes
+    # from the graph's lofop.class_names metadata, exactly as in Python.
+    _, runtime, model_path, images = setup
+    for shape in IMAGE_SHAPES:
+        rows, names = run_cpp(model_path, images[shape], THRESHOLD)
+        assert rows
+        assert names == [CLASS_NAMES[label] for label, _, _ in rows]
+        assert names == [hit.name for hit in runtime.predict(str(images[shape]))]
+
+
+@pytest.mark.skipif(not CPP_DUMP, reason="set LOFOP_CPP_PARITY_DUMP to the C++ dump binary")
+def test_cpp_reads_image_size_from_dynamic_models(setup, tmp_path):
+    # A dynamic-shape graph has no fixed side length; both runtimes fall back
+    # to its lofop.image_size metadata (SIZE), not the 640 default.
+    detector, _, _, images = setup
+    model_path = detector.export(tmp_path / "dynamic.onnx", dynamic=True)
+    runtime = RuntimeDetector(
+        model_path, score_threshold=THRESHOLD, max_detections=MAX_DETECTIONS,
+    )
+    assert runtime.image_size == SIZE
+    path = images[(150, 90)]
+    assert_same(from_cpp(model_path, path), from_runtime(runtime, path),
                 box_tol=1e-3, score_tol=1e-6)
 
 
@@ -179,14 +219,5 @@ def test_lf_detr_torch_matches_runtime(lf_setup, shape):
 def test_lf_detr_cpp_matches_runtime(lf_setup, shape):
     # The C++ SDK reads lofop.output_format from the graph and skips NMS.
     _, runtime, model_path, images = lf_setup
-    completed = subprocess.run(
-        [CPP_DUMP, str(model_path), str(images[shape]), str(LF_THRESHOLD),
-         str(MAX_DETECTIONS)],
-        capture_output=True, text=True, check=False,
-    )
-    assert completed.returncode == 0, completed.stderr
-    rows = []
-    for line in completed.stdout.splitlines():
-        label, score, *box = line.split()
-        rows.append((int(label), float(score), [float(v) for v in box]))
+    rows, _ = run_cpp(model_path, images[shape], LF_THRESHOLD)
     assert_same(rows, from_runtime(runtime, images[shape]), box_tol=1e-3, score_tol=1e-6)

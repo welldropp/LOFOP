@@ -266,7 +266,8 @@ def soft_nms(
     Where greedy :func:`nms` deletes every box overlapping a kept box, Soft-NMS
     multiplies its score down -- ``gaussian``: ``s *= exp(-iou^2 / sigma)``;
     ``linear``: ``s *= 1 - iou`` when ``iou > iou_threshold`` -- and only
-    discards boxes whose decayed score falls below ``score_threshold``. This
+    discards boxes whose decayed score falls below ``score_threshold`` (a
+    score equal to it is kept, as everywhere in LOFOP). This
     recovers true detections in crowded scenes that greedy NMS wrongly merges.
 
     Args:
@@ -325,7 +326,7 @@ def soft_nms(
     while True:
         best, best_score = -1, score_threshold
         for i in range(n):
-            if not done[i] and live[i] > best_score:
+            if not done[i] and live[i] >= score_threshold and (best < 0 or live[i] > best_score):
                 best, best_score = i, live[i]
         if best < 0:
             break
@@ -357,7 +358,8 @@ def decode_dense(
 
     The first stage of torch-free deployment post-processing: for each of the
     N candidate locations, take the highest-scoring class and keep the
-    candidate when that score clears ``score_threshold``. A contiguous float32
+    candidate when that score is at least ``score_threshold`` (``>=``, the
+    boundary rule shared by every LOFOP path). A contiguous float32
     numpy array or CPU tensor is passed to the native kernel zero-copy.
 
     Args:
@@ -421,7 +423,7 @@ def decode_dense(
         for c, value in enumerate(row):
             if float(value) > best_score:
                 best, best_score = c, float(value)
-        if best_score > score_threshold:
+        if best_score >= score_threshold:
             indices.append(i)
             labels_out.append(best)
             scores_out.append(best_score)

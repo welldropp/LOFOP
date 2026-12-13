@@ -416,7 +416,7 @@ def select_slots(
     """Final detections from an NMS-free LOFOP graph (LF-DETR, ``lofop-q-*``).
 
     Each query slot contributes at most one detection: its best class (the
-    first on a tie), kept when its score exceeds ``score_threshold``. Kept
+    first on a tie), kept when its score is at least ``score_threshold``. Kept
     slots are sorted by score, descending and stable (equal scores keep slot
     order), and capped at ``max_detections``. **No suppression** -- training
     gave every object one slot.
@@ -581,7 +581,7 @@ def postprocess_query(
     order = numpy.argpartition(-flat, top - 1)[:top] if 0 < top < flat.size else numpy.arange(
         flat.size)
     order = order[numpy.argsort(-flat[order], kind="stable")]
-    order = order[flat[order] > score_threshold]
+    order = order[flat[order] >= score_threshold]
     queries, labels = numpy.divmod(order, prob.shape[1])
     picked = box[queries]
     if box_format == "cxcywh":

@@ -11,7 +11,10 @@ reports (mAP@50, mAP@50:95, Precision, Recall).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 import torch
 from torch import Tensor
@@ -19,6 +22,30 @@ from torch import Tensor
 from lofop.models.losses import pairwise_iou
 
 _IOU_THRESHOLDS = [0.5 + 0.05 * i for i in range(10)]
+
+#: Score threshold used while *evaluating* a model. mAP integrates precision
+#: over the whole confidence range, so it needs low-confidence detections that
+#: the 0.25 inference default would hide. 0.05 is the cut LOFOP evaluated with
+#: before 1.3.0 (the old dense default), so reported mAP is unchanged.
+EVAL_SCORE_THRESHOLD = 0.05
+
+
+@contextmanager
+def evaluation_threshold(model: Any, ceiling: float = EVAL_SCORE_THRESHOLD) -> Iterator[None]:
+    """Lower ``model.score_threshold`` to at most ``ceiling`` for evaluation.
+
+    A model whose threshold is already lower keeps it. The original value is
+    restored afterwards, also when evaluation raises.
+    """
+    original = getattr(model, "score_threshold", None)
+    if original is None:
+        yield
+        return
+    model.score_threshold = min(float(original), float(ceiling))
+    try:
+        yield
+    finally:
+        model.score_threshold = original
 
 
 @dataclass(frozen=True)

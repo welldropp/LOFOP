@@ -368,14 +368,18 @@ class RFDETRModel(DetrModel):
         numpy = _require("numpy", "numpy")
         start = time.perf_counter()
         picture = self._image(image)
+        # rfdetr keeps scores strictly above its threshold; ask for one float32
+        # step lower, then apply LOFOP's own rule (score >= threshold).
+        cut = numpy.float32(score_threshold)
+        below = float(numpy.nextafter(cut, numpy.float32(-numpy.inf)))
         try:
-            found = self.rf_model.predict(picture, threshold=score_threshold,
-                                          include_source_image=False)
+            found = self.rf_model.predict(picture, threshold=below, include_source_image=False)
         except TypeError:  # rfdetr releases without include_source_image
-            found = self.rf_model.predict(picture, threshold=score_threshold)
+            found = self.rf_model.predict(picture, threshold=below)
         inferred = time.perf_counter()
         scores = numpy.asarray(found.confidence, dtype=numpy.float32).reshape(-1)
         order = numpy.argsort(-scores, kind="stable")
+        order = order[scores[order] >= cut]
         if self.max_detections > 0:
             order = order[: self.max_detections]
         masks = getattr(found, "mask", None)

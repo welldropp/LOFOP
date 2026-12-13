@@ -705,7 +705,11 @@ class Detector(LOFOP):
         """
         from torch.utils.data import DataLoader
 
-        from lofop.training import DetectionTorchDataset, evaluate_detections
+        from lofop.training import (
+            DetectionTorchDataset,
+            evaluate_detections,
+            evaluation_threshold,
+        )
         from lofop.training.torch_data import detection_collate
 
         loader = DataLoader(
@@ -713,7 +717,8 @@ class Detector(LOFOP):
             batch_size=batch_size, collate_fn=detection_collate,
         )
         predictions, targets = [], []
-        with torch.inference_mode():
+        # mAP needs the low-confidence tail; see EVAL_SCORE_THRESHOLD.
+        with torch.inference_mode(), evaluation_threshold(self.model):
             for images, batch_targets in loader:
                 for result in self.model.predict(images.to(self.device)):
                     predictions.append({k: v.cpu() for k, v in result.items()})

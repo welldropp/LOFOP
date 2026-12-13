@@ -52,8 +52,14 @@ public:
         for (std::size_t i = 0; i < 2; ++i) {
             output_names_.push_back(session_.GetOutputNameAllocated(i, allocator).get());
         }
+        output_format_ = read_metadata("output_format");
+        output_format_.erase(std::remove(output_format_.begin(), output_format_.end(), '"'),
+                             output_format_.end());
+        if (output_format_.empty()) {
+            output_format_ = "dense";
+        }
+        class_names_ = parse_json_string_list(read_metadata("class_names"));
         input_size_ = image_size > 0 ? image_size : infer_input_size();
-        output_format_ = read_output_format();
     }
 
     DenseOutput run(const float* nchw, std::size_t length) override {
@@ -97,33 +103,32 @@ public:
 
     std::string output_format() const override { return output_format_; }
 
+    std::vector<std::string> class_names() const override { return class_names_; }
+
 private:
-    // Read the side length from a fixed-shape graph; dynamic exports carry a
-    // symbolic (negative) dimension, where 640 is LOFOP's documented default.
+    // Same precedence as lofop.runtime.Detector: a fixed-shape graph's own
+    // side length, else the lofop.image_size metadata the exporter stores for
+    // dynamic-shape graphs, else LOFOP's documented default of 640.
     int infer_input_size() const {
         const auto shape = session_.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
         if (shape.size() == 4 && shape[2] > 0) {
             return static_cast<int>(shape[2]);
         }
-        return 640;
+        const int stored = parse_json_positive_int(read_metadata("image_size"));
+        return stored > 0 ? stored : 640;
     }
 
-    // The lofop.output_format metadata entry ("dense" or "query"), stored
-    // JSON-encoded by the Python exporter; files without it are dense.
-    std::string read_output_format() const {
+    // The raw (JSON-encoded) value of the lofop.<key> metadata entry the
+    // Python exporter writes; empty when the file has none.
+    std::string read_metadata(const char* key) const {
         Ort::AllocatorWithDefaultOptions allocator;
         try {
             const Ort::ModelMetadata metadata = session_.GetModelMetadata();
-            const auto value =
-                metadata.LookupCustomMetadataMapAllocated("lofop.output_format", allocator);
-            if (!value) {
-                return "dense";
-            }
-            std::string text = value.get();
-            text.erase(std::remove(text.begin(), text.end(), '"'), text.end());
-            return text.empty() ? "dense" : text;
+            const auto value = metadata.LookupCustomMetadataMapAllocated(
+                (std::string("lofop.") + key).c_str(), allocator);
+            return value ? std::string(value.get()) : std::string();
         } catch (const Ort::Exception&) {
-            return "dense";
+            return std::string();
         }
     }
 
@@ -133,6 +138,7 @@ private:
     std::vector<std::string> output_names_;
     int input_size_ = 640;
     std::string output_format_ = "dense";
+    std::vector<std::string> class_names_;
 };
 
 }  // namespace

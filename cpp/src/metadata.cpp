@@ -1,0 +1,183 @@
+// Readers for the JSON values LOFOP's exporter stores in an ONNX graph's
+// metadata_props (lofop.class_names, lofop.image_size, ...).
+//
+// The exporter writes them with Python's json.dumps, so this only needs the
+// small subset that produces: a list of strings, and an integer. Pulling in a
+// JSON library for that would add a dependency to every SDK build; these two
+// readers are self-contained and compiled with or without ONNX Runtime, which
+// also lets the test suite cover them in every build.
+
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "lofop/lofop.hpp"
+
+namespace lofop {
+namespace {
+
+void skip_space(const std::string& text, std::size_t& pos) {
+    while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos]))) {
+        ++pos;
+    }
+}
+
+void append_utf8(std::string& out, uint32_t code) {
+    if (code < 0x80) {
+        out += static_cast<char>(code);
+    } else if (code < 0x800) {
+        out += static_cast<char>(0xC0 | (code >> 6));
+        out += static_cast<char>(0x80 | (code & 0x3F));
+    } else if (code < 0x10000) {
+        out += static_cast<char>(0xE0 | (code >> 12));
+        out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (code & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (code >> 18));
+        out += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (code & 0x3F));
+    }
+}
+
+bool read_hex4(const std::string& text, std::size_t& pos, uint32_t& value) {
+    if (pos + 4 > text.size()) {
+        return false;
+    }
+    value = 0;
+    for (int i = 0; i < 4; ++i) {
+        const char c = text[pos++];
+        value <<= 4;
+        if (c >= '0' && c <= '9') {
+            value |= static_cast<uint32_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            value |= static_cast<uint32_t>(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            value |= static_cast<uint32_t>(c - 'A' + 10);
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Read one JSON string starting at text[pos] == '"'; false when malformed.
+bool read_string(const std::string& text, std::size_t& pos, std::string& out) {
+    if (pos >= text.size() || text[pos] != '"') {
+        return false;
+    }
+    ++pos;
+    out.clear();
+    while (pos < text.size()) {
+        const char c = text[pos++];
+        if (c == '"') {
+            return true;
+        }
+        if (c != '\\') {
+            out += c;  // raw UTF-8 bytes pass through (json.dumps ensure_ascii=False)
+            continue;
+        }
+        if (pos >= text.size()) {
+            return false;
+        }
+        const char escape = text[pos++];
+        switch (escape) {
+            case '"': out += '"'; break;
+            case '\\': out += '\\'; break;
+            case '/': out += '/'; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'n': out += '\n'; break;
+            case 'r': out += '\r'; break;
+            case 't': out += '\t'; break;
+            case 'u': {
+                uint32_t code = 0;
+                if (!read_hex4(text, pos, code)) {
+                    return false;
+                }
+                // A UTF-16 surrogate pair encodes one code point above U+FFFF.
+                if (code >= 0xD800 && code <= 0xDBFF && pos + 1 < text.size() &&
+                    text[pos] == '\\' && text[pos + 1] == 'u') {
+                    std::size_t next = pos + 2;
+                    uint32_t low = 0;
+                    if (read_hex4(text, next, low) && low >= 0xDC00 && low <= 0xDFFF) {
+                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                        pos = next;
+                    }
+                }
+                if (code >= 0xD800 && code <= 0xDFFF) {
+                    code = 0xFFFD;  // lone surrogate: replacement character
+                }
+                append_utf8(out, code);
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    return false;  // unterminated
+}
+
+}  // namespace
+
+std::vector<std::string> parse_json_string_list(const std::string& json) {
+    std::vector<std::string> values;
+    std::size_t pos = 0;
+    skip_space(json, pos);
+    if (pos >= json.size() || json[pos] != '[') {
+        return {};
+    }
+    ++pos;
+    skip_space(json, pos);
+    if (pos < json.size() && json[pos] == ']') {
+        ++pos;
+        skip_space(json, pos);
+        return pos == json.size() ? values : std::vector<std::string>{};
+    }
+    while (true) {
+        skip_space(json, pos);
+        std::string value;
+        if (!read_string(json, pos, value)) {
+            return {};
+        }
+        values.push_back(std::move(value));
+        skip_space(json, pos);
+        if (pos < json.size() && json[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        if (pos < json.size() && json[pos] == ']') {
+            ++pos;
+            break;
+        }
+        return {};
+    }
+    skip_space(json, pos);
+    return pos == json.size() ? values : std::vector<std::string>{};
+}
+
+int parse_json_positive_int(const std::string& json) {
+    std::size_t pos = 0;
+    skip_space(json, pos);
+    const std::size_t start = pos;
+    long long value = 0;
+    while (pos < json.size() && std::isdigit(static_cast<unsigned char>(json[pos]))) {
+        value = value * 10 + (json[pos] - '0');
+        if (value > 1000000) {
+            return 0;
+        }
+        ++pos;
+    }
+    if (pos == start) {
+        return 0;
+    }
+    skip_space(json, pos);
+    if (pos != json.size()) {
+        return 0;  // a float, a list, a string... not a side length
+    }
+    return static_cast<int>(value);
+}
+
+}  // namespace lofop

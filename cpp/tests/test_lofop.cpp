@@ -154,6 +154,16 @@ public:
     std::string output_format() const override { return "query"; }
 };
 
+// StubEngine's outputs from a model that carries its own class names, as an
+// exported LOFOP graph does through its lofop.class_names metadata.
+class NamedEngine : public StubEngine {
+public:
+    explicit NamedEngine(int size) : StubEngine(size) {}
+    std::vector<std::string> class_names() const override {
+        return {"person", "bicycle", "car"};
+    }
+};
+
 lofop::Options stub_options() {
     lofop::Options options;
     options.class_names = {"cat", "dog", "bird"};
@@ -312,6 +322,95 @@ void test_nms_free_decoding() {
     }
 }
 
+void test_threshold_is_inclusive() {
+    std::cout << "test_threshold_is_inclusive\n";
+    // A score equal to the threshold is kept (>=) on every path, as in
+    // PyTorch and lofop.runtime. StubEngine's class-1 box scores exactly 0.7f.
+    lofop::Options options = stub_options();
+    options.score_threshold = 0.7f;
+    lofop::Detector dense(std::unique_ptr<lofop::Engine>(new StubEngine(64)), options);
+    const auto kept = dense.predict(make_test_image());
+    check(kept.size() == 2, "dense decoding keeps a score equal to the threshold");
+
+    lofop::Detector query(std::unique_ptr<lofop::Engine>(new QueryEngine(64)), options);
+    check(query.predict(make_test_image()).size() == 3,
+          "NMS-free decoding keeps a score equal to the threshold");
+
+    options.soft_nms = true;
+    lofop::Detector soft(std::unique_ptr<lofop::Engine>(new StubEngine(64)), options);
+    bool has_boundary = false;
+    for (const auto& detection : soft.predict(make_test_image())) {
+        has_boundary = has_boundary || detection.label == 1;
+    }
+    check(has_boundary, "soft-NMS keeps a score equal to the threshold");
+
+    options.soft_nms = false;
+    options.score_threshold = std::nextafter(0.7f, 1.0f);
+    lofop::Detector above(std::unique_ptr<lofop::Engine>(new StubEngine(64)), options);
+    check(above.predict(make_test_image()).size() == 1,
+          "a threshold one ulp above the score drops it");
+}
+
+void test_metadata_parsing() {
+    std::cout << "test_metadata_parsing\n";
+    using lofop::parse_json_string_list;
+    const auto plain = parse_json_string_list("[\"person\", \"bicycle\", \"car\"]");
+    check(plain.size() == 3 && plain[0] == "person" && plain[2] == "car",
+          "a JSON string list parses");
+    check(parse_json_string_list("[]").empty(), "an empty list parses");
+    check(parse_json_string_list(" [ \"a\" ] ").size() == 1, "surrounding whitespace is fine");
+
+    const auto escaped = parse_json_string_list(
+        "[\"say \\\"hi\\\"\", \"back\\\\slash\", \"tab\\there\"]");
+    check(escaped.size() == 3 && escaped[0] == "say \"hi\"" && escaped[1] == "back\\slash" &&
+              escaped[2] == "tab\there",
+          "escapes decode");
+
+    // json.dumps (ensure_ascii) writes non-ASCII as \uXXXX, astral code points
+    // as surrogate pairs; both must come back as UTF-8.
+    const auto unicode = parse_json_string_list("[\"caf\\u00e9\", \"\\ud83d\\ude97\"]");
+    check(unicode.size() == 2 && unicode[0] == "caf\xc3\xa9" &&
+              unicode[1] == "\xf0\x9f\x9a\x97",
+          "\\u escapes and surrogate pairs decode to UTF-8");
+    const auto raw = parse_json_string_list("[\"caf\xc3\xa9\"]");
+    check(raw.size() == 1 && raw[0] == "caf\xc3\xa9", "raw UTF-8 passes through");
+
+    check(parse_json_string_list("").empty(), "missing metadata gives no names");
+    check(parse_json_string_list("[\"a\", 3]").empty(), "a non-string element is rejected");
+    check(parse_json_string_list("[\"a\"").empty(), "an unterminated list is rejected");
+    check(parse_json_string_list("[\"a]").empty(), "an unterminated string is rejected");
+    check(parse_json_string_list("{\"0\": \"a\"}").empty(), "a dict is rejected");
+    check(parse_json_string_list("[\"a\"] x").empty(), "trailing text is rejected");
+
+    using lofop::parse_json_positive_int;
+    check(parse_json_positive_int("640") == 640, "an integer parses");
+    check(parse_json_positive_int(" 320 ") == 320, "whitespace around an integer is fine");
+    check(parse_json_positive_int("") == 0, "missing metadata gives 0");
+    check(parse_json_positive_int("0") == 0, "zero is not a side length");
+    check(parse_json_positive_int("-640") == 0, "a negative value is rejected");
+    check(parse_json_positive_int("640.5") == 0, "a float is rejected");
+    check(parse_json_positive_int("[640, 640]") == 0, "a list is rejected");
+    check(parse_json_positive_int("99999999999") == 0, "an absurd size is rejected");
+}
+
+void test_model_class_names() {
+    std::cout << "test_model_class_names\n";
+    // Zero-config: no Options::class_names, so the model's own names apply.
+    lofop::Detector named(std::unique_ptr<lofop::Engine>(new NamedEngine(64)), lofop::Options{});
+    const auto results = named.predict(make_test_image());
+    check(results.size() == 2 && results[0].name == "person" && results[1].name == "bicycle",
+          "names come from the model when Options carries none");
+    check(named.class_names().size() == 3, "class_names() exposes the model's names");
+    check(named.class_name(7) == "class_7", "labels past the model's names fall back");
+
+    // Options::class_names still wins when set.
+    lofop::Detector overridden(std::unique_ptr<lofop::Engine>(new NamedEngine(64)),
+                               stub_options());
+    const auto renamed = overridden.predict(make_test_image());
+    check(!renamed.empty() && renamed[0].name == "cat", "Options::class_names override the model's");
+    check(overridden.class_names().front() == "cat", "class_names() reports the override");
+}
+
 void test_letterbox_golden_values() {
     std::cout << "test_letterbox_golden_values\n";
     // Pinned to the numbers tests/ops/test_preprocess.py::TestGoldenValues
@@ -432,6 +531,8 @@ void test_c_abi() {
     check(lofop_detector_predict_path(nullptr, "x.ppm", nullptr) == LOFOP_ERROR,
           "null handle is reported, not dereferenced");
     check(lofop_detector_input_size(nullptr) == LOFOP_ERROR, "null handle input size is an error");
+    check(lofop_detector_num_classes(nullptr) == 0, "null handle has no class names");
+    check(lofop_detector_class_name(nullptr, 0) == nullptr, "null handle gives no class name");
     lofop_detector_free(nullptr);  // must be safe
 }
 
@@ -443,6 +544,9 @@ int main() {
     test_image_construction();
     test_predict_pipeline();
     test_threshold_and_names();
+    test_threshold_is_inclusive();
+    test_metadata_parsing();
+    test_model_class_names();
     test_soft_nms_keeps_both();
     test_nms_free_decoding();
     test_high_class_ids();

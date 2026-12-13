@@ -104,7 +104,9 @@ for result in det.predict("clip.mp4", stream=True):      # generator, one frame 
   clamped to the image bounds; detections lying wholly in the padding are dropped) — no
   manual rescaling.
 - `conf=` (or the earlier `score_threshold=`) overrides the model's confidence cut for that
-  call only; a mapping sets per-class thresholds by class name or index.
+  call only; a mapping sets per-class thresholds by class name or index. The default is
+  0.25 and a score equal to the threshold is kept (`>=`), the same as `lofop.runtime` and
+  the C++ SDK.
 - `save=True` draws the results (boxes with class names and scores, plus masks and
   keypoints for task variants) onto copies of the original images and writes them to
   `save_dir` (default `runs/predict`, created on demand). Existing files are never

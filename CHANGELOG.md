@@ -6,7 +6,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-13
+
 ### Added
+- **The C++ SDK reads the model's own class names and input size** (audit
+  A24), so C++ inference is as zero-config as `lofop.runtime.Detector`:
+  - `Engine::class_names()` (default empty); the ONNX Runtime engine reads
+    the `lofop.class_names` metadata the exporter stores. `Detector` uses
+    them when `Options::class_names` is empty (an explicit list still
+    wins); `Detector::class_names()` reports the names in effect.
+  - `Options::image_size = 0` now means: the graph's fixed input shape,
+    else its `lofop.image_size` metadata (dynamic-shape exports), else 640
+    -- the precedence `lofop.runtime.Detector` already used.
+  - `lofop::parse_json_string_list` / `lofop::parse_json_positive_int`
+    (`cpp/src/metadata.cpp`): dependency-free readers for the JSON values
+    `json.dumps` writes, `\uXXXX` escapes and surrogate pairs decoded to
+    UTF-8. Compiled with or without ONNX Runtime.
+  - C ABI: `lofop_detector_num_classes` and `lofop_detector_class_name`.
+  - `lofop_parity_dump` prints each detection's resolved name; the
+    cross-language parity test exports a model with non-ASCII, spaced class
+    names and asserts C++ returns the same names as Python, and that a
+    dynamic-shape export runs at its stored `image_size` in C++.
+- `lofop.training.EVAL_SCORE_THRESHOLD` (0.05) and
+  `lofop.training.evaluation_threshold(model)`, a context manager that lowers
+  a model's threshold for the duration of an evaluation and restores it.
+- `tests/test_threshold_parity.py`: the boundary and default on every path.
 - **LF-DETR, LOFOP's native NMS-free transformer family** (`lf-detr-n`,
   `lf-detr-s`, `lf-detr-ex`; also `lfdetr-*` / `LF-DETR-*`), in
   `lofop/models/lf_detr.py` with configs `lofop/configs/lofop-detect/lf-detr-*.yaml`.
@@ -251,6 +275,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
   to make `soft_nms` class-aware).
 ### Changed
+- **One confidence rule everywhere: default 0.25, kept when `score >=
+  threshold`** (audits A21, A27).
+  - The PyTorch dense detector (`LofopDetect`, and the shipped
+    `base.yaml` / `base-v1.yaml` configs every `lofop-detect-*` variant
+    inherits) defaulted to 0.05 while `lofop.runtime` and the C++ SDK used
+    0.25, so the same model returned more boxes in Python than once
+    exported. All three now default to 0.25. Set
+    `detector.model.score_threshold` (or pass `conf=`) for the old behaviour.
+  - The decode kernels (`decode_dense` and `soft_nms` in C++, CUDA and the
+    Python fallbacks), `LofopDetect` / `LofopQuery` / `LFDETR.predict`,
+    `postprocess_query` and the RF-DETR adapter kept scores strictly above
+    the threshold, while the per-class filter kept scores equal to it. Every
+    path now keeps a score equal to the threshold. Only a score exactly on
+    the threshold changes outcome.
+  - Evaluation is unaffected: `Trainer.evaluate` and `Detector.evaluate`
+    score at `EVAL_SCORE_THRESHOLD` (0.05, the cut they used before), since
+    mAP integrates over the low-confidence tail that the 0.25 inference
+    default hides. Reported mAP is unchanged.
+- Version 1.3.0 across `pyproject.toml`, `lofop/version.py`, the C++ SDK
+  (`project(lofop VERSION ...)`, `lofop::kVersion`) and the docs (audit A25:
+  the code reported 1.2.2 while the docs described 1.3 behaviour).
 - **`lofop.ops.assignment.optimal_assignment` solves rectangular matrices
   directly** (shorter side as rows) instead of padding them square: O(n^2 m)
   for n <= m. Matching 3 objects to 300 queries drops from about 0.3 s per
@@ -485,7 +530,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Python SDK (`Detector`) and the `lofop` CLI.
 - Packaging for PyPI (wheel/sdist) and AUR; CI and release workflows.
 
-[Unreleased]: https://github.com/tedo001/LOFOP/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/tedo001/LOFOP/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/tedo001/LOFOP/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/tedo001/LOFOP/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/tedo001/LOFOP/compare/v1.1.3...v1.2.1
 [1.1.3]: https://github.com/tedo001/LOFOP/compare/v1.1.2...v1.1.3

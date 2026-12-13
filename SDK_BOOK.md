@@ -2,7 +2,7 @@
 
 **A complete guide to the LOFOP Python SDK, from your first detection to extending the framework.**
 
-LOFOP 1.2.2 &middot; Python 3.10+ &middot; Apache-2.0
+LOFOP 1.3.0 &middot; Python 3.10+ &middot; Apache-2.0
 
 ---
 
@@ -94,7 +94,7 @@ keep working.
 Verify:
 
 ```bash
-lofop version      # 1.2.2
+lofop version      # 1.3.0
 lofop doctor       # environment + which ops backend is active
 ```
 
@@ -289,6 +289,13 @@ for result in model.predict("traffic.mp4", stream=True):
 `model.predict(source)`.
 
 #### Confidence thresholds
+
+Every LOFOP path -- PyTorch, `lofop.runtime` and the C++ SDK -- defaults to a
+confidence threshold of **0.25** and keeps a detection whose score is **at or above** it
+(`>=`), so a model returns the same boxes before and after export. `evaluate` (and
+validation during `train`) scores at 0.05 instead (`lofop.training.EVAL_SCORE_THRESHOLD`),
+because mAP needs the low-confidence detections the inference default hides; the model's
+own threshold is restored afterwards.
 
 `conf` sets the threshold for one call; the model's own threshold is restored afterwards
 even if the call raises. A float applies to every class; a mapping sets per-class
@@ -1454,7 +1461,9 @@ detections = det.predict(image)
 
 The same runtime exists as a C++ library for hosts with no Python at all. It
 links the same `lofop/csrc` kernels, so preprocessing and post-processing are
-bit-identical to the Python path. It reads `lofop.output_format` from the graph, so an
+bit-identical to the Python path. Like `lofop.runtime` it is zero-config: it reads the
+`lofop.class_names` and `lofop.image_size` the exporter stores (names for every
+detection, the input size of a dynamic-shape graph) and `lofop.output_format`, so an
 LF-DETR export decodes without NMS automatically; `Options::decoding`
 (`Decoding::Auto`, `Nms`, `NmsFree`; `decoding` in the C ABI) overrides that. For
 segmentation and pose graphs the C++ SDK returns the boxes only, and it does not read

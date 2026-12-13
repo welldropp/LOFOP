@@ -6,7 +6,7 @@ num_classes: 80
 
 model:
   type: model/LofopDetect
-  score_threshold: 0.05
+  score_threshold: 0.25
   nms_iou: 0.6
   max_detections: 300
   backbone:
