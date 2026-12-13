@@ -196,6 +196,7 @@ Detector(
     device=None,                # "cpu" / "cuda"; auto-selects CUDA when available
     num_keypoints=None,         # pose variants only
     nms_mode=None,              # "greedy" | "soft" | "free"; dense variants only
+    pretrained=False,           # True: download the variant's published weights
 )
 ```
 
@@ -207,8 +208,8 @@ Five ways to say which model:
 ```python
 Detector("lofop-n")                                 # variant name
 Detector("n")                                       # the prefix is optional
-Detector("lofop-n.pt")                              # loads the file if it exists, else
-                                                    # builds lofop-n (with a warning)
+Detector("lofop-n.pt")                              # the file if it exists, else the
+                                                    # cached or downloaded hub weights
 Detector("path/to/my-model.yaml")                   # your own config
 Detector("runs/train/best.pt")                      # a checkpoint that records its model
 Detector(already_built_module)                      # a module you built yourself
@@ -553,6 +554,63 @@ twice the latency of the dense model of similar size.
 det = Detector("lf-detr-n", num_classes=80)
 print(det.num_parameters)     # 2226912: 2219136 exported plus 7776 training-only
 ```
+
+### Pretrained weights from the hub
+
+Published weights live in the Hugging Face Hub repository
+[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS), one
+`<variant>.pt` and one `<variant>.onnx` per variant. Name the file and LOFOP finds it:
+
+```python
+model = LOFOP("lofop-n.pt")                 # PyTorch, fused for inference
+model = LOFOP("lofop-n.onnx")               # torch-free runtime
+model = LOFOP("lofop-n", pretrained=True)   # same as "lofop-n.pt"
+```
+
+The file is looked up in this order:
+
+1. the path itself, when it exists (a local `lofop-n.pt` always wins);
+2. the weights cache, `~/.cache/lofop/weights/`;
+3. a download from the hub into that cache, resumed if interrupted.
+
+Every download is checked with SHA-256: against `lofop/configs/weights.json` when the
+release lists the file, otherwise against the hash the hub reports for it. A file that
+fails the check is deleted, never loaded. A variant whose weights have not been uploaded
+yet raises a `LofopError` that says so; `LOFOP("lofop-n")` still builds the architecture
+with untrained weights. Old aliases resolve to the current file
+(`"lofop-detect-n.pth"` fetches `lofop-n.pt`); a path with a directory
+(`models/lofop-n.pt`) is never looked up on the hub.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LOFOP_HUB_URL` | `https://huggingface.co` | hub (or mirror) base URL |
+| `LOFOP_HUB_REPO` | `tedo001/LOFOPV1-WEIGHTS` | repository id |
+| `LOFOP_HUB_REVISION` | `main` | branch, tag or commit |
+| `LOFOP_WEIGHTS_DIR` | `~/.cache/lofop/weights` | the cache |
+| `HF_TOKEN` | unset | token for a private repository (sent to the hub host only) |
+
+Offline, copy the files into the cache directory and nothing is downloaded. The same
+functions are available directly, without torch: `lofop.weights.resolve_weights`,
+`pretrained_weights`, `weights_dir`, `hub_file_url`.
+
+The hub `.pt` files are fused (`fuse()`, chapter 7), so they are for inference:
+`train()` refuses them. To fine-tune, start from `LOFOP("lofop-n")` or from an unfused
+checkpoint.
+
+**Publishing weights.** `scripts/publish_weights.py` turns a trained checkpoint into the
+two hub files in one command:
+
+```bash
+python scripts/publish_weights.py runs/train/best.pt --variant lofop-n --no-upload
+python scripts/publish_weights.py runs/train/best.pt --variant lofop-n --update-manifest
+```
+
+It fuses the model, saves `lofop-n.pt`, exports `lofop-n.onnx`, reloads both and checks
+they reproduce the model's detections, and prints each file's SHA-256. Then it uploads them
+with `huggingface_hub.HfApi` (`pip install huggingface_hub`; token from `--token`,
+`$HF_TOKEN` or `huggingface-cli login`). `--update-manifest` records the hashes in
+`lofop/configs/weights.json`, so the next release pins them. `--unfused` publishes a `.pt`
+that can be fine-tuned; `--no-upload` stops after the checks.
 
 ### Third-party DETR models: RT-DETR and RF-DETR
 

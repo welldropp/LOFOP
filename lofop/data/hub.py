@@ -475,6 +475,7 @@ def download_file(
     sha256: str | None = None,
     timeout: float = 60.0,
     label: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Path:
     """Download ``url`` to ``path``, resuming a partial ``path.part`` file.
 
@@ -483,6 +484,8 @@ def download_file(
     retryable HTTP statuses are retried up to ``retries`` times, each attempt
     resuming from where the previous one stopped. Progress is logged at
     most every few seconds.
+
+    ``headers`` are sent with every request (e.g. an ``Authorization`` token).
 
     Returns:
         ``path``, once complete and (if given) checksum-verified.
@@ -496,7 +499,7 @@ def download_file(
     attempts = max(1, int(retries))
     for attempt in range(1, attempts + 1):
         try:
-            _fetch_once(url, part, timeout=timeout, label=label)
+            _fetch_once(url, part, timeout=timeout, label=label, headers=headers)
             break
         except _Retryable as exc:
             if attempt == attempts:
@@ -522,16 +525,39 @@ class _Retryable(Exception):
         self.reason = reason
 
 
-def _fetch_once(url: str, part: Path, *, timeout: float, label: str) -> None:
+class _SameHostAuth(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but keep ``Authorization`` on the original host.
+
+    Model hubs answer a download with a redirect to signed storage URLs; the
+    token must not travel there (it leaks, and the storage rejects a second
+    credential).
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and (
+            urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc
+        ):
+            new.remove_header("Authorization")
+        return new
+
+
+_OPENER = urllib.request.build_opener(_SameHostAuth)
+
+
+def _fetch_once(
+    url: str, part: Path, *, timeout: float, label: str,
+    headers: dict[str, str] | None = None,
+) -> None:
     from lofop.version import __version__
 
     offset = _size(part)
-    headers = {"User-Agent": f"lofop/{__version__}"}
+    headers = {"User-Agent": f"lofop/{__version__}", **(headers or {})}
     if offset:
         headers["Range"] = f"bytes={offset}-"
     request = urllib.request.Request(url, headers=headers)
     try:
-        response = urllib.request.urlopen(request, timeout=timeout)
+        response = _OPENER.open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
         if exc.code == 416 and offset:
             # The partial file is as long as (or longer than) the resource:
