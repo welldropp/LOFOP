@@ -144,7 +144,10 @@ NATIVE_NOTE = """\
 Native rows: parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
 MACs of convolution and linear layers for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
-input). AP is `pending` until COCO pretraining completes and the weights are published."""
+input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` and `lofop-mb-n/s` are
+NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the
+one-to-many branch they also train with is counted in neither. AP is `pending` until COCO
+pretraining completes and the weights are published."""
 
 
 def _fmt(value: float, digits: int = 2) -> str:
@@ -173,7 +176,9 @@ def measure_native(name: str, task: str) -> Row:
         size = int(model.image_size)
         with torch.inference_mode():
             flops = count_flops(network, size, forward=network.predict)
-        params = sum(p.numel() for p in network.parameters())
+        # What inference runs: an NMS-free detector's training-only branch is left out.
+        used = getattr(network, "inference_parameters", network.parameters)()
+        params = sum(p.numel() for p in used)
         shape = f"{size}×{size}"
         dataset = "COCO val2017" + (" (keypoints)" if task == "pose" else "")
     return Row(f"**{name}**", task, shape, dataset, "pending", "pending",

@@ -29,7 +29,10 @@ def test_native_rows_are_measured(zoo):
     lines = table.strip().splitlines()
     assert lines[0] == "| " + " | ".join(zoo.HEADER) + " |"
     assert len(lines) == 4  # header, rule, two rows
-    params = sum(p.numel() for p in LOFOP("lofop-mb-n", device="cpu").model.parameters())
+    # The parameters inference uses: the NMS-free head's training-only branch is left out.
+    network = LOFOP("lofop-mb-n", device="cpu").model
+    params = sum(p.numel() for p in network.inference_parameters())
+    assert params < sum(p.numel() for p in network.parameters())
     mb_n = lines[2].split(" | ")
     assert mb_n[0] == "| **lofop-mb-n**" and mb_n[4] == mb_n[5] == "pending"
     assert mb_n[6] == f"{params / 1e6:.2f}" and float(mb_n[7]) > 0

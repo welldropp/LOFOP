@@ -381,6 +381,24 @@ class RTDETRModel(DetrModel):
         self.hf_model.eval()
         return self
 
+    def compile(self, **kwargs: Any) -> RTDETRModel:
+        """Compile the transformers model with ``torch.compile``; returns ``self``.
+
+        ``kwargs`` go to ``torch.compile``; the first prediction afterwards
+        compiles. Only prediction runs the compiled model (it shares the
+        weights): training and export keep the ordinary forward, and a model
+        that :meth:`train` rebuilt for new classes predicts uncompiled until
+        compiled again.
+        """
+        torch = _require("torch", "PyTorch")
+        self._compiled = (self.hf_model, torch.compile(self.hf_model, **kwargs))
+        return self
+
+    def _forward(self) -> Any:
+        """The model prediction calls: the compiled one when it is current."""
+        compiled = getattr(self, "_compiled", None)
+        return compiled[1] if compiled and compiled[0] is self.hf_model else self.hf_model
+
     def _probabilities(self, logits: Any) -> Any:
         torch = _require("torch", "PyTorch")
         if self.sigmoid:
@@ -399,7 +417,7 @@ class RTDETRModel(DetrModel):
         batch = pixels.unsqueeze(0).to(self.device, dtype=self.dtype)
         prepared = time.perf_counter()
         with torch.no_grad():
-            output = self.hf_model(pixel_values=batch)
+            output = self._forward()(pixel_values=batch)
             scores = self._probabilities(output.logits)[0].float().cpu().numpy()
             boxes = output.pred_boxes[0].float().cpu().numpy()
         inferred = time.perf_counter()

@@ -193,7 +193,10 @@ class TestDetectorWiring:
         targets = [{"boxes": torch.tensor([[4.0, 4.0, 40.0, 40.0]]), "labels": torch.tensor([1])}]
         losses = det.model.compute_losses(torch.rand(1, 3, 64, 64), targets)
         losses["total"].backward()
-        [cls_targets] = seen
+        # One-to-many branch first; lofop-n's NMS-free head then scores its
+        # one-to-one branch with its own assigner.
+        cls_targets, one_to_one_targets = seen
+        assert int((one_to_one_targets > 0).sum()) == 1
         assert cls_targets[:3, 1].tolist() == pytest.approx([0.9, 0.5, 0.1])
         assert cls_targets[3:].sum() == 0 and cls_targets[:, 0].sum() == 0
 

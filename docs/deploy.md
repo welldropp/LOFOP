@@ -59,11 +59,12 @@ detections.boxes, detections.scores, detections.labels     # final results
 onnxruntime + LOFOP-core inference stack has no deep-learning-framework dependency. This is
 exactly the stack the `docker/Dockerfile-onnx` image ships.
 
-### NMS-free graphs (LF-DETR, `lofop-q-*`)
+### NMS-free graphs (`lofop-n/s/m/ex/mb-n/mb-s`, LF-DETR, `lofop-q-*`)
 
-An NMS-free model exports the same `(boxes, scores)` pair, one row per query slot, and
-its metadata says `lofop.output_format = "query"`. There is nothing to suppress, so the
-last step is a threshold and a sort:
+An NMS-free model exports the same `(boxes, scores)` pair, one row per query slot (per
+pyramid location of the one-to-one head branch for the CNN detectors), and its metadata
+says `lofop.output_format = "query"` (and `nms_free: true` for the CNN detectors). There
+is nothing to suppress, so the last step is a threshold and a sort:
 
 ```python
 from lofop.deploy.postprocess import select_slots
