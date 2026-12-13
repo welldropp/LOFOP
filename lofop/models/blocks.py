@@ -289,6 +289,22 @@ def is_fused(module: nn.Module) -> bool:
     return True
 
 
+def has_folded(module: nn.Module) -> bool:
+    """Whether :func:`fuse_modules` has already folded something in ``module``.
+
+    True once any :class:`ConvNormAct` has lost its batch-norm or any
+    :class:`RepConv` has merged its branches. Such a model is for inference:
+    its checkpoints load only into a model fused the same way, and training it
+    would run without the normalization it was designed with.
+    """
+    for child in module.modules():
+        if isinstance(child, RepConv) and child.fused:
+            return True
+        if isinstance(child, ConvNormAct) and not isinstance(child.norm, nn.BatchNorm2d):
+            return True
+    return False
+
+
 def has_branches(module: nn.Module) -> bool:
     """Whether ``module`` contains a :class:`RepConv` that has not been merged."""
     return any(isinstance(child, RepConv) and not child.fused for child in module.modules())

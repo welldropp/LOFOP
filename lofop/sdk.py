@@ -53,6 +53,7 @@ from lofop.data.dataset import Dataset
 from lofop.data.visualize import tile_images
 from lofop.deploy.exporters import ExportConfig, prepare_export
 from lofop.deploy.postprocess import Detections, Results, render_annotations
+from lofop.models.blocks import has_folded
 from lofop.models.detector import LofopDetect
 from lofop.models.query_detector import LofopQuery
 from lofop.ops.preprocess import (
@@ -213,8 +214,9 @@ def _source_image(source: ImageSource) -> Image.Image:
         return source.convert("RGB")
     if getattr(source, "ndim", None) in (2, 3):  # HWC uint8 array (e.g. a video frame)
         return Image.fromarray(source).convert("RGB")
-    with Image.open(source) as image:
-        return image.convert("RGB")
+    from lofop.data.orientation import open_image
+
+    return open_image(source)
 
 
 def _read_checkpoint(path: str | Path) -> tuple[dict, dict | None]:
@@ -295,6 +297,43 @@ def _load_split(data: Any, split: str) -> Dataset:
     root = spec.get(f"{split}_image_root") or spec.get("image_root")
     return load_dataset(spec.get("format", "coco"), source,
                         **({"image_root": root} if root else {}))
+
+
+def _refuse_fused_training(model: Any) -> None:
+    """Raise when ``model`` has been fused for inference."""
+    if has_folded(model):
+        raise LofopError(
+            "This model was fused for inference (fuse() folded its batch-norms and "
+            "merged its RepConv branches), so it cannot be trained. Train the unfused "
+            "model, or rebuild it from its unfused checkpoint, and call fuse() afterwards"
+        )
+
+
+def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
+    """Load ``state`` into ``model``, fusing the model first for fused checkpoints.
+
+    Checkpoints saved before LOFOP recorded ``fused`` are recognised by their
+    keys: when a plain load fails, the model is fused and the load retried.
+    """
+    if fused:
+        model.fuse()
+    try:
+        model.load_state_dict(state)
+        return
+    except RuntimeError as exc:
+        error = exc
+    if not fused and not has_folded(model):
+        model.fuse()
+        try:
+            model.load_state_dict(state)
+            return
+        except RuntimeError:
+            pass
+    raise ModelError(
+        "The checkpoint's weights do not fit this architecture: "
+        + str(error).splitlines()[0],
+        context={"checkpoint": str(source)},
+    ) from error
 
 
 def _model_name(model: Any) -> str:
@@ -452,8 +491,12 @@ class Detector(LOFOP):
                 )
             self.model.nms_mode = nms_mode
         if checkpoint is not None:
-            self.model.load_state_dict(state if state is not None
-                                       else load_checkpoint_state(checkpoint))
+            _load_weights(
+                self.model,
+                state if state is not None else load_checkpoint_state(checkpoint),
+                fused=bool((record or {}).get("fused")),
+                source=checkpoint,
+            )
             logger.info("Loaded weights from %s", checkpoint)
         self.model.to(self.device).eval()
 
@@ -571,6 +614,7 @@ class Detector(LOFOP):
         from lofop.data import load_dataset
         from lofop.training import DetectionTorchDataset, Trainer
 
+        _refuse_fused_training(self.model)
         if self.dtype != torch.float32:
             logger.warning(
                 "Training runs in float32 (with AMP on GPUs); converting the %s model "
@@ -656,6 +700,8 @@ class Detector(LOFOP):
         }
         if self.model_config is not None:
             record["config"] = self.model_config
+        if has_folded(self.model):
+            record["fused"] = True  # reloading fuses the rebuilt model first
         return record
 
     def _task_extras(self) -> dict[str, bool]:
@@ -843,7 +889,8 @@ class Detector(LOFOP):
                 set the config fields (``nms_free=True`` insists on an
                 NMS-free graph: LF-DETR and its ``-seg`` variants,
                 ``lofop-q-*``); ``fp16`` is an alias of ``half``; anything else goes
-                to the exporter (``tolerance``, ``calibration_inputs``,
+                to the exporter (``tolerance``, ``exporter="legacy"`` for
+                PyTorch's older ONNX exporter, ``calibration_inputs``,
                 ``workspace``, ...).
 
         Every export records the class names, image size, task, version and
@@ -937,10 +984,12 @@ class Detector(LOFOP):
     def fuse(self) -> Detector:
         """Fold every Conv2d + BatchNorm2d pair into one convolution, in place.
 
-        Fewer layers and no normalization pass at inference, with outputs equal
-        to the unfused model up to float32 rounding. Leaves the model in eval
-        mode and is meant for inference and export: train, then fuse. Returns
-        ``self`` so it chains (``Detector(...).fuse().export("m.onnx")``).
+        Also merges RepConv branches. Fewer layers and no normalization pass at
+        inference, with outputs equal to the unfused model up to float32
+        rounding. Leaves the model in eval mode and is meant for inference and
+        export: train, then fuse. A fused model saves and reloads as fused, but
+        refuses :meth:`train`. Returns ``self`` so it chains
+        (``Detector(...).fuse().export("m.onnx")``).
         """
         self.model.fuse()
         return self

@@ -135,8 +135,8 @@ det.preview_batch(data="coco128", split="train")    # a hub dataset or data: map
 Validates the dataset (logging a warning that lists any issues), builds the training
 dataset `train()` would use, and saves one augmented batch, with its ground-truth boxes,
 class names, masks and keypoints drawn on, as a grid image. `strong_augment=True` (default)
-previews mosaic and colour jitter. Segmentation and pose models need `strong_augment=False`,
-as in training.
+previews mosaic and colour jitter, for every task (masks and keypoints move with their
+objects).
 
 ## Training: `train()`
 

@@ -46,3 +46,20 @@ class TestCocoExtras:
         assert ann["keypoints"] == [8.0, 8.0, 2, 0.0, 0.0, 0]
         assert ann["num_keypoints"] == 1
         assert "segmentation" not in saved["annotations"][1]
+
+    @staticmethod
+    def test_keypoint_names_roundtrip(tmp_path):
+        payload = _payload()
+        payload["categories"][0]["keypoints"] = ["left_eye", "right_eye"]
+        source = tmp_path / "in.json"
+        source.write_text(json.dumps(payload), encoding="utf-8")
+
+        dataset = load_dataset("coco", source)
+        assert dataset.categories[0].keypoint_names == ("left_eye", "right_eye")
+
+        target = tmp_path / "out.json"
+        save_dataset(dataset, "coco", target)
+        saved = json.loads(target.read_text(encoding="utf-8"))
+        assert saved["categories"] == [
+            {"id": 7, "name": "thing", "keypoints": ["left_eye", "right_eye"]},
+        ]

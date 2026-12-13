@@ -7,6 +7,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Fixed
+- **Fused models could not be reloaded or safely retrained** (audit A31).
+  `LOFOP("lofop-n").fuse().save("m.pt")` wrote weights without batch-norm or
+  RepConv branch keys, and `LOFOP("m.pt")` failed with a raw `RuntimeError`.
+  Checkpoints now record `fused`, and loading fuses the rebuilt model first;
+  fused checkpoints written before this are recognised by their keys.
+  `train()` on a fused model raises a `LofopError` (the `Trainer` a
+  `ValueError`) instead of silently training without batch-norms. A
+  checkpoint that fits no architecture raises `ModelError`. New helper
+  `lofop.models.blocks.has_folded`. Tests: `tests/sdk/test_fused_checkpoints.py`.
+- **EXIF orientation was ignored** (audit A12). A phone photo tagged "rotate
+  90°" was predicted sideways. `lofop.runtime.Image.load`, `predict()`,
+  plots, crops, the YOLO reader and dataset previews now apply the tag. For
+  training images, the annotation's recorded width x height decides, so
+  datasets labelled on the stored pixels keep working. New torch-free module
+  `lofop.data.orientation` (`open_image`, `open_sample_image`,
+  `oriented_size`). The C++ SDK reads PPM / PGM (no EXIF); `stb_image` builds
+  ignore the tag as before. Tests: `tests/data/test_orientation.py`.
+- **Scheduler tests stepped the scheduler before the optimizer** (audit A14),
+  which PyTorch warns skips the first learning rate. The tests now step in
+  training order, and pytest turns that warning into an error.
+
 - **The quality benchmark scored detections at the deployment threshold**
   (audit A29). `benchmarks/quality_benchmark.py` collected predictions at
   0.25 after 1.3.0 raised the default, so its mAP was not comparable with
@@ -37,6 +58,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `train_image_root` / `val_image_root`.
 
 ### Added
+- **ONNX export uses PyTorch's `torch.export`-based exporter** (audit A15).
+  From opset 18 (the default), `export("model.onnx")` writes the graph with
+  `dynamo=True`: smaller graphs (268 nodes for `lofop-n` against 680), no
+  deprecation warning, and dynamic batch / height / width for every model.
+  If that exporter fails or its graph does not verify, export falls back to
+  the legacy exporter and logs why. Opsets below 18 use the legacy exporter;
+  `export(..., exporter="dynamo" | "legacy")` forces one (no fallback). The
+  dense export wrapper now decodes boxes in one batched op, so a dynamic
+  graph no longer fixes the batch size. Tests:
+  `tests/deploy/test_onnx_exporter_choice.py`.
+- **Strong augmentation for segmentation and pose; pose flip** (audit A22).
+  `strong_augment=True` no longer raises for mask or keypoint targets: mosaic
+  moves masks and keypoints with their objects (`mosaic_targets`). Pose data
+  is flipped when the dataset names its keypoints: `left_*` and `right_*`
+  trade places (`keypoint_flip_index`, `flip_targets`), or pass
+  `DetectionTorchDataset(..., flip_index=[...])`. `Category.keypoint_names`
+  carries COCO `categories[].keypoints` through loading and saving.
 - **Keras-style `model.summary()`.** `Detector.summary()` now prints a boxed
   table (`┏━┳━┓` header, `├─┼─┤` between rows) under
   `Model: "lofop-s" (detect, input: (1, 3, 640, 640), device: cpu, fused: no)`.

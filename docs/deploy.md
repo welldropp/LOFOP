@@ -28,6 +28,12 @@ Design decisions:
   width axes for servers that accept variable input sizes; each spatial dimension must be a
   multiple of 32. The grid points are recomputed from the input shape at run time, and export is
   verified at two resolutions so a graph that silently baked in one size cannot pass.
+- **PyTorch's current exporter.** From opset 18 (the default) the graph is written by the
+  `torch.export`-based exporter (`dynamo=True`), which gives a smaller graph (268 nodes for
+  `lofop-n` against 680) and none of the legacy exporter's deprecation warnings. If it fails, or
+  its graph does not verify, export falls back to the legacy TorchScript-based exporter and logs
+  why. Opsets below 18 use the legacy exporter; `export_onnx(..., exporter="dynamo" | "legacy")`
+  forces one (no fallback).
 - **Verification is on by default.** Export runs the graph under onnxruntime and compares
   against torch outputs; a checkpoint that exports but diverges numerically fails loudly
   instead of shipping.

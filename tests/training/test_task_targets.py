@@ -6,15 +6,17 @@ torch = pytest.importorskip("torch")
 
 from PIL import Image  # noqa: E402
 
-from lofop.core.exceptions import DataError  # noqa: E402
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample  # noqa: E402
 from lofop.training.torch_data import DetectionTorchDataset  # noqa: E402
 
 
-def tiny_dataset(tmp_path, *, with_polygons=False, with_keypoints=False, images=2):
+def tiny_dataset(
+    tmp_path, *, with_polygons=False, with_keypoints=False, images=2, keypoint_names=None,
+):
     root = tmp_path / "images"
     root.mkdir(exist_ok=True)
-    dataset = Dataset("tiny", [Category(1, "thing")], image_root=root)
+    category = Category(1, "thing", keypoint_names=keypoint_names)
+    dataset = Dataset("tiny", [category], image_root=root)
     for i in range(images):
         Image.new("RGB", (32, 32), (i * 40 % 255, 100, 50)).save(root / f"{i}.png")
         ann = BoxAnnotation(bbox=(4.0, 4.0, 24.0, 24.0), category_id=1)
@@ -77,20 +79,55 @@ class TestKeypointTargets:
         assert kp[0, 2, 2] == 0.0  # unlabeled keypoint preserved
 
     @staticmethod
-    def test_flip_disabled_for_keypoints(tmp_path):
+    def test_flip_disabled_without_keypoint_names(tmp_path):
         ds = DetectionTorchDataset(
             tiny_dataset(tmp_path, with_keypoints=True), image_size=64,
             augment=True, flip_probability=1.0, include_keypoints=True,
         )
+        assert ds.flip_index is None
         _, target = ds[0]
         assert target["boxes"][0][0] == pytest.approx(8.0)  # unflipped
 
     @staticmethod
-    def test_strong_augment_rejected_with_extras(tmp_path):
-        with pytest.raises(DataError):
-            DetectionTorchDataset(
-                tiny_dataset(tmp_path), strong_augment=True, include_masks=True
-            )
+    def test_named_keypoints_flip_and_swap_sides(tmp_path):
+        dataset = tiny_dataset(
+            tmp_path, with_keypoints=True, keypoint_names=("left_hand", "right_hand", "nose"),
+        )
+        ds = DetectionTorchDataset(
+            dataset, image_size=64, augment=True, flip_probability=1.0,
+            include_keypoints=True,
+        )
+        assert ds.flip_index == [1, 0, 2]
+        _, target = ds[0]
+        kp = target["keypoints"][0]
+        # Left hand (16, 16) and right hand (40, 40) mirror to x = 48 and 24 and
+        # trade places; the unlabelled nose stays at the origin.
+        assert kp.tolist() == [[24.0, 40.0, 2.0], [48.0, 16.0, 2.0], [0.0, 0.0, 0.0]]
+        assert target["boxes"][0].tolist() == pytest.approx([16.0, 8.0, 56.0, 48.0])
+
+    @staticmethod
+    def test_explicit_flip_index_wins(tmp_path):
+        ds = DetectionTorchDataset(
+            tiny_dataset(tmp_path, with_keypoints=True), image_size=64,
+            include_keypoints=True, flip_index=[0, 1, 2],
+        )
+        assert ds.flip_index == [0, 1, 2]
+
+    @staticmethod
+    @pytest.mark.parametrize("extra", ["include_masks", "include_keypoints"])
+    def test_strong_augment_carries_task_targets(tmp_path, extra):
+        dataset = tiny_dataset(tmp_path, with_polygons=True, with_keypoints=True, images=4)
+        ds = DetectionTorchDataset(
+            dataset, image_size=64, strong_augment=True, mosaic_probability=1.0,
+            **{extra: True},
+        )
+        image, target = ds[0]
+        assert image.shape == (3, 64, 64)
+        assert len(target["boxes"]) == 4  # one object from each mosaic tile
+        if extra == "include_masks":
+            assert target["masks"].shape == (4, 16, 16)
+        else:
+            assert target["keypoints"].shape == (4, 3, 3)
 
     @staticmethod
     def test_default_path_unchanged(tmp_path):

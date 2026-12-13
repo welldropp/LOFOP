@@ -24,6 +24,7 @@ from lofop.core.exceptions import DataError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample
 from lofop.data.formats.base import FORMATS, DatasetAdapter
+from lofop.data.orientation import oriented_size
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
@@ -60,7 +61,8 @@ class YoloAdapter(DatasetAdapter):
         for image_file in image_files:
             try:
                 with Image.open(image_file) as img:
-                    width, height = img.size
+                    # YOLO labels are normalised to the picture as shown.
+                    width, height = oriented_size(img)
             except (OSError, UnidentifiedImageError) as exc:
                 raise DataError(
                     f"Cannot read image: {exc}", context={"image": str(image_file)}
