@@ -323,9 +323,10 @@ Every size also has a task variant on the same detector:
   `keypoints` field of `(x, y, visibility)` rows.
 
 The SDK trains them exactly like detection -- mask/keypoint targets are read
-automatically from the dataset's annotations. Note: horizontal-flip
-augmentation is disabled for pose training (flipping would need left/right
-keypoint swapping), and `strong_augment` is not yet supported for seg/pose.
+automatically from the dataset's annotations. Pose training flips images and
+swaps left/right keypoints when the dataset names its keypoints (COCO
+`categories[].keypoints`); unnamed keypoints are not flipped. `strong_augment`
+(mosaic + colour jitter) works for seg and pose too.
 Seg and pose models export like detection (`model.export("seg.onnx")`); the
 torch-free runtime (`LOFOP("seg.onnx")`) returns their masks and keypoints.
 LF-DETR and the NMS-free query variants export too; their graphs are marked

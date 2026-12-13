@@ -8,7 +8,7 @@ from PIL import Image  # noqa: E402
 
 import lofop.sdk as sdk  # noqa: E402
 from lofop import Detector  # noqa: E402
-from lofop.core.exceptions import DataError, LofopError  # noqa: E402
+from lofop.core.exceptions import LofopError  # noqa: E402
 from lofop.core.table import format_bytes  # noqa: E402
 from lofop.data import save_dataset  # noqa: E402
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample  # noqa: E402
@@ -319,10 +319,12 @@ class TestPreviewBatch:
                                   output_path=tmp_path / "pose.png").is_file()
 
     @staticmethod
-    def test_strong_recipe_rejects_task_targets_like_train(tmp_path):
-        seg = Detector("lofop-detect-n-seg", num_classes=1, image_size=SIZE, device="cpu")
-        with pytest.raises(DataError, match="strong_augment"):
-            seg.preview_batch(source=task_dataset(tmp_path), output_path=tmp_path / "x.png")
+    @pytest.mark.parametrize("name", ["lofop-seg", "lofop-pos"])
+    def test_strong_recipe_previews_task_targets(tmp_path, name):
+        # Mosaic carries masks and keypoints (audit A22), as in train().
+        model = Detector(name, num_classes=1, image_size=SIZE, device="cpu")
+        out = model.preview_batch(source=task_dataset(tmp_path), output_path=tmp_path / "x.png")
+        assert out.is_file()
 
     @staticmethod
     def test_argument_errors():

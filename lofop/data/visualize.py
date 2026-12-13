@@ -17,6 +17,7 @@ from pathlib import Path
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 from lofop.data.dataset import Dataset, Sample
+from lofop.data.orientation import open_sample_image
 
 # Deterministic, high-contrast palette; colors are picked by class index so a
 # class keeps the same color across images in a run.
@@ -170,7 +171,7 @@ def tile_images(
 
 def render_sample(dataset: Dataset, sample: Sample, *, width: int = 3) -> Image.Image:
     """Render one dataset sample's ground-truth boxes onto its image."""
-    image = Image.open(dataset.image_path(sample))
+    image = open_sample_image(dataset.image_path(sample), sample.width, sample.height)
     boxes = [ann.bbox for ann in sample.annotations]
     labels = [ann.category_id for ann in sample.annotations]
     names = {cat.id: cat.name for cat in dataset.categories}

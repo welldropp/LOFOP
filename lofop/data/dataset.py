@@ -33,10 +33,14 @@ class Category:
     Attributes:
         id: Dataset-unique integer id.
         name: Human-readable class name.
+        keypoint_names: Optional names of the category's keypoints, in order
+            (COCO ``categories[].keypoints``). Pose training uses them to swap
+            left and right keypoints when it flips an image.
     """
 
     id: int
     name: str
+    keypoint_names: tuple[str, ...] | None = None
 
 
 @dataclass

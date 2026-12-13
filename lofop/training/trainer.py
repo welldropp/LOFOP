@@ -36,6 +36,7 @@ from torch.utils.data import DataLoader, distributed
 
 from lofop.core.events import EventBus
 from lofop.core.logging import get_logger
+from lofop.models.blocks import has_folded
 from lofop.registries import EVENTS, OPTIMIZERS
 from lofop.training.checkpoint import CheckpointManager
 from lofop.training.ema import ModelEMA
@@ -204,6 +205,11 @@ class Trainer:
     ) -> None:
         if grad_accum_steps < 1:
             raise ValueError(f"grad_accum_steps must be >= 1, got {grad_accum_steps}")
+        if has_folded(model):
+            raise ValueError(
+                "The model was fused for inference (batch-norms folded, RepConv branches "
+                "merged) and cannot be trained; train the unfused model and fuse afterwards"
+            )
         self.checkpoint_extra = dict(checkpoint_extra) if checkpoint_extra else None
         self.distributed, self.rank, local_device = setup_distributed(device)
         self.device = local_device or torch.device(

@@ -48,7 +48,15 @@ class CocoAdapter(DatasetAdapter):
                     f"COCO file is missing the {key!r} array", context={"source": str(path)}
                 )
 
-        categories = [Category(id=int(c["id"]), name=str(c["name"])) for c in payload["categories"]]
+        categories = [
+            Category(
+                id=int(c["id"]), name=str(c["name"]),
+                keypoint_names=(
+                    tuple(str(k) for k in c["keypoints"]) if c.get("keypoints") else None
+                ),
+            )
+            for c in payload["categories"]
+        ]
         dataset = Dataset(
             name=name or path.stem,
             categories=categories,
@@ -133,8 +141,15 @@ class CocoAdapter(DatasetAdapter):
             "info": {"description": dataset.name},
             "images": images,
             "annotations": annotations,
-            "categories": [{"id": c.id, "name": c.name} for c in dataset.categories],
+            "categories": [_category_record(c) for c in dataset.categories],
         }
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(payload), encoding="utf-8")
         logger.info("Wrote COCO dataset %r to %s", dataset.name, path)
+
+
+def _category_record(category: Category) -> dict:
+    record: dict = {"id": category.id, "name": category.name}
+    if category.keypoint_names:
+        record["keypoints"] = list(category.keypoint_names)
+    return record

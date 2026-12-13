@@ -24,6 +24,7 @@ from torch.utils.data import Dataset as TorchDataset
 
 from lofop.core.exceptions import DataError
 from lofop.data.dataset import Dataset, Sample
+from lofop.data.orientation import open_sample_image
 from lofop.ops.native import load_native
 from lofop.ops.preprocess import (
     DEFAULT_PAD_VALUE,
@@ -31,7 +32,14 @@ from lofop.ops.preprocess import (
     letterbox,
     letterbox_geometry,
 )
-from lofop.training.augment import color_jitter, horizontal_flip, mosaic
+from lofop.training.augment import (
+    color_jitter,
+    flip_targets,
+    horizontal_flip,
+    keypoint_flip_index,
+    mosaic,
+    mosaic_targets,
+)
 
 
 def image_to_tensor(image: Image.Image) -> Tensor:
@@ -160,8 +168,13 @@ class DetectionTorchDataset(TorchDataset):
         include_keypoints: Add ``"keypoints"`` targets -- (M, K, 3)
             ``(x, y, visibility)`` in letterboxed pixels (annotations without
             keypoints get all-zero rows). For ``LofopPose`` training.
-            Disables the horizontal flip, which would need left/right
-            keypoint-pair swapping.
+        flip_index: Keypoint order after a horizontal flip, so left and right
+            keypoints trade places. By default it is derived from the
+            categories' ``keypoint_names`` (COCO ``categories[].keypoints``);
+            without names, pose samples are never flipped.
+
+    ``strong_augment`` works for every target: mosaic moves masks and
+    keypoints with their objects.
 
     ``__getitem__`` returns ``(image, target)`` where ``image`` is (3, S, S)
     and ``target`` is ``{"boxes": (M, 4) xyxy in letterboxed pixels, "labels":
@@ -178,12 +191,8 @@ class DetectionTorchDataset(TorchDataset):
         mosaic_probability: float = 0.5,
         include_masks: bool = False,
         include_keypoints: bool = False,
+        flip_index: list[int] | None = None,
     ) -> None:
-        if strong_augment and (include_masks or include_keypoints):
-            raise DataError(
-                "strong_augment does not support mask/keypoint targets yet; "
-                "train segmentation/pose with the default augmentation"
-            )
         self.dataset = dataset
         self.image_size = image_size
         self.augment = augment or strong_augment
@@ -193,28 +202,17 @@ class DetectionTorchDataset(TorchDataset):
         self.include_masks = include_masks
         self.include_keypoints = include_keypoints
         self.class_index = dataset.category_index()
+        if flip_index is None and include_keypoints:
+            flip_index = _flip_index_from_names(dataset)
+        self.flip_index = list(flip_index) if flip_index is not None else None
 
     def __len__(self) -> int:
         return len(self.dataset.samples)
 
     def __getitem__(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
-        image, boxes, labels, meta = self._load_letterboxed(index)
         if self.include_masks or self.include_keypoints:
-            sample = self.dataset.samples[index]
-            target: dict[str, Tensor] = {"boxes": boxes, "labels": labels}
-            if self.include_masks:
-                target["masks"] = self._instance_masks(sample, meta)
-            if self.include_keypoints:
-                target["keypoints"] = self._scaled_keypoints(sample, meta)
-            flip = (
-                self.augment and not self.include_keypoints
-                and random.random() < self.flip_probability
-            )
-            if flip:
-                image, target["boxes"] = horizontal_flip(image, boxes, self.image_size)
-                if self.include_masks:
-                    target["masks"] = torch.flip(target["masks"], dims=[-1])
-            return image, target
+            return self._task_item(index)
+        image, boxes, labels, _ = self._load_letterboxed(index)
         if self.strong_augment:
             if random.random() < self.mosaic_probability:
                 others = [random.randrange(len(self)) for _ in range(3)]
@@ -226,12 +224,36 @@ class DetectionTorchDataset(TorchDataset):
             image, boxes = horizontal_flip(image, boxes, self.image_size)
         return image, {"boxes": boxes, "labels": labels}
 
+    def _task_item(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
+        """An item with mask / keypoint targets, augmented like a plain one."""
+        image, target = self._load_targets(index)
+        if self.strong_augment:
+            if random.random() < self.mosaic_probability:
+                others = [random.randrange(len(self)) for _ in range(3)]
+                items = [(image, target)] + [self._load_targets(i) for i in others]
+                image, target = mosaic_targets(items, self.image_size)
+            image = color_jitter(image)
+        can_flip = not self.include_keypoints or self.flip_index is not None
+        if self.augment and can_flip and random.random() < self.flip_probability:
+            image, target = flip_targets(image, target, self.image_size, self.flip_index)
+        return image, target
+
+    def _load_targets(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
+        image, boxes, labels, meta = self._load_letterboxed(index)
+        sample = self.dataset.samples[index]
+        target: dict[str, Tensor] = {"boxes": boxes, "labels": labels}
+        if self.include_masks:
+            target["masks"] = self._instance_masks(sample, meta)
+        if self.include_keypoints:
+            target["keypoints"] = self._scaled_keypoints(sample, meta)
+        return image, target
+
     def _load_letterboxed(self, index: int) -> tuple[Tensor, Tensor, Tensor, LetterboxMeta]:
         sample = self.dataset.samples[index]
         path = self.dataset.image_path(sample)
         try:
-            with Image.open(path) as img:
-                image, meta = letterbox_image(img, self.image_size)
+            img = open_sample_image(path, sample.width, sample.height)
+            image, meta = letterbox_image(img, self.image_size)
         except OSError as exc:
             raise DataError(f"Cannot load image: {exc}", context={"path": str(path)}) from exc
         boxes, labels = self._scaled_targets(sample, meta)
@@ -305,6 +327,14 @@ class DetectionTorchDataset(TorchDataset):
             else:
                 rows.append([[0.0, 0.0, 0.0]] * num_kp)
         return torch.tensor(rows, dtype=torch.float32)
+
+
+def _flip_index_from_names(dataset: Dataset) -> list[int] | None:
+    """The flip order from the first category that names its keypoints."""
+    for category in dataset.categories:
+        if category.keypoint_names:
+            return keypoint_flip_index(category.keypoint_names)
+    return None
 
 
 def detection_collate(

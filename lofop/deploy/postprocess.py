@@ -335,8 +335,9 @@ def as_pil_image(source: Any) -> Any:
     if isinstance(source, Image.Image):
         return source.convert("RGB")
     if isinstance(source, (str, Path)):
-        with Image.open(source) as handle:
-            return handle.convert("RGB")
+        from lofop.data.orientation import open_image
+
+        return open_image(source)
     if hasattr(source, "pixels") and hasattr(source, "channels"):  # lofop.runtime.Image
         mode = "RGB" if source.channels == 3 else "L"
         return Image.frombytes(mode, (source.width, source.height), source.pixels).convert("RGB")

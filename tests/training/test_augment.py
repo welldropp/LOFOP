@@ -6,7 +6,14 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from lofop.training.augment import color_jitter, horizontal_flip, mosaic  # noqa: E402
+from lofop.training.augment import (  # noqa: E402
+    color_jitter,
+    flip_targets,
+    horizontal_flip,
+    keypoint_flip_index,
+    mosaic,
+    mosaic_targets,
+)
 
 
 def _item(size=64, num_boxes=2, seed=0):
@@ -121,3 +128,91 @@ class TestDatasetWiring:
             assert len(boxes) == len(target["labels"])
             if boxes.numel():
                 assert float(boxes.min()) >= 0.0 and float(boxes.max()) <= 64.0
+
+
+COCO_KEYPOINTS = (
+    "nose", "left_eye", "right_eye", "left_ear", "right_ear", "left_shoulder",
+    "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip",
+    "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle",
+)
+
+
+class TestKeypointFlipIndex:
+    @staticmethod
+    def test_coco_person_pairs():
+        assert keypoint_flip_index(COCO_KEYPOINTS) == [
+            0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15,
+        ]
+
+    @staticmethod
+    def test_case_and_separators():
+        names = ("Left Wing", "Right Wing", "LEFT-FOOT", "RIGHT-FOOT", "tail")
+        assert keypoint_flip_index(names) == [1, 0, 3, 2, 4]
+
+    @staticmethod
+    def test_words_that_merely_contain_a_side_are_kept():
+        assert keypoint_flip_index(("leftover", "rightmost")) == [0, 1]
+
+    @staticmethod
+    def test_a_missing_counterpart_disables_the_flip():
+        assert keypoint_flip_index(("left_eye", "nose")) is None
+
+
+class TestTaskTargets:
+    @staticmethod
+    def _items(size=64, mask_size=16):
+        items = []
+        for i in range(4):
+            mask = torch.zeros(1, mask_size, mask_size)
+            mask[0, 4:12, 4:12] = 1.0
+            items.append((torch.full((3, size, size), i / 4), {
+                "boxes": torch.tensor([[16.0, 16.0, 48.0, 48.0]]),
+                "labels": torch.tensor([i]),
+                "masks": mask,
+                "keypoints": torch.tensor([[[32.0, 32.0, 2.0], [0.0, 0.0, 0.0]]]),
+            }))
+        return items
+
+    def test_mosaic_matches_the_box_only_mosaic(self):
+        items = self._items()
+        random_boxes = [(image, t["boxes"], t["labels"]) for image, t in items]
+        image, boxes, labels = mosaic(random_boxes, 64)
+        image2, target = mosaic_targets(items, 64)
+        assert torch.equal(image, image2)
+        assert torch.equal(boxes, target["boxes"]) and torch.equal(labels, target["labels"])
+
+    def test_masks_and_keypoints_follow_their_tile(self):
+        _, target = mosaic_targets(self._items(), 64)
+        # Tile 1 is the top-right quadrant: its box centre (32, 32) lands on (48, 16).
+        assert target["boxes"][1].tolist() == [40.0, 8.0, 56.0, 24.0]
+        assert target["keypoints"][1].tolist() == [[48.0, 16.0, 2.0], [0.0, 0.0, 0.0]]
+        mask = target["masks"][1]
+        rows, cols = mask.nonzero(as_tuple=True)
+        assert (rows.min(), rows.max(), cols.min(), cols.max()) == (2, 5, 10, 13)
+        assert mask[:, :8].sum() == 0  # nothing leaks into the left half
+
+    def test_degenerate_objects_drop_from_every_target(self):
+        items = self._items()
+        items[0][1]["boxes"] = torch.tensor([[10.0, 10.0, 11.0, 30.0]])  # 1 px wide
+        _, target = mosaic_targets(items, 64)
+        assert len(target["boxes"]) == len(target["masks"]) == len(target["keypoints"]) == 3
+        assert target["labels"].tolist() == [1, 2, 3]
+
+    def test_flip_targets_mirrors_and_swaps(self):
+        image = torch.zeros(3, 8, 8)
+        target = {
+            "boxes": torch.tensor([[1.0, 1.0, 3.0, 3.0]]),
+            "labels": torch.tensor([0]),
+            "masks": torch.eye(4).unsqueeze(0),
+            "keypoints": torch.tensor([[[1.0, 2.0, 2.0], [3.0, 4.0, 1.0], [0.0, 0.0, 0.0]]]),
+        }
+        _, out = flip_targets(image, target, 8, flip_index=[1, 0, 2])
+        assert out["boxes"].tolist() == [[5.0, 1.0, 7.0, 3.0]]
+        assert torch.equal(out["masks"][0], torch.eye(4).flip(-1))
+        assert out["keypoints"].tolist() == [[[5.0, 4.0, 1.0], [7.0, 2.0, 2.0], [0.0, 0.0, 0.0]]]
+
+    def test_flipping_keypoints_needs_an_index(self):
+        target = {"boxes": torch.zeros(1, 4), "labels": torch.zeros(1, dtype=torch.long),
+                  "keypoints": torch.ones(1, 2, 3)}
+        with pytest.raises(ValueError, match="flip_index"):
+            flip_targets(torch.zeros(3, 4, 4), target, 4)

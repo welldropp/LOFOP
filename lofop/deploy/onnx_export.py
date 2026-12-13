@@ -27,8 +27,10 @@ has to guess how to read it.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
+import logging
 import warnings
 from pathlib import Path
 from typing import Any
@@ -145,8 +147,11 @@ class DenseExportWrapper(ExportModule):
         cls, box, quality = self.model._flatten(cls_out, box_out, quality_out)
         scores = (cls.sigmoid() * quality.sigmoid().unsqueeze(-1)).sqrt()
         batch = images.shape[0]
+        # One batched decode (head.decode_boxes is per image): a Python loop over
+        # the batch would bake the example's batch size into the graph.
+        x, y = points[:, 0], points[:, 1]
         decoded = torch.stack(
-            [self.model.head.decode_boxes(points, box[i]) for i in range(batch)]
+            [x - box[..., 0], y - box[..., 1], x + box[..., 2], y + box[..., 3]], dim=-1
         )
         if self.task == "segment":
             prototypes, coefficients = self.model.mask_head(features)
@@ -321,6 +326,7 @@ def export_onnx(
     verify: bool = True,
     tolerance: float | None = None,
     metadata: dict[str, Any] | None = None,
+    exporter: str = "auto",
 ) -> Path:
     """Export a model to ONNX and (optionally) verify it numerically.
 
@@ -342,6 +348,10 @@ def export_onnx(
             ``lofop.<key>`` (JSON-encoded), e.g. ``class_names``, on top of
             the module's :meth:`ExportModule.contract`; read back by
             :class:`lofop.runtime.Detector`.
+        exporter: ``"dynamo"`` (PyTorch's ``torch.export``-based exporter),
+            ``"legacy"`` (the deprecated TorchScript-based one) or ``"auto"``:
+            dynamo for opset 18 and newer, falling back to legacy if the
+            dynamo export fails or does not verify.
 
     Returns:
         The written path.
@@ -349,37 +359,104 @@ def export_onnx(
     Raises:
         LofopError: If export fails or verification exceeds tolerance.
     """
+    if exporter not in _EXPORTERS:
+        raise LofopError("Unknown ONNX exporter", context={"got": exporter, "known": _EXPORTERS})
     path = Path(target)
     path.parent.mkdir(parents=True, exist_ok=True)
     wrapper = as_export_module(model).cpu()
     example = wrapper.example(image_size)
-    axes = {name: wrapper.dynamic_axes[name]
-            for name in ("images", *wrapper.output_names) if name in wrapper.dynamic_axes}
+    if exporter == "auto":
+        exporter = "dynamo" if opset >= _DYNAMO_MIN_OPSET else "legacy"
+        fallback = exporter == "dynamo"
+    else:
+        fallback = False
+    limit = wrapper.tolerance if tolerance is None else tolerance
+    examples = [example]
+    if dynamic:
+        alt = image_size + 2 * _MAX_STRIDE
+        examples.append(torch.rand(1, 3, alt, image_size))  # non-square, other size
     try:
-        torch.onnx.export(
-            wrapper, (example,), str(path),
-            input_names=["images"], output_names=list(wrapper.output_names),
-            opset_version=opset, dynamo=False,
-            dynamic_axes=axes if dynamic else None,
-        )
+        _export_graph(wrapper, example, path, opset=opset, dynamic=dynamic, exporter=exporter)
+        if verify:
+            max_diff = verify_onnx(wrapper, path, examples, tolerance=limit)
     except Exception as exc:
-        raise LofopError(
-            f"ONNX export failed: {exc}", context={"target": str(path)}
-        ) from exc
+        if not fallback:
+            raise
+        logger.info("The dynamo ONNX exporter did not succeed (%s); using the legacy one",
+                    str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__)
+        exporter = "legacy"
+        _export_graph(wrapper, example, path, opset=opset, dynamic=dynamic, exporter=exporter)
+        if verify:
+            max_diff = verify_onnx(wrapper, path, examples, tolerance=limit)
     _write_metadata(path, {**wrapper.contract(), **(metadata or {})})
     logger.info(
-        "Exported ONNX model to %s (%.1f MB, dynamic=%s)",
-        path, path.stat().st_size / 1e6, dynamic,
+        "Exported ONNX model to %s (%.1f MB, dynamic=%s, exporter=%s)",
+        path, path.stat().st_size / 1e6, dynamic, exporter,
     )
     if verify:
-        examples = [example]
-        if dynamic:
-            alt = image_size + 2 * _MAX_STRIDE
-            examples.append(torch.rand(1, 3, alt, image_size))  # non-square, other size
-        limit = wrapper.tolerance if tolerance is None else tolerance
-        max_diff = verify_onnx(wrapper, path, examples, tolerance=limit)
         logger.info("ONNX verification passed (max diff %.2e)", max_diff)
     return path
+
+
+_EXPORTERS = ("auto", "dynamo", "legacy")
+_DYNAMO_MIN_OPSET = 18  # older targets go through a down-conversion that can emit invalid Split
+
+
+# The dynamo exporter's graph passes log every step at INFO (e.g. each
+# deduplicated initializer); LOFOP reports the export itself.
+_DYNAMO_LOGGERS = ("onnx_ir", "onnxscript", "torch.onnx", "torch.export", "torch._export")
+
+
+@contextlib.contextmanager
+def _quiet_loggers(names: tuple[str, ...]):
+    loggers = [logging.getLogger(name) for name in names]
+    levels = [lg.level for lg in loggers]
+    for lg in loggers:
+        lg.setLevel(max(lg.getEffectiveLevel(), logging.WARNING))
+    try:
+        yield
+    finally:
+        for lg, level in zip(loggers, levels):
+            lg.setLevel(level)
+
+
+def _export_graph(
+    wrapper: ExportModule, example: Tensor, path: Path, *, opset: int, dynamic: bool,
+    exporter: str,
+) -> None:
+    """Write ``wrapper``'s graph to ``path`` with the chosen PyTorch exporter."""
+    names = {"input_names": ["images"], "output_names": list(wrapper.output_names)}
+    try:
+        if exporter == "dynamo":
+            shapes = None
+            if dynamic:
+                dim = torch.export.Dim
+                # Inputs must be multiples of the coarsest stride; a batch of 2
+                # keeps torch.export from specialising the batch size to 1.
+                shapes = ({
+                    0: dim("batch", min=1, max=1024),
+                    2: _MAX_STRIDE * dim("height_div32", min=1, max=512),
+                    3: _MAX_STRIDE * dim("width_div32", min=1, max=512),
+                },)
+                example = torch.cat([example, example])
+            with _quiet_loggers(_DYNAMO_LOGGERS):
+                torch.onnx.export(
+                    wrapper, (example,), str(path), opset_version=opset, dynamo=True,
+                    dynamic_shapes=shapes, verbose=False, report=False, **names,
+                )
+        else:
+            axes = {name: wrapper.dynamic_axes[name]
+                    for name in ("images", *wrapper.output_names)
+                    if name in wrapper.dynamic_axes}
+            torch.onnx.export(
+                wrapper, (example,), str(path), opset_version=opset, dynamo=False,
+                dynamic_axes=axes if dynamic else None, **names,
+            )
+    except Exception as exc:
+        raise LofopError(
+            f"ONNX export failed: {exc}", context={"target": str(path), "exporter": exporter}
+        ) from exc
+    wrapper.eval()
 
 
 def _write_metadata(path: Path, metadata: dict[str, Any]) -> None:
