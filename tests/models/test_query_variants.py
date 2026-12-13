@@ -5,7 +5,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from lofop.core.config import Config  # noqa: E402
-from lofop.core.exceptions import LofopError, ModelError  # noqa: E402
+from lofop.core.exceptions import ModelError  # noqa: E402
 from lofop.models import LofopQuery, PivotMatcher, SlateHead, SwiftNet  # noqa: E402
 from lofop.registries import HUB  # noqa: E402
 
@@ -235,12 +235,20 @@ class TestSdkIntegration:
             Detector("q-n", num_classes=2, image_size=128, device="cpu", nms_mode="soft")
 
     @staticmethod
-    def test_export_is_guarded(tmp_path):
-        from lofop import Detector
+    def test_exports_as_an_nms_free_graph(tmp_path):
+        pytest.importorskip("onnxruntime")
+        from lofop import LOFOP, Detector
 
+        torch.manual_seed(0)
         detector = Detector("q-n", num_classes=2, image_size=128, device="cpu")
-        with pytest.raises(LofopError, match="does not yet cover"):
-            detector.export(tmp_path / "model.onnx")
+        path = detector.export(tmp_path / "model.onnx")
+        runtime = LOFOP(path)
+        assert runtime.runtime.output_format == "query"
+        image = torch.rand(3, 128, 128)
+        [want] = detector.predict(image, score_threshold=0.0)
+        got = runtime.predict(image.permute(1, 2, 0).mul(255).round().byte().numpy(),
+                              conf=0.0)[0]
+        assert len(got.boxes) == len(want.boxes) > 0
 
     @staticmethod
     def test_track_yields_identities(tmp_path):

@@ -1,4 +1,4 @@
-"""ONNX export for LOFOP models: detection, segmentation and pose.
+"""ONNX export for LOFOP models: detection, segmentation, pose and LF-DETR.
 
 The exported graph contains the full network plus box decoding -- everything
 that is tensor-shaped and runtime-friendly. NMS deliberately stays OUTSIDE
@@ -17,7 +17,10 @@ so a graph that silently baked in one size cannot pass.
 Segmentation graphs add per-location mask ``coefficients`` and the shared
 ``prototypes``; pose graphs add decoded ``keypoints``. The runtime assembles
 masks and skeletons for the detections NMS keeps (see
-:mod:`lofop.runtime.detector`). Every file records its contract -- task,
+:mod:`lofop.runtime.detector`). NMS-free models (LF-DETR, ``lofop-q-*``) export through
+:class:`QueryExportWrapper`: the same ``(boxes, scores)`` pair, one row per
+query slot, marked ``output_format: query`` so runtimes skip suppression.
+Every file records its contract -- task,
 output layout, preprocessing -- as ``lofop.*`` metadata, so a runtime never
 has to guess how to read it.
 """
@@ -25,6 +28,7 @@ has to guess how to read it.
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +38,7 @@ from torch import Tensor, nn
 from lofop.core.exceptions import LofopError
 from lofop.core.logging import get_logger
 from lofop.models.detector import LofopDetect, flatten_levels
+from lofop.models.query_detector import LofopQuery
 
 logger = get_logger(__name__)
 
@@ -70,6 +75,17 @@ class ExportModule(nn.Module):
     def example(self, image_size: int) -> Tensor:
         """A random input of the graph's shape."""
         return torch.rand(1, 3, image_size, image_size)
+
+    def reference(self, example: Tensor, actual: list[Any]) -> tuple[Tensor, ...]:
+        """The torch outputs an exported graph's ``actual`` outputs must match.
+
+        By default simply ``self(example)``. A module whose graph makes a
+        discrete choice that float noise can flip (LF-DETR's top-k query
+        selection) overrides this to replay the runtime's choice, after
+        checking that the choice is one torch could also have made.
+        """
+        output = self(example)
+        return output if isinstance(output, tuple) else (output,)
 
 
 class DenseExportWrapper(ExportModule):
@@ -145,20 +161,116 @@ class DenseExportWrapper(ExportModule):
         return decoded, scores
 
 
+class QueryExportWrapper(ExportModule):
+    """Wraps an NMS-free LOFOP model (LF-DETR, ``lofop-q-*``) for export.
+
+    Outputs, for a (B, 3, H, W) letterboxed input in ``[0, 1]``:
+        boxes: (B, Q, 4) xyxy boxes in input pixels, one per query slot.
+        scores: (B, Q, C) class probabilities in [0, 1].
+        query_index: (B, Q) int64, LF-DETR only -- the pyramid locations
+            its query selection chose. Runtimes ignore it; export
+            verification uses it (see :meth:`reference`).
+
+    The same two tensors, in the same layout, as a dense LOFOP graph -- only
+    the contract differs: ``output_format`` is ``query``, so a runtime takes
+    each slot's best class, keeps scores above the threshold and sorts them,
+    with **no suppression**. Training gave each object one slot, so there is
+    nothing to suppress.
+    """
+
+    dynamic_axes = {
+        "images": {0: "batch", 2: "height", 3: "width"},
+        "boxes": {0: "batch", 1: "num_queries"},
+        "scores": {0: "batch", 1: "num_queries"},
+        "query_index": {0: "batch", 1: "num_queries"},
+    }
+    #: Two backends may rank near-tied proposals differently; a selection is
+    #: accepted when every chosen proposal scores within this many logits of
+    #: torch's own k-th best.
+    selection_tolerance = 1e-3
+
+    def __init__(self, model: LofopQuery) -> None:
+        super().__init__()
+        self.model = model
+        # LF-DETR selects its queries from the encoder's proposals; the graph
+        # then also returns the chosen token indices (``query_index``), which
+        # verification uses to replay the selection.
+        self.selects = hasattr(model.head, "decode")
+        self.output_names = ("boxes", "scores") + (("query_index",) if self.selects else ())
+        self.eval()
+
+    def contract(self) -> dict[str, Any]:
+        return {
+            "task": "detect", "output_format": "query",
+            "preprocess": {"resize": "letterbox"},
+            "box_format": "xyxy", "box_units": "pixels", "score_kind": "probabilities",
+            "max_detections": int(self.model.max_detections),
+        }
+
+    def forward(self, images: Tensor) -> tuple[Tensor, ...]:
+        return self._run(images, None)
+
+    def _run(self, images: Tensor, select: Tensor | None) -> tuple[Tensor, ...]:
+        with warnings.catch_warnings():
+            # The slot count is a Python int by design (the graph has a fixed
+            # number of query slots); the tracer's note about it is expected.
+            warnings.simplefilter("ignore", torch.jit.TracerWarning)
+            features = self.model.neck(self.model.backbone(images))
+            if self.selects:
+                class_logits, boxes, index, _ = self.model.head.decode(features, select)
+            else:
+                class_logits, boxes = self.model.head(features)
+        corners, scores = self._corners(images, boxes[:, -1]), class_logits[:, -1].sigmoid()
+        return (corners, scores, index) if self.selects else (corners, scores)
+
+    def reference(self, example: Tensor, actual: list[Any]) -> tuple[Tensor, ...]:
+        if not self.selects:
+            return super().reference(example, actual)
+        chosen = torch.as_tensor(actual[2], dtype=torch.long)
+        features = self.model.neck(self.model.backbone(example))
+        *_, ranking = self.model.head.decode(features)
+        kth = ranking.topk(chosen.shape[1], dim=1).values[:, -1:]
+        picked = ranking.gather(1, chosen)
+        distinct = all(len(set(row.tolist())) == len(row) for row in chosen)
+        if not distinct or bool((picked < kth - self.selection_tolerance).any()):
+            raise LofopError(
+                "ONNX query selection differs from torch beyond near-ties",
+                context={"worst_shortfall": float((kth - picked).max()),
+                         "tolerance": self.selection_tolerance},
+            )
+        return self._run(example, chosen)
+
+    @staticmethod
+    def _corners(images: Tensor, boxes: Tensor) -> Tensor:
+        height, width = images.shape[-2], images.shape[-1]
+        centre_x, centre_y, box_w, box_h = boxes.unbind(-1)
+        # Same arithmetic, in the same order, as SlateHead.to_corners: the
+        # exported boxes equal LOFOP(...).predict's before any mapping.
+        return torch.stack(
+            [(centre_x - box_w / 2.0) * width, (centre_y - box_h / 2.0) * height,
+             (centre_x + box_w / 2.0) * width, (centre_y + box_h / 2.0) * height],
+            dim=-1,
+        )
+
+
 def as_export_module(model: Any) -> ExportModule:
     """The :class:`ExportModule` that exports ``model``.
 
-    LOFOP models are wrapped in :class:`DenseExportWrapper`; an
+    Dense LOFOP models are wrapped in :class:`DenseExportWrapper`, NMS-free
+    ones (LF-DETR, ``lofop-q-*``) in :class:`QueryExportWrapper`; an
     :class:`ExportModule` (as the RT-DETR adapter builds) is used as is.
     """
     if isinstance(model, ExportModule):
         return model.eval()
     if isinstance(model, LofopDetect):
         return DenseExportWrapper(model)
+    if isinstance(model, LofopQuery):
+        return QueryExportWrapper(model)
     raise LofopError(
         "This model cannot be exported yet",
         context={"model": type(model).__name__,
-                 "exportable": "LOFOP dense variants (detect / seg / pose), RT-DETR, RF-DETR"},
+                 "exportable": "LOFOP dense variants (detect / seg / pose), LF-DETR and "
+                               "lofop-q-*, RT-DETR, RF-DETR"},
     )
 
 
@@ -282,10 +394,9 @@ def verify_onnx(
     session = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     max_diff = 0.0
     for example in inputs:
-        with torch.inference_mode():
-            expected = wrapper(example)
-        expected = expected if isinstance(expected, (tuple, list)) else (expected,)
         actual = session.run(None, {"images": example.numpy()})
+        with torch.inference_mode():
+            expected = wrapper.reference(example, actual)
         diff = max(
             float((want.float() - torch.from_numpy(got).float()).abs().max())
             if want.numel() else 0.0

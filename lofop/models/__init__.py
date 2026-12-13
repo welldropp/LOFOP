@@ -1,12 +1,14 @@
 """LOFOP model subsystem: the LOFOP-Detect family and its parts.
 
-Requires PyTorch (install with ``pip install lofop[models]``); the rest of
+Requires PyTorch (part of ``pip install lofop``); the rest of
 the framework stays importable without it. Importing this package registers
 ``backbone/RidgeNet``, ``backbone/RidgeNetV2``, ``backbone/SwiftNet``,
 ``backbone/SwiftNetV2``, ``neck/DeltaFusion``, ``neck/DeltaFusionV2``,
 ``head/ApexHead``, ``head/StencilHead``, ``head/VertexHead``,
 ``head/SlateHead``, ``model/LofopDetect``, ``model/LofopSegment``,
-``model/LofopPose`` and ``model/LofopQuery``.
+``model/LofopPose``, ``model/LofopQuery`` and the LF-DETR parts
+``backbone/LumenNet``, ``neck/LumenEncoder``, ``head/LumenHead`` and
+``model/LFDETR``.
 Design document: docs/lofop-detect.md.
 """
 
@@ -24,6 +26,7 @@ from lofop.models.backbone import RidgeNet, RidgeNetV2, structured_widths
 from lofop.models.blocks import FusedMBConv, NeXtBlock, fuse_conv_bn, fuse_modules
 from lofop.models.detector import LofopDetect
 from lofop.models.head import ApexHead, HeadOutputs
+from lofop.models.lf_detr import LFDETR, LumenEncoder, LumenHead, LumenNet
 from lofop.models.losses import (
     ciou_loss,
     dfl_loss,
@@ -75,6 +78,10 @@ __all__ = [
     "LofopSegment",
     "LofopPose",
     "LofopQuery",
+    "LFDETR",
+    "LumenNet",
+    "LumenEncoder",
+    "LumenHead",
     "DynamicTopKAssigner",
     "PivotMatcher",
     "sigmoid_focal_loss",

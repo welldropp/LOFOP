@@ -12,7 +12,8 @@
 //
 // The pipeline is deliberately thin, because most of it already exists:
 // preprocessing comes from lofop/csrc/preprocess.cpp, dense decoding and
-// class-aware NMS from lofop/csrc/box_ops.cpp -- the same kernels the Python
+// class-aware NMS from lofop/csrc/box_ops.cpp (NMS-free models such as
+// LF-DETR skip the NMS and only threshold and sort) -- the same kernels the Python
 // runtime calls through ctypes -- and graph execution is delegated to ONNX
 // Runtime rather than reimplemented. Given one model.onnx, this SDK and
 // lofop.runtime return the same detections.
@@ -86,6 +87,14 @@ struct Detection {
     float area() const { return width() > 0 && height() > 0 ? width() * height() : 0.0f; }
 };
 
+// How the graph's (boxes, scores) are turned into detections.
+//   Auto    -- follow the model: NMS-free when its lofop.output_format
+//              metadata says "query" (LF-DETR, lofop-q-*), NMS otherwise.
+//   Nms     -- best class per candidate, class-aware NMS (dense LOFOP models).
+//   NmsFree -- best class per query slot, threshold, stable sort by score;
+//              no suppression (set-prediction models emit no duplicates).
+enum class Decoding { Auto = 0, Nms = 1, NmsFree = 2 };
+
 // Inference settings. Defaults match lofop.runtime.Detector so the two
 // runtimes agree without either side restating them.
 struct Options {
@@ -100,10 +109,14 @@ struct Options {
     // Class-aware Soft-NMS score decay instead of greedy suppression.
     bool soft_nms = false;
     float soft_sigma = 0.5f;
+    // NMS or NMS-free decoding; Auto reads the model's metadata.
+    Decoding decoding = Decoding::Auto;
     std::vector<std::string> class_names;
 };
 
-// The dense output of one forward pass: the exported graph's two tensors.
+// The output of one forward pass: the exported graph's first two tensors.
+// Dense models give one row per pyramid location, NMS-free models (LF-DETR)
+// one row per query slot; the layout is the same.
 struct DenseOutput {
     std::vector<float> boxes;   // num_candidates * 4, xyxy in letterboxed pixels
     std::vector<float> scores;  // num_candidates * num_classes, in [0, 1]
@@ -126,6 +139,11 @@ public:
 
     // Human-readable backend name, e.g. "onnxruntime".
     virtual std::string backend() const = 0;
+
+    // The model's output contract: "dense" (NMS needed) or "query"
+    // (NMS-free). The ONNX Runtime engine reads it from the graph's
+    // lofop.output_format metadata; other engines default to dense.
+    virtual std::string output_format() const { return "dense"; }
 };
 
 // Build an ONNX Runtime engine for a model file.
@@ -155,6 +173,8 @@ public:
 
     int input_size() const { return engine_->input_size(); }
     std::string backend() const { return engine_->backend(); }
+    // True when predict() skips NMS: Options::decoding, or the model's metadata.
+    bool nms_free() const;
     const Options& options() const { return options_; }
     Options& options() { return options_; }
 

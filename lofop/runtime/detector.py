@@ -39,6 +39,7 @@ from lofop.deploy.postprocess import (
     assemble_masks,
     postprocess_query,
     select_dense,
+    select_slots,
     unletterbox_keypoints,
 )
 from lofop.ops import backend as ops_backend
@@ -285,7 +286,7 @@ class Detector:
         outputs = self._run(tensor)
         inferred = time.perf_counter()
         if self.output_format == "query":
-            result = self._decode_query(outputs, image, threshold)
+            result = self._decode_query(outputs, image, meta, threshold)
         else:
             result = self._decode_dense(outputs, meta, threshold)
         done = time.perf_counter()
@@ -334,7 +335,23 @@ class Detector:
             masks=masks, keypoints=keypoints,
         )
 
-    def _decode_query(self, outputs: dict[str, Any], image: Image, threshold: float) -> Results:
+    def _decode_query(
+        self, outputs: dict[str, Any], image: Image, meta: Any, threshold: float
+    ) -> Results:
+        if self.preprocess.get("resize", "letterbox") == "letterbox":
+            # LOFOP's own NMS-free graphs (LF-DETR, lofop-q-*): one box per
+            # slot in letterboxed pixels; threshold, sort, map back.
+            detections = select_slots(
+                outputs["boxes"][0], outputs["scores"][0],
+                score_threshold=threshold, max_detections=self.max_detections,
+            )
+            mapped = unletterbox_boxes(detections.boxes, meta)
+            keep = nonempty_boxes(mapped)
+            return Results(
+                boxes=[[float(v) for v in mapped[i]] for i in keep],
+                scores=[float(detections.scores[i]) for i in keep],
+                labels=[int(detections.labels[i]) for i in keep],
+            )
         return postprocess_query(
             outputs["boxes"][0], outputs["scores"][0],
             image_size=(image.height, image.width),

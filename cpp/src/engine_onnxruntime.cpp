@@ -19,6 +19,7 @@
 
 #include <onnxruntime_cxx_api.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 
@@ -42,7 +43,7 @@ public:
             throw Error("Cannot load ONNX model '" + model_path + "': " + exc.what());
         }
         if (session_.GetOutputCount() < 2) {
-            throw Error("Model does not expose LOFOP's dense (boxes, scores) outputs: " +
+            throw Error("Model does not expose LOFOP's (boxes, scores) outputs: " +
                         model_path);
         }
 
@@ -52,6 +53,7 @@ public:
             output_names_.push_back(session_.GetOutputNameAllocated(i, allocator).get());
         }
         input_size_ = image_size > 0 ? image_size : infer_input_size();
+        output_format_ = read_output_format();
     }
 
     DenseOutput run(const float* nchw, std::size_t length) override {
@@ -93,6 +95,8 @@ public:
 
     std::string backend() const override { return "onnxruntime"; }
 
+    std::string output_format() const override { return output_format_; }
+
 private:
     // Read the side length from a fixed-shape graph; dynamic exports carry a
     // symbolic (negative) dimension, where 640 is LOFOP's documented default.
@@ -104,11 +108,31 @@ private:
         return 640;
     }
 
+    // The lofop.output_format metadata entry ("dense" or "query"), stored
+    // JSON-encoded by the Python exporter; files without it are dense.
+    std::string read_output_format() const {
+        Ort::AllocatorWithDefaultOptions allocator;
+        try {
+            const Ort::ModelMetadata metadata = session_.GetModelMetadata();
+            const auto value =
+                metadata.LookupCustomMetadataMapAllocated("lofop.output_format", allocator);
+            if (!value) {
+                return "dense";
+            }
+            std::string text = value.get();
+            text.erase(std::remove(text.begin(), text.end(), '"'), text.end());
+            return text.empty() ? "dense" : text;
+        } catch (const Ort::Exception&) {
+            return "dense";
+        }
+    }
+
     Ort::Env env_;
     Ort::Session session_;
     std::string input_name_;
     std::vector<std::string> output_names_;
     int input_size_ = 640;
+    std::string output_format_ = "dense";
 };
 
 }  // namespace

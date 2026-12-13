@@ -1,0 +1,19 @@
+# LF-DETR extra: attention on strides 16 and 32, the deepest decoder.
+extends: [lf-detr-base.yaml]
+
+model:
+  backbone:
+    widths: [64, 128, 256, 512]
+    depths: [2, 3, 6, 3]
+    attention_stages: [2, 3]
+  neck:
+    in_channels: [128, 256, 512]
+    width: 256
+    num_heads: 8
+    feedforward: 1024
+    fuse_depth: 2
+  head:
+    width: 256
+    num_layers: 6
+    num_heads: 8
+    feedforward: 1024
