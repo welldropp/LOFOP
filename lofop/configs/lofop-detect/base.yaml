@@ -2,6 +2,9 @@
 # SwiftNetV2 backbone, DeltaFusionV2 neck (SPPF + weighted fusion), and the
 # ApexHead with distribution regression (reg_max 16) trained with
 # focal + CIoU + DFL losses. Size variants override widths/depths only.
+# Training aids that cost nothing at inference: the neck's fusion convolutions
+# are RepConv blocks (merged into plain 3x3 convolutions by fuse() and export),
+# and positives are chosen by the task-aligned assigner.
 # The 1.2 architecture lives on in base-v1.yaml and the *-v1.yaml variants.
 num_classes: 80
 
@@ -15,8 +18,16 @@ model:
   dfl_weight: 0.5
   backbone:
     type: backbone/RidgeNetV2
+  # Positives are each box's top 13 locations by score * IoU^6. Hard class
+  # targets: the IoU-quality branch already ties confidence to box tightness,
+  # and soft (alignment) targets measured 0.03 mAP@50:95 lower on the fixed
+  # benchmark (benchmarks/quality_benchmark.py).
+  assigner:
+    type: assigner/TaskAlignedAssigner
+    soft_labels: false
   neck:
     type: neck/DeltaFusionV2
+    rep: true
   head:
     type: head/ApexHead
     num_classes: ${num_classes}

@@ -19,8 +19,8 @@ Current commands::
     lofop predict          --model best.pt --source photos/ clip.mp4 0 rtsp://cam/live
                            [--conf 0.4] [--classes person car] [--vid-stride 2]
                            [--save] [--save-dir runs/predict] [--show] [--json]
-    lofop evaluate         --config s --checkpoint best.pt --format coco --source val.json
-    lofop evaluate         --config s --checkpoint best.pt --data coco128
+    lofop evaluate         --config lofop-s --checkpoint best.pt --format coco --source val.json
+    lofop evaluate         --config lofop-s --checkpoint best.pt --data coco128
     lofop export           --config lofop/configs/lofop-detect/s.yaml -o model.onnx
     lofop doctor
     lofop runs {list, show, compare} [--root runs/registry]

@@ -4,7 +4,8 @@ Extends :class:`LofopDetect` with a :class:`~lofop.models.seg_head.StencilHead`
 prototype branch. Detection (assignment, box/cls/quality losses, class-aware
 NMS) is inherited unchanged; the mask branch is supervised on the same
 dynamic assignment, and inference attaches a cropped, thresholded mask to
-every detection. Variants: ``lofop-detect-{n,s,ex}-seg`` configs.
+every detection. Variants: ``lofop-seg``, ``lofop-s-seg``,
+``lofop-ex-seg``.
 """
 
 from __future__ import annotations

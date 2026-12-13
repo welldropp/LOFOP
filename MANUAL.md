@@ -244,9 +244,9 @@ coordinates. Accepts a variant name (`n`/`s`/`ex`) or a config path for
 `--config`.
 
 ```bash
-lofop predict --config s --checkpoint runs/train/best.pt \
+lofop predict --config lofop-s --checkpoint runs/train/best.pt \
     --source photo1.jpg photo2.jpg --score-threshold 0.3
-lofop predict --config s --checkpoint runs/train/best.pt \
+lofop predict --config lofop-s --checkpoint runs/train/best.pt \
     --source photo.jpg --json -o detections.json
 ```
 
@@ -265,11 +265,11 @@ recall and F1; the JSON form additionally carries per-class precision/recall
 and the confusion matrix.
 
 ```bash
-lofop evaluate --config s --checkpoint runs/train/best.pt \
+lofop evaluate --config lofop-s --checkpoint runs/train/best.pt \
     --format coco --source instances_val.json --image-root images/
-lofop evaluate --config s --checkpoint best.pt \
+lofop evaluate --config lofop-s --checkpoint best.pt \
     --format yolo --source dataset_root/ --json -o metrics.json
-lofop evaluate --config s --checkpoint best.pt --data coco --split val   # hub dataset
+lofop evaluate --config lofop-s --checkpoint best.pt --data coco --split val   # hub dataset
 ```
 
 `--data` takes a hub dataset name or a data YAML and replaces `--format` / `--source`.
@@ -315,7 +315,7 @@ Every size also has a task variant on the same detector:
   (`model/LofopSegment`): a prototype mask branch trained from COCO polygon
   annotations (plain boxes work as a coarse fallback). `predict` adds a
   `masks` field; checkpoints are named by the variant, e.g.
-  `lofop-detect-n-seg.pt`.
+  `lofop-seg.pt`.
 - `n-pose.yaml` / `s-pose.yaml` / `ex-pose.yaml` -- pose estimation
   (`model/LofopPose`): per-detection keypoints trained from COCO keypoint
   annotations. `num_keypoints` defaults to 17 (COCO person) and is
@@ -369,7 +369,7 @@ therefore emits at most one box per object and **runs no suppression at all**
 
 ```python
 from lofop import Detector
-det = Detector("lofop-detect-q-n", num_classes=80)
+det = Detector("lofop-q-n", num_classes=80)
 det.train(train_data=data, epochs=100)
 for hit in det.predict("photo.jpg"):
     print(hit.boxes)          # already duplicate-free
@@ -396,7 +396,7 @@ pip install "lofop[tracking]"
 
 ```python
 from lofop import Detector
-det = Detector("lofop-detect-n", num_classes=80)
+det = Detector("lofop-n", num_classes=80)
 for frame in det.track(frame_paths):          # any iterable of frames
     print(frame.tracker_ids, frame.boxes)
 ```
@@ -710,7 +710,7 @@ The high-level API is one class — full reference with every argument documente
 ```python
 from lofop import Detector
 
-det = Detector("lofop-detect-ex", num_classes=2, class_names=["cat", "dog"])
+det = Detector("lofop-ex", num_classes=2, class_names=["cat", "dog"])
 det.train(data_format="coco", train_source="train.json",
           val_source="val.json", image_root="images/", epochs=100)
 for hit in det.predict("photo.jpg"):        # boxes in ORIGINAL image coordinates
@@ -719,8 +719,8 @@ det.export("model.onnx")                    # or .engine for TensorRT
 det.save("weights.pt")
 ```
 
-Variant names: `lofop-detect-n` (1.3M) / `-s` (3.8M) / `-ex` (20.1M), with or without the
-prefix; also accepts a config YAML path, a config dict, or a prebuilt module. `checkpoint=`
+Variant names: `lofop-n` (1.79M) / `lofop-s` (5.12M) / `lofop-m` (11.00M) / `lofop-ex` (21.69M),
+with or without the `lofop-` prefix (`lofop.list_models()` lists every name); also accepts a config YAML path, a config dict, or a prebuilt module. `checkpoint=`
 loads Trainer checkpoints (EMA weights win automatically).
 
 ### 11.1b Build a model at the low level

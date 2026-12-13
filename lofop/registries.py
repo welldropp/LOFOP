@@ -35,6 +35,8 @@ TRANSFORMS: Registry = HUB.new("transform")
 HOOKS: Registry = HUB.new("hook")
 # Export targets (``onnx``, ``tensorrt``, ...): see lofop.deploy.exporters.
 EXPORTERS: Registry = HUB.new("exporter")
+# Label assigners for dense heads (``assigner/TaskAlignedAssigner``, ...).
+ASSIGNERS: Registry = HUB.new("assigner")
 
 __all__ = [
     "HUB",
@@ -52,4 +54,5 @@ __all__ = [
     "TRANSFORMS",
     "HOOKS",
     "EXPORTERS",
+    "ASSIGNERS",
 ]
