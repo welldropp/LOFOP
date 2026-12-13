@@ -1,0 +1,17 @@
+# LF-DETR small: the reference variant.
+extends: [lf-detr-base.yaml]
+
+model:
+  backbone:
+    widths: [48, 96, 192, 384]
+    depths: [1, 2, 3, 2]
+  neck:
+    in_channels: [96, 192, 384]
+    width: 128
+    num_heads: 4
+    feedforward: 512
+  head:
+    width: 128
+    num_layers: 4
+    num_heads: 4
+    feedforward: 512

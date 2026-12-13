@@ -302,7 +302,29 @@ augmentation is disabled for pose training (flipping would need left/right
 keypoint swapping), and `strong_augment` is not yet supported for seg/pose.
 Seg and pose models export like detection (`model.export("seg.onnx")`); the
 torch-free runtime (`LOFOP("seg.onnx")`) returns their masks and keypoints.
-The NMS-free query variants are not exportable yet.
+LF-DETR and the NMS-free query variants export too; their graphs are marked
+`output_format: query` and every runtime decodes them without NMS.
+
+### LF-DETR: native NMS-free transformers
+
+`lf-detr-n`, `lf-detr-s` and `lf-detr-ex` are LOFOP's transformer detectors:
+a hybrid convolution/attention backbone (`backbone/LumenNet`), a transformer
+encoder over the stride-32 tokens followed by bidirectional fusion
+(`neck/LumenEncoder`), and a decoder that seeds its 300 queries from the
+best-scoring encoder proposals and refines their boxes layer by layer
+(`head/LumenHead`). Like the slate variants below, training matches each
+object to one query, so inference runs no suppression.
+
+```python
+from lofop import LOFOP
+model = LOFOP("lf-detr-s", num_classes=80)
+model.train(data="data.yaml", epochs=300)
+model.export("lf-detr-s.onnx")     # PyTorch, Python runtime and C++ agree on it
+```
+
+Measured at 640 px on CPU (fused, 4 threads): `lf-detr-n` 130 ms,
+`lf-detr-s` 230 ms, `lf-detr-ex` 845 ms; 2.22M / 6.16M / 23.86M parameters.
+See SDK_BOOK chapter 11 for the design and trade-offs.
 
 ### NMS-free query variants
 
@@ -330,7 +352,7 @@ Trade-offs to know:
 - Set-prediction heads converge more slowly than dense heads, so budget more
   epochs than an equivalent `n`/`s` run.
 - `nms_mode` does not apply and is rejected with a clear error.
-- ONNX export does not yet cover this family.
+- Export works like LF-DETR's: `boxes` / `scores` per slot, decoded without NMS.
 
 ### Tracking
 

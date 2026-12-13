@@ -31,10 +31,12 @@ and the build order. Module-level documents (e.g. [`core-engine.md`](core-engine
 | 2 | `lofop.data` | Canonical dataset model, COCO/YOLO/VOC adapters, converter, validator, statistics | **Done** |
 | 2b | `lofop.data` | Torch data bridge + augmentation (flip; opt-in mosaic + color jitter); letterboxing shared bit-for-bit with every inference path; caching planned | **Done** (caching planned) |
 | 3 | `lofop.models` | LOFOP-Detect: RidgeNet, DeltaFusion, ApexHead, losses, dynamic assignment | **Done** (see docs/lofop-detect.md) |
-| 3b | `lofop.models` | Task variants on the same detector: LofopSegment (StencilHead prototype masks), LofopPose (VertexHead keypoints) | **Done** (ONNX export planned) |
+| 3b | `lofop.models` | Task variants on the same detector: LofopSegment (StencilHead prototype masks), LofopPose (VertexHead keypoints) | **Done** (ONNX export + torch-free masks/keypoints) |
+| 3c | `lofop.models` | LF-DETR (`lf-detr-n/s/ex`): LumenNet hybrid backbone, LumenEncoder transformer neck, LumenHead query-selection decoder; NMS-free export decoded by the Python and C++ runtimes | **Done** |
+| 3d | `lofop.models.adapters` | Apache-2.0 RT-DETR (`transformers`) and RF-DETR (`rfdetr`) behind `LOFOP(...)`, with a licence guardrail refusing `rfdetr[plus]` models | **Done** |
 | 4 | `lofop.training` | Trainer (AMP, EMA, cosine schedule, resume), COCO-protocol evaluator, checkpoints, torch data bridge | **Done** (DDP path present, not CI-exercised) |
 | 5 | `lofop.inference` | Image/video/stream predictors, batching, RTSP/webcam sources | Planned |
-| 6 | `lofop.deploy` | ONNX (fixed + dynamic shapes, verified) + TensorRT export, torch-free post-processing; OpenVINO/REST planned | **Done** (OpenVINO/REST planned) |
+| 6 | `lofop.deploy` | `EXPORTERS`: ONNX (fixed + dynamic shapes, verified), TensorRT, OpenVINO, LiteRT, TorchScript; self-describing exports; torch-free post-processing (dense NMS, NMS-free slots, masks, keypoints); REST planned | **Done** (REST planned) |
 | 7 | `lofop.cli` | `lofop` CLI: dataset (convert/validate/stats/show), train, benchmark, predict, evaluate, export, doctor | **Done** |
 | 8 | `lofop.utils` | Model benchmarking: metric table, FLOPs, FPS, size, CSV/JSON export; dataset visualization lives in `lofop.data` | **Done** |
 | -- | CI / packaging | GitHub Actions CI (lint + tests + build) and PyPI/AUR packaging | **Done** |

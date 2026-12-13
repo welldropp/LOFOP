@@ -1,4 +1,5 @@
-// The LOFOP C++ inference pipeline: preprocess, run, decode, suppress, map back.
+// The LOFOP C++ inference pipeline: preprocess, run, decode, suppress (dense
+// models only), map back.
 //
 // Every numerical step here calls a kernel that already existed and is already
 // tested: lofop_letterbox and lofop_unletterbox_boxes from csrc/preprocess.cpp,
@@ -87,6 +88,13 @@ Detector::Detector(std::unique_ptr<Engine> engine, Options options)
     }
 }
 
+bool Detector::nms_free() const {
+    if (options_.decoding != Decoding::Auto) {
+        return options_.decoding == Decoding::NmsFree;
+    }
+    return engine_->output_format() == "query";
+}
+
 std::string Detector::class_name(int label) const {
     if (label >= 0 && static_cast<std::size_t>(label) < options_.class_names.size()) {
         return options_.class_names[static_cast<std::size_t>(label)];
@@ -143,16 +151,31 @@ std::vector<Detection> Detector::predict(const Image& image) const {
                   candidate_boxes.begin() + static_cast<std::size_t>(i) * 4);
     }
 
-    // 4. Class-aware duplicate removal.
-    const std::vector<float> shifted = shift_by_class(candidate_boxes, labels);
+    // 4. Class-aware duplicate removal -- or, for NMS-free models, none: each
+    //    query slot is one object, so rank slots by score (stable, so equal
+    //    scores keep slot order, as lofop.runtime does) and cap the count.
     std::vector<int32_t> keep(static_cast<std::size_t>(candidates));
     std::vector<float> kept_scores(static_cast<std::size_t>(candidates));
     int32_t kept = 0;
-    if (options_.soft_nms) {
+    if (nms_free()) {
+        for (int32_t i = 0; i < candidates; ++i) {
+            keep[static_cast<std::size_t>(i)] = i;
+        }
+        std::stable_sort(keep.begin(), keep.end(), [&scores](int32_t a, int32_t b) {
+            return scores[static_cast<std::size_t>(a)] > scores[static_cast<std::size_t>(b)];
+        });
+        kept = options_.max_detections > 0 ? std::min(candidates, options_.max_detections)
+                                            : candidates;
+        for (int32_t i = 0; i < kept; ++i) {
+            kept_scores[static_cast<std::size_t>(i)] = scores[static_cast<std::size_t>(keep[i])];
+        }
+    } else if (options_.soft_nms) {
+        const std::vector<float> shifted = shift_by_class(candidate_boxes, labels);
         kept = lofop_soft_nms(shifted.data(), scores.data(), candidates, options_.nms_iou,
                               options_.soft_sigma, options_.score_threshold, /*method=*/0,
                               options_.max_detections, keep.data(), kept_scores.data());
     } else {
+        const std::vector<float> shifted = shift_by_class(candidate_boxes, labels);
         kept = lofop_nms(shifted.data(), scores.data(), candidates, options_.nms_iou,
                          options_.max_detections, keep.data());
         for (int32_t i = 0; i < kept; ++i) {

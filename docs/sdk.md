@@ -174,12 +174,14 @@ det.export("m.onnx", opset=18, verify=False)   # kwargs pass to the deploy layer
 ```
 
 Formats are `Exporter` classes in the `lofop.registries.EXPORTERS` registry (`onnx`,
-`tensorrt`/`engine`; plugins add more). The format comes from `format=`, an `ExportConfig`,
-or the suffix. Options a format cannot honour (`half`/`int8` for ONNX, `dynamic` for
-TensorRT) raise an error naming the formats that can. ONNX exports store the class names
-and image size, which `LOFOP("model.onnx")` reads back. The exported
-graph contains network + box decoding; finish inference torch-free with
-`lofop.deploy.postprocess_dense` (see [docs/deploy.md](deploy.md)).
+`tensorrt`/`engine`, `openvino`, `litert`/`tflite`, `torchscript`; plugins add more). The
+format comes from `format=`, an `ExportConfig`, or the suffix. Options a format cannot
+honour (`half`/`int8` for ONNX, `dynamic` for TensorRT) raise an error naming the formats
+that can. Exports store the class names, image size, task and output contract, which
+`LOFOP("model.onnx")` reads back. The exported graph contains network + box decoding;
+finish inference torch-free with `lofop.deploy.postprocess_dense` for dense models or
+`lofop.deploy.postprocess.select_slots` for NMS-free ones (LF-DETR, `lofop-q-*`), see
+[docs/deploy.md](deploy.md).
 
 ## Weights: `save()` / `checkpoint=`
 

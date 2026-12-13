@@ -1,0 +1,17 @@
+# LF-DETR nano: edge-first transformer detector.
+extends: [lf-detr-base.yaml]
+
+model:
+  backbone:
+    widths: [32, 64, 128, 256]
+    depths: [1, 1, 2, 1]
+  neck:
+    in_channels: [64, 128, 256]
+    width: 96
+    num_heads: 4
+    feedforward: 256
+  head:
+    width: 96
+    num_layers: 3
+    num_heads: 4
+    feedforward: 384

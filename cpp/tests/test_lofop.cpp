@@ -119,6 +119,41 @@ private:
     int label_;
 };
 
+// The same outputs as StubEngine, but declaring itself an NMS-free (query)
+// model, as an exported LF-DETR graph does through its metadata. Mirrors
+// tests/deploy/test_lf_detr_export.py.
+class QueryEngine : public StubEngine {
+public:
+    explicit QueryEngine(int size) : StubEngine(size) {}
+    std::string output_format() const override { return "query"; }
+};
+
+// Four slots, two of them tied at 0.6: a stable sort must keep slot order.
+class TiedQueryEngine : public lofop::Engine {
+public:
+    lofop::DenseOutput run(const float*, std::size_t) override {
+        lofop::DenseOutput dense;
+        dense.num_candidates = 4;
+        dense.num_classes = 2;
+        dense.boxes = {
+            0.0f, 8.0f, 10.0f, 18.0f,
+            20.0f, 8.0f, 30.0f, 18.0f,
+            40.0f, 8.0f, 50.0f, 18.0f,
+            0.0f, 30.0f, 10.0f, 40.0f,
+        };
+        dense.scores = {
+            0.6f, 0.1f,
+            0.2f, 0.9f,
+            0.1f, 0.6f,
+            0.3f, 0.3f,
+        };
+        return dense;
+    }
+    int input_size() const override { return 64; }
+    std::string backend() const override { return "stub-query"; }
+    std::string output_format() const override { return "query"; }
+};
+
 lofop::Options stub_options() {
     lofop::Options options;
     options.class_names = {"cat", "dog", "bird"};
@@ -224,6 +259,57 @@ void test_soft_nms_keeps_both() {
     // Soft-NMS decays the duplicate's score rather than deleting it, so it
     // survives where greedy NMS removed it.
     check(results.size() >= 2, "soft-NMS retains decayed duplicates");
+}
+
+void test_nms_free_decoding() {
+    std::cout << "test_nms_free_decoding\n";
+    lofop::Detector detector(std::unique_ptr<lofop::Engine>(new QueryEngine(64)),
+                             stub_options());
+    check(detector.nms_free(), "a query model's metadata selects NMS-free decoding");
+    const auto results = detector.predict(make_test_image());
+    // The overlapping class-0 pair NMS removes in test_predict_pipeline both
+    // survive: each query slot is its own object.
+    check(results.size() == 3, "NMS-free decoding keeps every slot above the threshold");
+    if (results.size() == 3) {
+        check_close(results[0].confidence, 0.9f, "slots are sorted by score (1st)");
+        check_close(results[1].confidence, 0.8f, "slots are sorted by score (2nd)");
+        check_close(results[2].confidence, 0.7f, "slots are sorted by score (3rd)");
+        check_close(results[1].x1, 22.0f, "the second slot's box maps back like any other");
+        check(results[1].name == "cat", "the second slot keeps its own class");
+    }
+
+    lofop::Options capped = stub_options();
+    capped.max_detections = 2;
+    lofop::Detector limited(std::unique_ptr<lofop::Engine>(new QueryEngine(64)), capped);
+    check(limited.predict(make_test_image()).size() == 2, "max_detections caps NMS-free output");
+
+    lofop::Options forced = stub_options();
+    forced.decoding = lofop::Decoding::Nms;
+    lofop::Detector with_nms(std::unique_ptr<lofop::Engine>(new QueryEngine(64)), forced);
+    check(!with_nms.nms_free(), "Decoding::Nms overrides the metadata");
+    check(with_nms.predict(make_test_image()).size() == 2, "forced NMS removes the duplicate");
+
+    lofop::Options free = stub_options();
+    free.decoding = lofop::Decoding::NmsFree;
+    lofop::Detector dense_free(std::unique_ptr<lofop::Engine>(new StubEngine(64)), free);
+    check(dense_free.nms_free(), "Decoding::NmsFree applies to any engine");
+
+    lofop::Detector dense(std::unique_ptr<lofop::Engine>(new StubEngine(64)), stub_options());
+    check(!dense.nms_free(), "engines without metadata stay dense");
+
+    // Ties: 0.9 (slot 1), then the two 0.6 slots in slot order (0 before 2),
+    // then 0.3 (slot 3, class 0 -- the first of its tied classes).
+    lofop::Options tie_options;
+    tie_options.score_threshold = 0.25f;
+    lofop::Detector tied(std::unique_ptr<lofop::Engine>(new TiedQueryEngine()), tie_options);
+    const auto ranked = tied.predict(make_test_image());
+    check(ranked.size() == 4, "every slot above the threshold is returned");
+    if (ranked.size() == 4) {
+        check(ranked[0].label == 1 && ranked[1].label == 0 && ranked[2].label == 1 &&
+                  ranked[3].label == 0,
+              "equal scores keep slot order; a tied slot takes its first class");
+        check(ranked[1].x1 < ranked[2].x1, "slot 0 precedes slot 2 on a tied score");
+    }
 }
 
 void test_letterbox_golden_values() {
@@ -335,6 +421,7 @@ void test_c_abi() {
     lofop_options_default(&options);
     check_close(options.score_threshold, 0.25f, "C ABI defaults match the C++ defaults");
     check(options.max_detections == 300, "C ABI default detection cap");
+    check(options.decoding == 0, "C ABI default decoding follows the model");
 
     // Failure path: a model that cannot be loaded must return NULL and leave a
     // message rather than propagating an exception across the boundary.
@@ -357,6 +444,7 @@ int main() {
     test_predict_pipeline();
     test_threshold_and_names();
     test_soft_nms_keeps_both();
+    test_nms_free_decoding();
     test_high_class_ids();
     test_letterbox_golden_values();
     test_padding_boxes_are_dropped();

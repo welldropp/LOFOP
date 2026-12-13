@@ -761,11 +761,6 @@ class Detector(LOFOP):
             LofopError: For an unknown format, or an option it does not
                 support (the error lists the formats that do).
         """
-        if isinstance(self.model, LofopQuery):
-            raise LofopError(
-                "ONNX/TensorRT export does not yet cover the NMS-free query "
-                "variants; use a dense variant or export the module directly"
-            )
         exporter, cfg, target = prepare_export(
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
             default_image_size=self.image_size, **kwargs,

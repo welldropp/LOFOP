@@ -24,7 +24,8 @@ from lofop.core.exceptions import LofopError, missing_dependency
 from lofop.ops import batched_nms, class_offset_boxes, decode_dense, soft_nms
 
 __all__ = [
-    "Results", "Detections", "postprocess_dense", "select_dense", "postprocess_query",
+    "Results", "Detections", "postprocess_dense", "select_dense", "select_slots",
+    "postprocess_query",
     "assemble_masks", "unletterbox_keypoints", "render_annotations", "as_pil_image",
 ]
 
@@ -402,6 +403,43 @@ def select_dense(
         boxes=[candidate_boxes[i] for i in keep],
         scores=list(kept_scores),
         labels=[candidate_labels[i] for i in keep],
+    )
+
+
+def select_slots(
+    boxes: Sequence[Sequence[float]],
+    scores: Sequence[Sequence[float]],
+    *,
+    score_threshold: float = 0.25,
+    max_detections: int = 300,
+) -> Results:
+    """Final detections from an NMS-free LOFOP graph (LF-DETR, ``lofop-q-*``).
+
+    Each query slot contributes at most one detection: its best class (the
+    first on a tie), kept when its score exceeds ``score_threshold``. Kept
+    slots are sorted by score, descending and stable (equal scores keep slot
+    order), and capped at ``max_detections``. **No suppression** -- training
+    gave every object one slot.
+
+    The best-class pass is the native ``decode_dense`` kernel the C++ SDK
+    calls too, and the ordering rule is the C++ SDK's, so both runtimes (and
+    ``LOFOP(...).predict`` in PyTorch) return the same list.
+
+    Args:
+        boxes: (Q, 4) xyxy boxes in input pixels.
+        scores: (Q, C) class probabilities.
+        score_threshold: Minimum score.
+        max_detections: Cap on returned detections; ``<= 0`` keeps all.
+    """
+    indices, labels, _ = decode_dense(scores, score_threshold=score_threshold)
+    kept_scores = [float(scores[i][label]) for i, label in zip(indices, labels)]
+    order = sorted(range(len(indices)), key=lambda k: -kept_scores[k])
+    if max_detections > 0:
+        order = order[:max_detections]
+    return Results(
+        boxes=[[float(v) for v in boxes[indices[k]]] for k in order],
+        scores=[kept_scores[k] for k in order],
+        labels=[int(labels[k]) for k in order],
     )
 
 

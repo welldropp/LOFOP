@@ -1,0 +1,27 @@
+# Shared settings for LF-DETR, LOFOP's native NMS-free transformer family:
+# LumenNet (hybrid conv / attention backbone) + LumenEncoder (transformer
+# encoder on stride 32, then bidirectional fusion) + LumenHead (decoder with
+# encoder-side query selection). Trained with one-to-one matching, so
+# inference thresholds and sorts -- no suppression pass at all.
+# Size variants (lf-detr-n.yaml, -s, -ex) override widths and depths only.
+num_classes: 80
+
+model:
+  type: model/LFDETR
+  image_size: 640
+  score_threshold: 0.25
+  max_detections: 300
+  class_weight: 2.0
+  box_weight: 5.0
+  giou_weight: 2.0
+  backbone:
+    type: backbone/LumenNet
+    attention_stages: [3]
+    head_dim: 32
+  neck:
+    type: neck/LumenEncoder
+    encoder_layers: 1
+  head:
+    type: head/LumenHead
+    num_classes: ${num_classes}
+    num_queries: 300

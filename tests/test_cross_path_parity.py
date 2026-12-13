@@ -142,3 +142,51 @@ def test_input_tensors_are_identical(setup):
 def test_exported_path_is_reported(setup):
     _, _, model_path, _ = setup
     assert Path(model_path).is_file()
+
+
+# -- LF-DETR: the same guarantee for the NMS-free path -------------------------
+#
+# No suppression on any side: each path takes every query slot's best class,
+# thresholds and sorts (stable). Random weights put every class near the 1 %
+# focal prior, so the threshold sits just below it.
+LF_THRESHOLD = 0.005
+
+
+@pytest.fixture(scope="module")
+def lf_setup(setup, tmp_path_factory):
+    root = tmp_path_factory.mktemp("parity-lf-detr")
+    torch.manual_seed(0)
+    detector = Detector("lf-detr-n", num_classes=4, image_size=SIZE, device="cpu")
+    detector.model.score_threshold = LF_THRESHOLD
+    detector.model.max_detections = MAX_DETECTIONS
+    model_path = detector.export(root / "lf-detr-n.onnx")
+    runtime = RuntimeDetector(
+        model_path, score_threshold=LF_THRESHOLD, max_detections=MAX_DETECTIONS,
+    )
+    return detector, runtime, model_path, setup[3]
+
+
+@pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_lf_detr_torch_matches_runtime(lf_setup, shape):
+    detector, runtime, _, images = lf_setup
+    assert runtime.output_format == "query"
+    assert_same(from_torch(detector, images[shape]), from_runtime(runtime, images[shape]),
+                box_tol=BOX_TOLERANCE, score_tol=SCORE_TOLERANCE)
+
+
+@pytest.mark.skipif(not CPP_DUMP, reason="set LOFOP_CPP_PARITY_DUMP to the C++ dump binary")
+@pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_lf_detr_cpp_matches_runtime(lf_setup, shape):
+    # The C++ SDK reads lofop.output_format from the graph and skips NMS.
+    _, runtime, model_path, images = lf_setup
+    completed = subprocess.run(
+        [CPP_DUMP, str(model_path), str(images[shape]), str(LF_THRESHOLD),
+         str(MAX_DETECTIONS)],
+        capture_output=True, text=True, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    rows = []
+    for line in completed.stdout.splitlines():
+        label, score, *box = line.split()
+        rows.append((int(label), float(score), [float(v) for v in box]))
+    assert_same(rows, from_runtime(runtime, images[shape]), box_tol=1e-3, score_tol=1e-6)
