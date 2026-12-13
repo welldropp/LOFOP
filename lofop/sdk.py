@@ -331,6 +331,7 @@ class Detector(LOFOP):
         nms_mode: str | None = None,
     ) -> None:
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.dtype = torch.float32
         self._init_events()
         record: dict | None = None
         state: dict | None = None
@@ -432,9 +433,9 @@ class Detector(LOFOP):
             letterbox_tensor(source.detach().cpu(), self.image_size)
             if original is None else letterbox_image(original, self.image_size)
         )
-        batch = tensor.unsqueeze(0).to(self.device)
+        batch = tensor.unsqueeze(0).to(self.device, dtype=self.dtype)
         prepared = time.perf_counter()
-        raw = self.model.predict(batch)[0]
+        raw = _as_float32(self.model.predict(batch)[0])
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         inferred = time.perf_counter()
@@ -514,6 +515,12 @@ class Detector(LOFOP):
         from lofop.data import load_dataset
         from lofop.training import DetectionTorchDataset, Trainer
 
+        if self.dtype != torch.float32:
+            logger.warning(
+                "Training runs in float32 (with AMP on GPUs); converting the %s model "
+                "back to float32 -- call .half() again after training", self.dtype,
+            )
+            self.float()
         cfg = TrainConfig.from_kwargs(config, **kwargs)
         train_data, val_data = cfg.train_data, cfg.val_data
         data_format, train_source, val_source = cfg.data_format, cfg.train_source, cfg.val_source
@@ -720,8 +727,8 @@ class Detector(LOFOP):
         # mAP needs the low-confidence tail; see EVAL_SCORE_THRESHOLD.
         with torch.inference_mode(), evaluation_threshold(self.model):
             for images, batch_targets in loader:
-                for result in self.model.predict(images.to(self.device)):
-                    predictions.append({k: v.cpu() for k, v in result.items()})
+                for result in self.model.predict(images.to(self.device, dtype=self.dtype)):
+                    predictions.append({k: v.cpu() for k, v in _as_float32(result).items()})
                 targets.extend(batch_targets)
         return evaluate_detections(predictions, targets)
 
@@ -770,7 +777,9 @@ class Detector(LOFOP):
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
             default_image_size=self.image_size, **kwargs,
         )
-        model = self.model.cpu()
+        # Export from float32 weights on the CPU whatever this detector runs
+        # at; half=True asks the exporter for FP16 where the format has it.
+        model = self.model.cpu().float()
         try:
             return exporter.export(
                 model, target, cfg,
@@ -778,7 +787,7 @@ class Detector(LOFOP):
                 version=__version__, lofop_version=__version__,
             )
         finally:
-            self.model.to(self.device)
+            self.model.to(self.device, dtype=self.dtype)
 
     def save(self, path: str | Path) -> Path:
         """Write the weights and architecture; ``LOFOP(path)`` reloads them."""
@@ -786,6 +795,59 @@ class Detector(LOFOP):
         path.parent.mkdir(parents=True, exist_ok=True)
         torch.save({"model": self.model.state_dict(), "lofop": self._checkpoint_record()}, path)
         return path
+
+    # -- device and precision ----------------------------------------------------
+
+    def to(self, device: str | torch.device) -> Detector:
+        """Move the model to ``device`` (``"cpu"``, ``"cuda"``, ``"cuda:1"``, ``"mps"``).
+
+        Inputs follow automatically; returns ``self`` so calls chain::
+
+            model = LOFOP("lofop-s").to("cuda").half()
+        """
+        target = torch.device(device)
+        if target.type == "cuda" and not torch.cuda.is_available():
+            raise LofopError(
+                "CUDA is not available: PyTorch was built without CUDA support or "
+                "no NVIDIA GPU is visible",
+                context={"device": str(device), "torch": torch.__version__},
+            )
+        self.device = target
+        self.model.to(self.device)
+        return self
+
+    def cuda(self, index: int | None = None) -> Detector:
+        """Move the model to a CUDA GPU; ``index`` picks one (default: the current)."""
+        return self.to("cuda" if index is None else f"cuda:{int(index)}")
+
+    def cpu(self) -> Detector:
+        """Move the model to the CPU."""
+        return self.to("cpu")
+
+    def half(self) -> Detector:
+        """Run in FP16: half the weight memory, faster on GPUs with FP16 units.
+
+        Inputs are cast to match; detections come back as float32 as always.
+        On CPUs FP16 is mostly slower and is supported for compatibility.
+        The weights are rounded to FP16: :meth:`float` converts them back but
+        cannot restore the rounded-off precision (reload the checkpoint for
+        that). :meth:`train` converts back to float32; :meth:`export` reads
+        float32 weights (pass ``half=True`` to export for FP16 targets).
+        """
+        self.model.half()
+        self.dtype = torch.float16
+        return self
+
+    def float(self) -> Detector:
+        """Run in FP32, the default precision (after :meth:`half`: see its note)."""
+        self.model.float()
+        self.dtype = torch.float32
+        return self
+
+    def eval(self) -> Detector:
+        """Put the model in inference mode; returns ``self`` for chaining."""
+        self.model.eval()
+        return self
 
     # -- introspection -------------------------------------------------------
 
@@ -843,8 +905,17 @@ class Detector(LOFOP):
         return sum(p.numel() for p in self.model.parameters())
 
     def __repr__(self) -> str:
+        precision = "" if self.dtype == torch.float32 else f", dtype={str(self.dtype)[6:]}"
         return (
             f"Detector(classes={self.model.head.num_classes}, "
             f"parameters={self.num_parameters:,}, device={self.device.type}, "
-            f"image_size={self.image_size})"
+            f"image_size={self.image_size}{precision})"
         )
+
+
+def _as_float32(result: dict[str, Any]) -> dict[str, Any]:
+    """A ``predict`` result with floating tensors in float32 (FP16 models)."""
+    return {
+        key: value.float() if torch.is_tensor(value) and value.is_floating_point() else value
+        for key, value in result.items()
+    }

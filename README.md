@@ -16,13 +16,26 @@ modern computer-vision engineering practices while remaining self-contained.
 > CLI, Python SDK, LF-DETR (native NMS-free transformers), RT-DETR / RF-DETR adapters,
 > verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
-> 957 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> 1,016 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
 📖 **New here?** Read the [Operator's Manual](MANUAL.md) for installing, training, exporting
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
+
+## Unreleased (since 1.3.0)
+
+- **Real-time inference**: `predict(source, show=True, classes=["person"], vid_stride=2)`
+  on images, folders, videos, webcams (`0`) and RTSP streams; `track()` takes the same
+  options. Also `Results.show()` and `Results.save_crop()`.
+- **Torch-style device and precision**: `LOFOP("lofop-s").cuda().half().eval()`, plus
+  `to()`, `cpu()` and `float()`.
+- **`lofop predict`** takes any model (a variant name, `.pt` or `.onnx`) and any source,
+  with `--conf`, `--classes`, `--vid-stride`, `--save`, `--save-dir` and `--show`.
+- **The C++ SDK refuses graphs it cannot decode** (RT-DETR / RF-DETR) with a clear error,
+  rather than returning no boxes.
+- The quality benchmark scores at the evaluation threshold again.
 
 ## What's new in 1.3.0
 
@@ -188,7 +201,8 @@ lofop dataset show     --format coco --source instances.json -o vis/ --limit 10
 ```bash
 python examples/train_shapes.py --epochs 30 --workdir runs/shapes
 lofop benchmark --config lofop/configs/lofop-detect/n.yaml --config lofop/configs/lofop-detect/s.yaml -o table.md
-lofop predict  --config n --checkpoint runs/shapes/checkpoints/best.pt --source image.png
+lofop predict  --model n --checkpoint runs/shapes/checkpoints/best.pt --source image.png
+lofop predict  --model model.onnx --source clip.mp4 --classes person --vid-stride 2 --save
 lofop evaluate --config n --checkpoint runs/shapes/checkpoints/best.pt --format coco --source val.json
 lofop export --config lofop/configs/lofop-detect/n.yaml --checkpoint runs/shapes/checkpoints/best.pt -o model.onnx
 lofop export --config lofop/configs/lofop-detect/n.yaml --format tensorrt --fp16 -o model.engine   # NVIDIA GPU
@@ -292,7 +306,7 @@ docker/          # CPU, CUDA, and ONNX Runtime images
 docs/            # architecture, per-module references, LOFOP-Detect design doc
 benchmarks/      # reusable performance measurement scripts
 examples/        # end-to-end runnable demos
-tests/           # pytest suite mirroring the package layout (957 tests)
+tests/           # pytest suite mirroring the package layout (1,016 tests)
 ```
 
 ## Development

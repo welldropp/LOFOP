@@ -101,6 +101,7 @@ class DetrModel(LOFOP):
             raise ModelError(f"{model!r} is not an {self.family} model")
         torch = _require("torch", "PyTorch")
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.dtype = torch.float32
         self.score_threshold = float(score_threshold)
         self.max_detections = int(max_detections)
         self.weights = weights
@@ -132,6 +133,34 @@ class DetrModel(LOFOP):
 
     def fuse(self) -> DetrModel:
         """No-op: DETR models have no Conv+BN pairs LOFOP folds."""
+        return self
+
+    # -- device and precision (see LOFOP.to and friends) --------------------------
+
+    def _move(self, device: Any) -> None:
+        """Place the wrapped model's weights on ``device``."""
+        raise NotImplementedError
+
+    def to(self, device: Any) -> DetrModel:
+        """Move the model to ``device``; returns ``self`` for chaining."""
+        torch = _require("torch", "PyTorch")
+        target = torch.device(device)
+        if target.type == "cuda" and not torch.cuda.is_available():
+            raise LofopError("CUDA is not available", context={"device": str(device)})
+        self._move(target)
+        self.device = target
+        return self
+
+    def cuda(self, index: int | None = None) -> DetrModel:
+        """Move the model to a CUDA GPU; ``index`` picks one."""
+        return self.to("cuda" if index is None else f"cuda:{int(index)}")
+
+    def cpu(self) -> DetrModel:
+        """Move the model to the CPU."""
+        return self.to("cpu")
+
+    def eval(self) -> DetrModel:
+        """Inference mode is the only mode these adapters run in; returns ``self``."""
         return self
 
     def _image(self, source: Any) -> Any:
@@ -195,6 +224,26 @@ class RTDETRModel(DetrModel):
         self.std = tuple(getattr(processor, "image_std", IMAGENET_STD)) if normalize else None
         self.sigmoid = bool(getattr(config, "use_focal_loss", True))
 
+    def _move(self, device: Any) -> None:
+        self.hf_model.to(device)
+
+    def half(self) -> RTDETRModel:
+        """Run the transformers model in FP16; inputs are cast to match."""
+        self.hf_model.half()
+        self.dtype = _require("torch", "PyTorch").float16
+        return self
+
+    def float(self) -> RTDETRModel:
+        """Run in FP32, the default precision."""
+        self.hf_model.float()
+        self.dtype = _require("torch", "PyTorch").float32
+        return self
+
+    def eval(self) -> RTDETRModel:
+        """Put the transformers model in inference mode; returns ``self``."""
+        self.hf_model.eval()
+        return self
+
     def _probabilities(self, logits: Any) -> Any:
         torch = _require("torch", "PyTorch")
         if self.sigmoid:
@@ -210,7 +259,7 @@ class RTDETRModel(DetrModel):
         picture = self._image(image)
         pixels = torch.from_numpy(stretch_image(picture, self.image_size,
                                                 mean=self.mean, std=self.std))
-        batch = pixels.unsqueeze(0).to(self.device)
+        batch = pixels.unsqueeze(0).to(self.device, dtype=self.dtype)
         prepared = time.perf_counter()
         with torch.no_grad():
             output = self.hf_model(pixel_values=batch)
@@ -261,7 +310,7 @@ class RTDETRModel(DetrModel):
             raise LofopError("RT-DETR exports at the resolution it was trained for",
                              context={"image_size": self.image_size, "got": cfg.image_size})
         module = self.export_module()
-        self.hf_model.cpu()
+        self.hf_model.cpu().float()
         try:
             return exporter.export(
                 module, target, cfg, class_names=list(self.class_names),
@@ -269,7 +318,7 @@ class RTDETRModel(DetrModel):
                 model_name=self.name,
             )
         finally:
-            self.hf_model.to(self.device)
+            self.hf_model.to(self.device, dtype=self.dtype)
 
     def summary(self) -> str:
         parameters = sum(p.numel() for p in self.hf_model.parameters())
@@ -363,6 +412,30 @@ class RFDETRModel(DetrModel):
         self.image_size = int(getattr(config, "resolution", 0) or 560)
         self.mean = tuple(getattr(config, "means", None) or IMAGENET_MEAN)
         self.std = tuple(getattr(config, "stds", None) or IMAGENET_STD)
+
+    def _move(self, device: Any) -> None:
+        # rfdetr places its weights lazily: it moves them to model.device
+        # before the next prediction, and rebuilds any cached inference copy.
+        context = getattr(self.rf_model, "model", None)
+        if context is None or not hasattr(context, "device"):
+            raise LofopError(
+                "This rfdetr release does not expose its device; pass device= to "
+                "LOFOP(...) instead", context={"model": self.name},
+            )
+        context.device = device
+        if hasattr(context, "inference_model"):
+            context.inference_model = None
+
+    def half(self) -> RFDETRModel:
+        """Not offered: rfdetr manages its own inference precision."""
+        raise LofopError(
+            f"half() is not offered for {self.name}: rfdetr manages its own inference "
+            "precision; for FP16 deployment export it with half=True (TensorRT, OpenVINO)"
+        )
+
+    def float(self) -> RFDETRModel:
+        """RF-DETR always runs at rfdetr's own precision; returns ``self``."""
+        return self
 
     def _infer(self, image: Any, score_threshold: float) -> Results:
         numpy = _require("numpy", "numpy")

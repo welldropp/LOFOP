@@ -411,6 +411,55 @@ void test_model_class_names() {
     check(overridden.class_names().front() == "cat", "class_names() reports the override");
 }
 
+void test_model_contract_guard() {
+    std::cout << "test_model_contract_guard\n";
+    using lofop::parse_model_contract;
+    using lofop::unsupported_contract;
+
+    // LOFOP's own graphs, as the exporter writes them.
+    const auto dense = parse_model_contract("{\"resize\": \"letterbox\"}", "", "", "");
+    check(dense.resize == "letterbox", "preprocess.resize is read from the JSON object");
+    check(unsupported_contract(dense).empty(), "a letterbox dense graph is accepted");
+    const auto lf_detr = parse_model_contract("{\"resize\": \"letterbox\"}", "\"xyxy\"",
+                                              "\"pixels\"", "\"probabilities\"");
+    check(unsupported_contract(lf_detr).empty(), "an LF-DETR query graph is accepted");
+    check(unsupported_contract(parse_model_contract("", "", "", "")).empty(),
+          "exports from before the contract keys existed are accepted");
+
+    // RT-DETR (stretch, cxcywh, probabilities) and RF-DETR (stretch with
+    // mean/std, cxcywh, logits) exports, as lofop.models.adapters writes them.
+    const auto rt_detr = parse_model_contract("{\"resize\": \"stretch\"}", "\"cxcywh\"", "",
+                                              "\"probabilities\"");
+    const std::string rt_reason = unsupported_contract(rt_detr);
+    check(rt_reason.find("stretch") != std::string::npos, "an RT-DETR graph is refused (stretch)");
+    const auto rf_detr = parse_model_contract(
+        "{\"resize\": \"stretch\", \"mean\": [0.485, 0.456, 0.406], \"std\": [0.229, 0.224, 0.225]}",
+        "\"cxcywh\"", "", "\"logits\"");
+    check(rf_detr.resize == "stretch", "resize is found after nested arrays are skipped");
+    check(!unsupported_contract(rf_detr).empty(), "an RF-DETR graph is refused");
+
+    // Each field on its own.
+    const std::string boxes = unsupported_contract(
+        parse_model_contract("{\"resize\": \"letterbox\"}", "\"cxcywh\"", "", ""));
+    check(boxes.find("cxcywh") != std::string::npos, "cxcywh boxes are refused");
+    check(!unsupported_contract(parse_model_contract("", "", "\"normalized\"", "")).empty(),
+          "normalized box units are refused");
+    check(!unsupported_contract(parse_model_contract("", "", "", "\"logits\"")).empty(),
+          "logit scores are refused");
+
+    // The JSON helpers underneath.
+    using lofop::parse_json_object_string;
+    using lofop::parse_json_string;
+    check(parse_json_string("\"xyxy\"") == "xyxy", "a JSON string decodes");
+    check(parse_json_string("xyxy").empty(), "an unquoted value is not a JSON string");
+    check(parse_json_object_string("{\"a\": {\"resize\": \"x\"}, \"resize\": \"y\"}",
+                                   "resize") == "y",
+          "only top-level keys match");
+    check(parse_json_object_string("{\"resize\": 3}", "resize").empty(),
+          "a non-string value reads as absent");
+    check(parse_json_object_string("[\"resize\"]", "resize").empty(), "a list is not an object");
+}
+
 void test_letterbox_golden_values() {
     std::cout << "test_letterbox_golden_values\n";
     // Pinned to the numbers tests/ops/test_preprocess.py::TestGoldenValues
@@ -547,6 +596,7 @@ int main() {
     test_threshold_is_inclusive();
     test_metadata_parsing();
     test_model_class_names();
+    test_model_contract_guard();
     test_soft_nms_keeps_both();
     test_nms_free_decoding();
     test_high_class_ids();

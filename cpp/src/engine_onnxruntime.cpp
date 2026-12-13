@@ -58,6 +58,17 @@ public:
         if (output_format_.empty()) {
             output_format_ = "dense";
         }
+        // Refuse graphs this SDK would decode wrongly (A30): RT-DETR and
+        // RF-DETR exports declare output_format "query" like LF-DETR, but
+        // stretch their input and return normalized cxcywh boxes.
+        const std::string reason = unsupported_contract(parse_model_contract(
+            read_metadata("preprocess"), read_metadata("box_format"),
+            read_metadata("box_units"), read_metadata("score_kind")));
+        if (!reason.empty()) {
+            throw Error("Cannot run '" + model_path + "' with the LOFOP C++ SDK: " + reason +
+                        ". Use lofop.runtime.Detector or LOFOP(\"" + model_path +
+                        "\") in Python, which read this model's full contract.");
+        }
         class_names_ = parse_json_string_list(read_metadata("class_names"));
         input_size_ = image_size > 0 ? image_size : infer_input_size();
     }

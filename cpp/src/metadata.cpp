@@ -158,6 +158,136 @@ std::vector<std::string> parse_json_string_list(const std::string& json) {
     return pos == json.size() ? values : std::vector<std::string>{};
 }
 
+std::string parse_json_string(const std::string& json) {
+    std::size_t pos = 0;
+    skip_space(json, pos);
+    std::string value;
+    if (!read_string(json, pos, value)) {
+        return {};
+    }
+    skip_space(json, pos);
+    return pos == json.size() ? value : std::string();
+}
+
+namespace {
+
+// Skip one JSON value of any kind starting at text[pos]; false when malformed.
+bool skip_value(const std::string& text, std::size_t& pos) {
+    skip_space(text, pos);
+    if (pos >= text.size()) {
+        return false;
+    }
+    if (text[pos] == '"') {
+        std::string ignored;
+        return read_string(text, pos, ignored);
+    }
+    if (text[pos] == '[' || text[pos] == '{') {
+        int depth = 0;
+        while (pos < text.size()) {
+            const char c = text[pos];
+            if (c == '"') {
+                std::string ignored;
+                if (!read_string(text, pos, ignored)) {
+                    return false;
+                }
+                continue;
+            }
+            if (c == '[' || c == '{') {
+                ++depth;
+            } else if (c == ']' || c == '}') {
+                --depth;
+                if (depth == 0) {
+                    ++pos;
+                    return true;
+                }
+            }
+            ++pos;
+        }
+        return false;
+    }
+    // A number, true, false or null: run to the next delimiter.
+    const std::size_t start = pos;
+    while (pos < text.size() && text[pos] != ',' && text[pos] != '}' && text[pos] != ']' &&
+           !std::isspace(static_cast<unsigned char>(text[pos]))) {
+        ++pos;
+    }
+    return pos > start;
+}
+
+}  // namespace
+
+std::string parse_json_object_string(const std::string& json, const std::string& key) {
+    std::size_t pos = 0;
+    skip_space(json, pos);
+    if (pos >= json.size() || json[pos] != '{') {
+        return {};
+    }
+    ++pos;
+    skip_space(json, pos);
+    if (pos < json.size() && json[pos] == '}') {
+        return {};
+    }
+    while (pos < json.size()) {
+        skip_space(json, pos);
+        std::string name;
+        if (!read_string(json, pos, name)) {
+            return {};
+        }
+        skip_space(json, pos);
+        if (pos >= json.size() || json[pos] != ':') {
+            return {};
+        }
+        ++pos;
+        skip_space(json, pos);
+        if (name == key && pos < json.size() && json[pos] == '"') {
+            std::string value;
+            return read_string(json, pos, value) ? value : std::string();
+        }
+        if (!skip_value(json, pos)) {
+            return {};
+        }
+        skip_space(json, pos);
+        if (pos < json.size() && json[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        return {};  // '}' (key not found) or malformed
+    }
+    return {};
+}
+
+ModelContract parse_model_contract(const std::string& preprocess, const std::string& box_format,
+                                   const std::string& box_units, const std::string& score_kind) {
+    ModelContract contract;
+    contract.resize = parse_json_object_string(preprocess, "resize");
+    contract.box_format = parse_json_string(box_format);
+    contract.box_units = parse_json_string(box_units);
+    contract.score_kind = parse_json_string(score_kind);
+    return contract;
+}
+
+std::string unsupported_contract(const ModelContract& contract) {
+    // Each field is checked only when the model states it: exports from
+    // before these keys existed are LOFOP's own letterbox / xyxy graphs.
+    if (!contract.resize.empty() && contract.resize != "letterbox") {
+        return "it expects '" + contract.resize +
+               "' preprocessing, but the C++ SDK letterboxes every input";
+    }
+    if (!contract.box_format.empty() && contract.box_format != "xyxy") {
+        return "its boxes are '" + contract.box_format +
+               "', but the C++ SDK decodes xyxy corners";
+    }
+    if (!contract.box_units.empty() && contract.box_units != "pixels") {
+        return "its boxes are in '" + contract.box_units +
+               "' units, but the C++ SDK expects input pixels";
+    }
+    if (!contract.score_kind.empty() && contract.score_kind != "probabilities") {
+        return "its scores are '" + contract.score_kind +
+               "', but the C++ SDK expects probabilities";
+    }
+    return {};
+}
+
 int parse_json_positive_int(const std::string& json) {
     std::size_t pos = 0;
     skip_space(json, pos);

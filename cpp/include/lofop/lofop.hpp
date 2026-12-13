@@ -158,6 +158,29 @@ public:
 std::vector<std::string> parse_json_string_list(const std::string& json);
 // A positive JSON integer, e.g. 640; 0 when it is anything else.
 int parse_json_positive_int(const std::string& json);
+// A JSON string, e.g. "xyxy" (with the quotes); empty when it is anything else.
+std::string parse_json_string(const std::string& json);
+// The string value of `key` in a JSON object; empty when absent or not a string.
+std::string parse_json_object_string(const std::string& json, const std::string& key);
+
+// The parts of an export's lofop.* metadata that decide whether this SDK can
+// decode it. Empty fields mean the model did not state them.
+struct ModelContract {
+    std::string resize;      // lofop.preprocess["resize"]: "letterbox" or "stretch"
+    std::string box_format;  // lofop.box_format: "xyxy" or "cxcywh"
+    std::string box_units;   // lofop.box_units: "pixels" or "normalized"
+    std::string score_kind;  // lofop.score_kind: "probabilities" or "logits"
+};
+
+// Build a ModelContract from the raw (JSON-encoded) metadata values.
+ModelContract parse_model_contract(const std::string& preprocess, const std::string& box_format,
+                                   const std::string& box_units, const std::string& score_kind);
+
+// Why the C++ SDK cannot decode a model with this contract, or empty when it
+// can. It runs LOFOP's own graphs: letterboxed input, xyxy boxes in input
+// pixels, probabilities. RT-DETR / RF-DETR exports (stretched input,
+// normalized cxcywh boxes) belong to lofop.runtime or LOFOP("model.onnx").
+std::string unsupported_contract(const ModelContract& contract);
 
 // Build an ONNX Runtime engine for a model file.
 // Throws Error when the SDK was built without LOFOP_WITH_ONNXRUNTIME.

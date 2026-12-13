@@ -29,7 +29,7 @@ VIDEO_SUFFIXES = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".m
 _STREAM_PREFIXES = ("rtsp://", "rtmp://", "http://", "https://")
 
 
-def iter_sources(source: Any) -> Iterator[tuple[Any, str | None]]:
+def iter_sources(source: Any, *, vid_stride: int = 1) -> Iterator[tuple[Any, str | None]]:
     """Yield ``(image, name)`` for every image ``source`` stands for.
 
     ``image`` is a path, a PIL image, a LOFOP runtime image, an HWC uint8
@@ -47,14 +47,23 @@ def iter_sources(source: Any) -> Iterator[tuple[Any, str | None]]:
       4-D batch (``N x ...``) yields each of its N images;
     * any list, tuple, or iterator of the above (generators stay lazy).
 
+    ``vid_stride`` keeps every n-th frame of video files, streams and cameras
+    (frame names keep their original index: ``clip_0``, ``clip_3``, ...).
+    Skipped frames are grabbed but not decoded, so a stride also saves the
+    decode cost. Images, folders of images and in-memory inputs are never
+    skipped.
+
     Raises:
         LofopError: For a path that does not exist or has no images, or a
             video when OpenCV is not installed.
     """
+    vid_stride = int(vid_stride)
+    if vid_stride < 1:
+        raise LofopError("vid_stride must be at least 1", context={"got": vid_stride})
     if isinstance(source, (str, Path)):
-        yield from _iter_path(source)
+        yield from _iter_path(source, vid_stride)
     elif isinstance(source, int) and not isinstance(source, bool):
-        yield from _iter_video(source, f"camera{source}")
+        yield from _iter_video(source, f"camera{source}", vid_stride)
     elif getattr(source, "ndim", None) == 4:  # batch array / tensor
         for index in range(int(source.shape[0])):
             yield source[index], None
@@ -62,7 +71,7 @@ def iter_sources(source: Any) -> Iterator[tuple[Any, str | None]]:
         yield source, None
     elif isinstance(source, Iterable):
         for item in source:
-            yield from iter_sources(item)
+            yield from iter_sources(item, vid_stride=vid_stride)
     else:
         raise LofopError(
             "Unsupported predict source",
@@ -79,10 +88,13 @@ def _is_single_image(source: Any) -> bool:
     return getattr(source, "ndim", None) in (2, 3)
 
 
-def _iter_path(source: str | Path) -> Iterator[tuple[Any, str | None]]:
+def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, str | None]]:
     text = str(source)
     if text.startswith(_STREAM_PREFIXES):
-        yield from _iter_video(text, text.rsplit("/", 1)[-1] or "stream")
+        yield from _iter_video(text, text.rsplit("/", 1)[-1] or "stream", vid_stride)
+        return
+    if text.isdigit() and not Path(source).exists():  # "0": a camera index, as on the CLI
+        yield from _iter_video(int(text), f"camera{text}", vid_stride)
         return
     path = Path(source)
     if not path.exists() and any(char in text for char in "*?["):
@@ -90,7 +102,7 @@ def _iter_path(source: str | Path) -> Iterator[tuple[Any, str | None]]:
         if not matches:
             raise LofopError("No files match the pattern", context={"pattern": text})
         for match in matches:
-            yield from _iter_path(match)
+            yield from _iter_path(match, vid_stride)
         return
     if path.is_dir():
         files = sorted(
@@ -100,18 +112,18 @@ def _iter_path(source: str | Path) -> Iterator[tuple[Any, str | None]]:
         if not files:
             raise LofopError("Directory holds no images or videos", context={"path": text})
         for file in files:
-            yield from _iter_path(file)
+            yield from _iter_path(file, vid_stride)
         return
     if not path.is_file():
         raise LofopError("Source not found", context={"path": text})
     if path.suffix.lower() in VIDEO_SUFFIXES:
-        yield from _iter_video(str(path), path.stem)
+        yield from _iter_video(str(path), path.stem, vid_stride)
         return
     yield path, str(path)
 
 
-def _iter_video(target: str | int, stem: str) -> Iterator[tuple[Any, str]]:
-    """Decode frames one at a time with OpenCV, as RGB uint8 arrays."""
+def _iter_video(target: str | int, stem: str, stride: int = 1) -> Iterator[tuple[Any, str]]:
+    """Decode every ``stride``-th frame with OpenCV, as RGB uint8 arrays."""
     try:
         import cv2
     except ModuleNotFoundError as exc:
@@ -126,6 +138,12 @@ def _iter_video(target: str | int, stem: str) -> Iterator[tuple[Any, str]]:
     try:
         index = 0
         while True:
+            if index % stride:
+                # grab() advances without decoding: skipped frames are cheap.
+                if not capture.grab():
+                    break
+                index += 1
+                continue
             ok, frame = capture.read()
             if not ok:
                 break

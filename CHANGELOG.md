@@ -6,6 +6,59 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- **The quality benchmark scored detections at the deployment threshold**
+  (audit A29). `benchmarks/quality_benchmark.py` collected predictions at
+  0.25 after 1.3.0 raised the default, so its mAP was not comparable with
+  `evaluate()`. `_collect_predictions` now runs under
+  `lofop.training.evaluation_threshold` (0.05), restoring the model's
+  threshold afterwards. Regression test: `tests/utils/test_quality_benchmark.py`.
+- **The C++ SDK silently mis-decoded RT-DETR / RF-DETR exports** (audit A30):
+  it returned no detections with exit code 0. The ONNX Runtime engine now
+  reads `lofop.preprocess`, `lofop.box_format`, `lofop.box_units` and
+  `lofop.score_kind` at load time and throws `lofop::Error` (NULL plus
+  `lofop_last_error()` in the C ABI) for any contract it cannot decode:
+  stretch preprocessing, `cxcywh` boxes, normalised units or logits. The
+  message names the reason and points to `lofop.runtime`. Graphs that state
+  none of these entries load as before. New: `lofop::ModelContract`,
+  `lofop::parse_model_contract`, `lofop::unsupported_contract`,
+  `lofop::parse_json_object_string`. Tested in `cpp/tests/test_lofop.cpp`
+  and end-to-end in `tests/test_cross_path_parity.py`.
+
+### Added
+- **Fluent device and precision methods** on `LOFOP` / `Detector`: `to(device)`,
+  `cuda()`, `cpu()`, `half()`, `float()` and `eval()`, each returning the model.
+  Inputs follow the model's device and dtype, results stay float32, and
+  `train()` / `export()` use FP32 weights. A missing GPU raises `LofopError`.
+  RT-DETR supports all of them. RF-DETR supports the device methods and
+  `eval()`; its `half()` points to `export(half=True)`. `OnnxModel` raises a
+  `LofopError` explaining how to choose its device or precision instead.
+- **Real-time options on `predict()` and `track()`**: `show=True` (an OpenCV
+  window; `q`, `Esc` or closing it ends the stream), `classes=` (names or
+  indices) and `vid_stride=` (every n-th frame of a video, stream or camera;
+  skipped frames are grabbed, not decoded). The digit string `"0"` opens
+  webcam 0. New torch-free `lofop.runtime.display.Viewer`; without OpenCV's
+  GUI build `show=True` raises a `LofopError` naming `opencv-python`.
+- `Results.show()` (Pillow's image viewer) and
+  `Results.save_crop(save_dir="runs/crops")`, which writes each detection to
+  `<save_dir>/<class>/<stem>.jpg` without overwriting.
+- **`lofop predict` CLI upgrade** (audit A19). `--model` takes a variant name,
+  config, `.pt` or `.onnx`. `--source` takes several images, folders, videos,
+  a webcam index or RTSP/HTTP streams. New options: `--conf`, `--classes`,
+  `--vid-stride`, `--save`, `--save-dir` and `--show`. Results stream as they
+  arrive, and Ctrl+C stops cleanly. An `.onnx` model runs without PyTorch and
+  refuses `--checkpoint` / `--num-classes`. `--config` and `--score-threshold`
+  remain as aliases.
+- **Video decoding is exercised in CI** (audit A26): `tests/sdk/test_realtime.py`
+  writes real MP4 files with OpenCV and decodes them through `predict()` (all
+  frames and strided), the ONNX runtime and the CLI. Camera and RTSP sources
+  and the display window are covered with stand-ins.
+
+### Changed
+- `write_new_image` moved to `lofop.deploy.postprocess`. `lofop.api` still
+  exports it.
+- `lofop predict`: `--num-classes` and `--size` default to the model's own.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added

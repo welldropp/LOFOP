@@ -112,6 +112,17 @@ for result in det.predict("clip.mp4", stream=True):      # generator, one frame 
   `save_dir` (default `runs/predict`, created on demand). Existing files are never
   overwritten: `a.jpg` becomes `a_1.jpg`, and so on. Each result's `save_path` holds
   the file written. `show_labels=` / `show_conf=` control the captions.
+- `classes=` keeps only the named classes (a name, an index, or a list of them).
+- `vid_stride=n` runs on every n-th frame of videos, streams and cameras (`0` is
+  webcam 0). Skipped frames are grabbed but not decoded.
+- `show=True` draws each result in an OpenCV window; `q`, `Esc` or closing the window
+  ends the stream. This needs OpenCV's GUI build (`pip install opencv-python`). The
+  default headless build raises a `LofopError` saying so.
+- `result.show()` opens one result in the system image viewer (Pillow).
+  `result.save_crop(save_dir="runs/crops")` writes each detection's box to
+  `save_dir/<class>/<stem>.jpg`.
+
+`track()` takes the same `show`, `classes` and `vid_stride` options.
 
 ## Checking data: `preview_batch()`
 
@@ -205,6 +216,19 @@ det.optimize()    # channels_last CPU inference: measured 1.57x forward at 640px
 ```
 
 Chainable and in-place; see `LofopDetect.optimize_for_inference` for the measurement details.
+
+## Device and precision
+
+```python
+det = LOFOP("lofop-s").cuda().half().eval()   # chainable, like a torch module
+det.to("cuda:1"); det.cpu().float()
+```
+
+Inputs follow the model's device and dtype, and results are always float32. `half()` is
+lossy: `float()` converts back but does not restore the rounded weights. `train()` and
+`export()` use FP32 weights. `cuda()` without CUDA raises `LofopError`. On an exported
+`OnnxModel` the device and precision are fixed when it is opened, so these methods raise
+a `LofopError` that says to pass `device=` / `providers=` or to export with `half=True`.
 
 ## Introspection
 

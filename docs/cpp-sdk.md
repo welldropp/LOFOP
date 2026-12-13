@@ -154,9 +154,39 @@ Segmentation and pose variants now export to ONNX too (extra `coefficients` /
 runtime (`LOFOP("seg.onnx")`) assembles their masks and keypoints; the C++ SDK
 reads the leading `boxes`/`scores` outputs of any of these graphs and returns
 detections only. LF-DETR graphs decode in full (see *NMS-free models* above).
-The RT-DETR / RF-DETR exports use a different preprocessing (plain resize,
-mean/std) that the C++ SDK does not implement; serve those with the Python
-runtime.
+The RT-DETR / RF-DETR exports use a different contract (plain resize with
+mean/std, `cxcywh` boxes in normalised units, and logits for RF-DETR) that the
+C++ SDK does not implement. Serve those with the Python runtime.
+
+### The model-contract check
+
+The ONNX Runtime engine refuses at load time a graph whose stored contract it
+cannot decode, rather than returning wrong boxes. It reads four metadata
+entries and accepts a model only when each one is absent or matches what the
+SDK implements:
+
+| Metadata | Accepted | Refused (example) |
+|---|---|---|
+| `lofop.preprocess` `resize` | `letterbox` | `stretch` (RT-DETR, RF-DETR) |
+| `lofop.box_format` | `xyxy` | `cxcywh` |
+| `lofop.box_units` | `pixels` | `normalized` |
+| `lofop.score_kind` | `probabilities` | `logits` (RF-DETR) |
+
+A refused model throws `lofop::Error` (in the C ABI, `lofop_detector_create`
+returns NULL and `lofop_last_error()` holds the message), for example:
+
+```text
+Cannot run 'rtdetr-l.onnx' with the LOFOP C++ SDK: it expects 'stretch'
+preprocessing, but the C++ SDK letterboxes every input. Use lofop.runtime.Detector or LOFOP("rtdetr-l.onnx") in Python, which read
+this model's full contract.
+```
+
+Every native LOFOP export (dense and LF-DETR) passes. A graph exported before
+these entries existed states none of them, and is accepted as before. The check
+is `lofop::parse_model_contract` and `lofop::unsupported_contract`
+(`cpp/src/metadata.cpp`). It is unit-tested in `cpp/tests/test_lofop.cpp` and
+end-to-end in `tests/test_cross_path_parity.py`, which rewrites a real export's
+metadata to each refused contract.
 
 ## API
 

@@ -164,6 +164,45 @@ def test_cpp_reads_image_size_from_dynamic_models(setup, tmp_path):
                 box_tol=1e-3, score_tol=1e-6)
 
 
+@pytest.mark.skipif(not CPP_DUMP, reason="set LOFOP_CPP_PARITY_DUMP to the C++ dump binary")
+@pytest.mark.parametrize(
+    ("contract", "reason"),
+    [
+        # What lofop.models.adapters writes for RT-DETR and RF-DETR exports.
+        ({"preprocess": {"resize": "stretch"}, "box_format": "cxcywh",
+          "score_kind": "probabilities"}, "stretch"),
+        ({"preprocess": {"resize": "stretch", "mean": [0.485, 0.456, 0.406],
+                         "std": [0.229, 0.224, 0.225]},
+          "box_format": "cxcywh", "score_kind": "logits"}, "stretch"),
+        ({"box_format": "cxcywh"}, "cxcywh"),
+        ({"score_kind": "logits"}, "logits"),
+    ],
+    ids=["rt-detr", "rf-detr", "cxcywh", "logits"],
+)
+def test_cpp_refuses_graphs_it_cannot_decode(setup, tmp_path, contract, reason):
+    # Audit A30: the C++ SDK used to decode such graphs as LF-DETR and return
+    # wrong (often no) detections with a success exit code.
+    onnx = pytest.importorskip("onnx")
+    import json
+
+    _, _, model_path, images = setup
+    proto = onnx.load(str(model_path))
+    for key, value in contract.items():
+        entries = [e for e in proto.metadata_props if e.key == f"lofop.{key}"]
+        entry = entries[0] if entries else proto.metadata_props.add()
+        entry.key, entry.value = f"lofop.{key}", json.dumps(value)
+    foreign = tmp_path / "foreign.onnx"
+    onnx.save(proto, str(foreign))
+    completed = subprocess.run(
+        [CPP_DUMP, str(foreign), str(images[(96, 96)]), str(THRESHOLD), str(MAX_DETECTIONS)],
+        capture_output=True, text=True, check=False,
+    )
+    assert completed.returncode == 1
+    assert completed.stdout == ""
+    assert "Cannot run" in completed.stderr and reason in completed.stderr
+    assert "lofop.runtime.Detector" in completed.stderr
+
+
 def test_input_tensors_are_identical(setup):
     """The PyTorch and runtime paths feed the network byte-identical input."""
     np = pytest.importorskip("numpy")
