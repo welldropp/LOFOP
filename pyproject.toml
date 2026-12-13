@@ -61,6 +61,10 @@ dev = [
 rich = [
     "rich>=13.0",
 ]
+# RF-DETR fine-tuning: LOFOP("rfdetr-small").train(...) runs rfdetr's trainer.
+detr-train = [
+    "rfdetr[train]>=1.4,<2",
+]
 # Edge deployment toolchains, one extra per target plus `edge` for all.
 tensorrt = [
     "tensorrt>=8.6; platform_system != 'Darwin'",

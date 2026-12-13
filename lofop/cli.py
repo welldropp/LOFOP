@@ -15,12 +15,14 @@ Current commands::
     lofop dataset list
     lofop dataset download --name coco [--splits train val] [--root DIR] [--mirror URL]
     lofop train            --config configs/train_shapes.yaml   (data: a section or coco128)
+    lofop train            --model rfdetr-small --data data.yaml --epochs 50   (RT-DETR / RF-DETR)
     lofop benchmark        --config lofop/configs/lofop-detect/n.yaml [...] [-o table.md]
     lofop predict          --model best.pt --source photos/ clip.mp4 0 rtsp://cam/live
                            [--conf 0.4] [--classes person car] [--vid-stride 2]
                            [--save] [--save-dir runs/predict] [--show] [--json]
     lofop evaluate         --config lofop-s --checkpoint best.pt --format coco --source val.json
     lofop evaluate         --config lofop-s --checkpoint best.pt --data coco128
+    lofop evaluate         --model rtdetr-l [--weights runs/detr/x/best] --data coco128
     lofop export           --config lofop/configs/lofop-detect/s.yaml -o model.onnx
     lofop doctor
     lofop runs {list, show, compare} [--root runs/registry]
@@ -107,8 +109,23 @@ def build_parser() -> argparse.ArgumentParser:
                           help="prepare again even if already prepared")
 
     train = commands.add_parser("train", help="train a detector from a training config")
-    train.add_argument("--config", required=True, help="training config YAML")
+    train.add_argument("--config", default=None, help="training config YAML")
     train.add_argument("--resume", action="store_true", help="resume from last.pt")
+    detr = train.add_argument_group("fine-tune an RT-DETR / RF-DETR model (instead of --config)")
+    detr.add_argument("--model", default=None, help="rtdetr-l, rfdetr-small, ...")
+    detr.add_argument("--weights", default=None, help="start from these weights instead")
+    detr.add_argument("--data", default=None, help="dataset-hub name or data YAML")
+    detr.add_argument("--epochs", type=int, default=50, help="training epochs")
+    detr.add_argument("--batch-size", type=int, default=8, help="images per batch")
+    detr.add_argument("--imgsz", type=int, default=None, help="training resolution")
+    detr.add_argument("--lr", type=float, default=1e-4, help="learning rate")
+    detr.add_argument("--workers", type=int, default=4, help="data-loading processes")
+    detr.add_argument("--device", default=None, help="cuda (default), cuda:1, or cpu")
+    detr.add_argument("--output-dir", default=None, help="checkpoint folder")
+    detr.add_argument("--patience", type=int, default=0,
+                      help="stop after this many epochs without a better val mAP (RT-DETR)")
+    detr.add_argument("--freeze-backbone", action="store_true",
+                      help="train only the encoder and decoder")
 
     bench = commands.add_parser("benchmark", help="measure the LOFOP metric table for models")
     bench.add_argument(
@@ -160,7 +177,10 @@ def build_parser() -> argparse.ArgumentParser:
     predict.add_argument("-o", "--output", type=Path, default=None, help="write JSON results here")
 
     evaluate = commands.add_parser("evaluate", help="evaluate a detector on a dataset")
-    evaluate.add_argument("--config", required=True, help="model config YAML or variant name")
+    evaluate.add_argument("--config", default=None, help="model config YAML or variant name")
+    evaluate.add_argument("--model", default=None,
+                          help="an RT-DETR / RF-DETR name (rtdetr-l, rfdetr-small, ...)")
+    evaluate.add_argument("--weights", default=None, help="fine-tuned weights for --model")
     evaluate.add_argument("--checkpoint", default=None, help="weights (best.pt/last.pt) to load")
     evaluate.add_argument("--num-classes", type=int, default=80, help="number of object classes")
     evaluate.add_argument("--data", default=None,
@@ -292,6 +312,10 @@ def _cmd_dataset_download(args: argparse.Namespace) -> int:
 
 
 def _cmd_train(args: argparse.Namespace) -> int:
+    if args.model:
+        return _cmd_train_detr(args)
+    if not args.config:
+        raise LofopError("lofop train needs --config, or --model with --data")
     import lofop.models  # noqa: F401  (registers model components)
     from lofop.core.config import Config
     from lofop.registries import HUB
@@ -465,20 +489,49 @@ def _cmd_predict(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_evaluate(args: argparse.Namespace) -> int:
-    from lofop import Detector
+def _cmd_train_detr(args: argparse.Namespace) -> int:
+    from lofop import LOFOP
+    from lofop.zoo import is_adapter_name
 
-    detector = Detector(
-        args.config, num_classes=args.num_classes, checkpoint=args.checkpoint,
-        image_size=args.size,
+    if not is_adapter_name(args.model):
+        raise LofopError("lofop train --model takes an RT-DETR / RF-DETR name; train LOFOP's "
+                         "own models with --config", context={"model": args.model})
+    if not args.data:
+        raise LofopError("lofop train --model needs --data")
+    model = LOFOP(args.model, weights=args.weights, device=args.device)
+    metrics = model.train(
+        args.data, epochs=args.epochs, batch_size=args.batch_size, imgsz=args.imgsz,
+        lr=args.lr, workers=args.workers, device=args.device, output_dir=args.output_dir,
+        patience=args.patience, freeze_backbone=args.freeze_backbone,
     )
+    if metrics is not None:
+        print(f"best mAP@50:95 {metrics.map50_95:.4f}  mAP@50 {metrics.map50:.4f}")
+    return 0
+
+
+def _cmd_evaluate(args: argparse.Namespace) -> int:
     if args.data:
         dataset = args.data
     elif args.format_name and args.source:
         dataset = load_dataset(args.format_name, args.source, **_load_kwargs(args))
     else:
         raise LofopError("lofop evaluate needs --data, or --format with --source")
-    metrics = detector.evaluate(dataset, batch_size=args.batch_size, split=args.split)
+    if args.model:
+        from lofop import LOFOP
+
+        model = LOFOP(args.model, weights=args.weights)
+        metrics = model.evaluate(dataset, split=args.split, verbose=not args.json)
+    elif args.config:
+        from lofop import Detector
+
+        detector = Detector(
+            args.config, num_classes=args.num_classes, checkpoint=args.checkpoint,
+            image_size=args.size,
+        )
+        metrics = detector.evaluate(dataset, batch_size=args.batch_size, split=args.split)
+    else:
+        raise LofopError("lofop evaluate needs --config (a LOFOP model) or --model "
+                         "(an RT-DETR / RF-DETR name)")
     result = {
         "map50": metrics.map50,
         "map50_95": metrics.map50_95,

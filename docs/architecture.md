@@ -33,7 +33,7 @@ and the build order. Module-level documents (e.g. [`core-engine.md`](core-engine
 | 3 | `lofop.models` | LOFOP-Detect: RidgeNet, DeltaFusion, ApexHead, losses, dynamic assignment | **Done** (see docs/lofop-detect.md) |
 | 3b | `lofop.models` | Task variants on the same detector: LofopSegment (StencilHead prototype masks), LofopPose (VertexHead keypoints) | **Done** (ONNX export + torch-free masks/keypoints) |
 | 3c | `lofop.models` | LF-DETR (`lf-detr-n/s/ex`): LumenNet hybrid backbone, LumenEncoder transformer neck, LumenHead query-selection decoder; NMS-free export decoded by the Python and C++ runtimes | **Done** |
-| 3d | `lofop.models.adapters` | Apache-2.0 RT-DETR (`transformers`) and RF-DETR (`rfdetr`) behind `LOFOP(...)`, with a licence guardrail refusing `rfdetr[plus]` models | **Done** |
+| 3d | `lofop.models.adapters` | Apache-2.0 RT-DETR (`transformers`) and RF-DETR (`rfdetr`) behind `LOFOP(...)` with `train()` / `evaluate()` (`lofop.models.adapter_training`), and a licence guardrail refusing `rfdetr[plus]` models | **Done** |
 | 4 | `lofop.training` | Trainer (AMP, EMA, cosine schedule, resume), COCO-protocol evaluator, checkpoints, torch data bridge | **Done** (DDP path present, not CI-exercised) |
 | 5 | `lofop.inference` | Image/video/stream predictors, batching, RTSP/webcam sources | Planned |
 | 6 | `lofop.deploy` | `EXPORTERS`: ONNX (fixed + dynamic shapes, verified), TensorRT, OpenVINO, LiteRT, TorchScript; self-describing exports; torch-free post-processing (dense NMS, NMS-free slots, masks, keypoints); REST planned | **Done** (REST planned) |
