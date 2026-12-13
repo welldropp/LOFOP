@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **`train()` and `evaluate()` for the RT-DETR and RF-DETR adapters.**
+  `LOFOP("rtdetr-l").train(data=...)` fine-tunes on any dataset LOFOP reads
+  (hub name, COCO / YOLO / VOC `data:` YAML, or `Dataset` objects). RT-DETR
+  trains in LOFOP's own loop: AdamW with a lower backbone learning rate,
+  warmup and cosine decay, gradient clipping, CUDA mixed precision, a val
+  pass per epoch, early stopping (`patience`), `freeze_backbone`,
+  `stop_training()` and the `train.*` events; `best/` and `last/` reload with
+  `LOFOP("rtdetr-l", weights=...)`. New classes get new class heads, keeping
+  the trained rows of classes the model already knew. RF-DETR trains with
+  rfdetr's own trainer (`pip install "lofop[detr-train]"`) on a dataset LOFOP
+  writes in rfdetr's layout, without copying images. Training runs on CUDA;
+  CPU training needs an explicit `device="cpu"`.
+- `evaluate()` on either family scores with LOFOP's COCO-protocol evaluator,
+  matching predicted classes to the dataset's by name, so a COCO model scores
+  on any dataset with COCO class names and every number compares directly
+  with a native model's.
+- CLI: `lofop train --model rtdetr-l --data ...` and
+  `lofop evaluate --model rfdetr-small [--weights ...] --data ...`.
+
 ## [1.3.1] - 2026-12-13
 
 ### Added

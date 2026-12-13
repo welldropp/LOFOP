@@ -106,6 +106,8 @@ class DetrModel(LOFOP):
         self.max_detections = int(max_detections)
         self.weights = weights
         self._class_override = list(class_names) if class_names else None
+        self._stop_requested = False
+        self._training = False
         self._init_events()
 
     @property
@@ -122,14 +124,117 @@ class DetrModel(LOFOP):
         """``"detect"`` or ``"segment"``."""
         return self.spec.task
 
-    def train(self, *args: Any, **kwargs: Any) -> Any:
-        raise LofopError(
-            f"train() is not offered for {self.name} in LOFOP yet; fine-tune it with "
-            f"its own library ({self.spec.family}) and load the result with weights="
-        )
+    # -- training and evaluation (see lofop.models.adapter_training) -------------------
 
-    def evaluate(self, *args: Any, **kwargs: Any) -> Any:
-        raise LofopError(f"evaluate() is not offered for {self.name} in LOFOP yet")
+    def train(
+        self,
+        data: Any = None,
+        *,
+        epochs: int = 50,
+        batch_size: int = 8,
+        imgsz: int | None = None,
+        lr: float = 1e-4,
+        lr_backbone: float = 1e-5,
+        weight_decay: float = 1e-4,
+        workers: int = 4,
+        device: Any = None,
+        amp: bool = True,
+        project: str | Path = "runs/detr",
+        name: str | None = None,
+        output_dir: str | Path | None = None,
+        freeze_backbone: bool = False,
+        patience: int = 0,
+        seed: int = 0,
+        train_data: Any = None,
+        val_data: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        """Fine-tune this pretrained DETR on your dataset::
+
+            model = LOFOP("rfdetr-small")
+            model.train(data="my_data.yaml", epochs=50, batch_size=8)
+            model.predict("photo.jpg")            # now detects your classes
+
+        ``data`` is anything :meth:`lofop.Detector.train` takes (a dataset-hub
+        name, a ``data:`` mapping or YAML in COCO / YOLO / VOC format);
+        ``train_data`` / ``val_data`` pass :class:`~lofop.data.Dataset`
+        objects instead. When your classes differ from the model's, its class
+        heads are rebuilt for yours (RT-DETR keeps the rows of classes both
+        share). Training runs on CUDA with mixed precision (``amp``); CPU
+        training needs an explicit ``device="cpu"``.
+
+        Checkpoints go to ``output_dir`` (default ``project/name``): RT-DETR
+        writes ``best/`` and ``last/`` folders that reload with
+        ``LOFOP("rtdetr-l", weights=".../best")``; RF-DETR writes rfdetr's
+        ``checkpoint_best_total.pth``, reloaded the same way. Afterwards this
+        object holds the best weights. ``stop_training()`` ends the run after
+        the current batch (RT-DETR). RT-DETR also stops early after
+        ``patience`` epochs without a better val mAP (``0`` = never);
+        ``freeze_backbone`` trains only the encoder and decoder. Extra keywords
+        go to rfdetr's trainer for RF-DETR.
+
+        Returns:
+            The best :class:`~lofop.training.DetectionMetrics` on the val
+            split, or ``None`` without one.
+        """
+        from lofop.models import adapter_training as training
+
+        if epochs < 1 or batch_size < 1:
+            raise LofopError("epochs and batch_size must be at least 1",
+                             context={"epochs": epochs, "batch_size": batch_size})
+        target = training.resolve_device(self, device)
+        train, val = training.load_splits(data, train_data, val_data)
+        run = name or f"{self.name}-{time.strftime('%Y%m%d-%H%M%S')}"
+        settings = training.DetrTrainSettings(
+            epochs=int(epochs), batch_size=int(batch_size), lr=float(lr),
+            lr_backbone=float(lr_backbone), weight_decay=float(weight_decay),
+            workers=max(0, int(workers)), amp=bool(amp),
+            output_dir=Path(output_dir) if output_dir else Path(project) / run,
+            freeze_backbone=bool(freeze_backbone), patience=max(0, int(patience)),
+            seed=int(seed),
+        )
+        self._stop_requested = False
+        self._training = True
+        try:
+            return self._train(train, val, settings, target, imgsz, **kwargs)
+        finally:
+            self._training = False
+
+    def _train(self, train: Any, val: Any, settings: Any, device: Any, imgsz: int | None,
+               **kwargs: Any) -> Any:
+        raise NotImplementedError
+
+    def stop_training(self) -> None:
+        """Ask a running :meth:`train` to stop after the current batch."""
+        self._stop_requested = True
+
+    def evaluate(self, data: Any = None, *, split: str = "val", conf: float | None = None,
+                 verbose: bool = True) -> Any:
+        """Score this model with LOFOP's COCO-protocol evaluator::
+
+            metrics = LOFOP("rtdetr-l").evaluate("coco128")
+            print(metrics.map50_95, metrics.map50, metrics.precision, metrics.recall)
+
+        ``data`` is a :class:`~lofop.data.Dataset`, a dataset-hub name or a
+        ``data:`` mapping / YAML; ``split`` picks the split (``"val"``).
+        Predicted classes are matched to the dataset's by name, so a COCO
+        model scores on any dataset using COCO class names, and the numbers
+        compare directly with a native LOFOP model's ``evaluate``. ``conf``
+        is the lowest score kept (default 0.05, as for native models).
+
+        Returns:
+            :class:`~lofop.training.DetectionMetrics`.
+        """
+        from lofop.data import Dataset
+        from lofop.models.adapter_training import evaluate_adapter
+
+        if data is None:
+            raise LofopError("evaluate() needs data= (a Dataset, hub name or data: YAML)")
+        if not isinstance(data, Dataset):
+            from lofop.sdk import _load_split
+
+            data = _load_split(data, split)
+        return evaluate_adapter(self, data, conf=conf, verbose=verbose)
 
     def fuse(self) -> DetrModel:
         """No-op: DETR models have no Conv+BN pairs LOFOP folds."""
@@ -210,6 +315,7 @@ class RTDETRModel(DetrModel):
                 context={"model_type": model_type, "source": source},
             )
         self.hf_model = hf_model.to(self.device).eval()
+        self.processor = processor
         config = hf_model.config
         id2label = {int(k): str(v) for k, v in (getattr(config, "id2label", None) or {}).items()}
         num_labels = int(getattr(config, "num_labels", len(id2label)))
@@ -226,6 +332,19 @@ class RTDETRModel(DetrModel):
 
     def _move(self, device: Any) -> None:
         self.hf_model.to(device)
+
+    def _train(self, train: Any, val: Any, settings: Any, device: Any, imgsz: int | None,
+               **kwargs: Any) -> Any:
+        from lofop.models.adapter_training import train_rtdetr
+
+        if kwargs:
+            raise LofopError(f"Unknown train() option(s) for RT-DETR: {', '.join(sorted(kwargs))}")
+        if imgsz is not None:
+            if int(imgsz) % 32:
+                raise LofopError("imgsz must be a multiple of 32 for RT-DETR",
+                                 context={"imgsz": imgsz})
+            self.image_size = int(imgsz)
+        return train_rtdetr(self, train, val, settings, device)
 
     def half(self) -> RTDETRModel:
         """Run the transformers model in FP16; inputs are cast to match."""
@@ -425,6 +544,17 @@ class RFDETRModel(DetrModel):
         context.device = device
         if hasattr(context, "inference_model"):
             context.inference_model = None
+
+    def _train(self, train: Any, val: Any, settings: Any, device: Any, imgsz: int | None,
+               **kwargs: Any) -> Any:
+        from lofop.models.adapter_training import train_rfdetr
+
+        if imgsz is not None:
+            kwargs.setdefault("resolution", int(imgsz))
+        metrics = train_rfdetr(self, train, val, settings, device, **kwargs)
+        config = getattr(self.rf_model, "model_config", None)
+        self.image_size = int(getattr(config, "resolution", 0) or self.image_size)
+        return metrics
 
     def half(self) -> RFDETRModel:
         """Not offered: rfdetr manages its own inference precision."""
