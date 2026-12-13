@@ -4,7 +4,8 @@ Extends :class:`LofopDetect` with a :class:`~lofop.models.pose_head.VertexHead`
 branch. Detection is inherited unchanged; each positive location additionally
 regresses its instance's keypoints as stride-relative offsets, and inference
 reads the skeleton off the winning location of every detection -- no
-heatmaps, no second stage. Variants: ``lofop-detect-{n,s,ex}-pose`` configs.
+heatmaps, no second stage. Variants: ``lofop-pos``, ``lofop-s-pose``,
+``lofop-ex-pose``.
 """
 
 from __future__ import annotations

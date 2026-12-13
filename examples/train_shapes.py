@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     metrics = trainer.fit()
 
     report = benchmark_model(
-        trainer.ema.module, "lofop-detect-n (shapes)",
+        trainer.ema.module, "lofop-n (shapes)",
         image_size=args.image_size, accuracy=metrics,
     )
     table = render_table([report])

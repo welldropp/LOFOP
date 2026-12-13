@@ -115,6 +115,185 @@ class ConvNormAct(nn.Module):
         return True
 
 
+class RepConv(nn.Module):
+    """Re-parameterizable convolution: three parallel branches in training, one at inference.
+
+    Training computes ``act(BN(conv_kxk(x)) + BN(conv_1x1(x)) + BN(x))``: a
+    ``k x k`` convolution, a ``1 x 1`` convolution and, when the input and
+    output shapes match (``in_channels == out_channels`` and ``stride == 1``),
+    an identity branch that is only a batch-norm. The extra branches give the
+    block several gradient paths of different depth, which tends to train
+    better than one convolution. All three are linear in ``x`` once the
+    batch-norms use their running statistics, so :meth:`fuse` merges them
+    into a single ``k x k`` convolution with bias that computes the same
+    function: the deployed block costs exactly one convolution.
+
+    The ``k x k`` branch keeps :class:`ConvNormAct`'s parameter names
+    (``conv``, ``norm``). A checkpoint written for a ``ConvNormAct`` in this
+    place therefore loads: the extra branches start with zero batch-norm
+    scale, so the block computes what the old layer did and the branches
+    learn from there.
+
+    Args:
+        in_channels: Input channels.
+        out_channels: Output channels.
+        kernel_size: Odd size of the main convolution (default 3).
+        stride: Convolution stride; the identity branch needs 1.
+        groups: Convolution groups, shared by both convolutions.
+        act: Activation (:func:`make_activation`).
+        identity: Add the identity branch when the shapes allow it.
+    """
+
+    def __init__(
+        self,
+        in_channels: int,
+        out_channels: int,
+        kernel_size: int = 3,
+        stride: int = 1,
+        groups: int = 1,
+        act: bool | str = True,
+        identity: bool = True,
+    ) -> None:
+        super().__init__()
+        if kernel_size < 1 or kernel_size % 2 == 0:
+            raise ValueError(f"RepConv needs an odd kernel_size, got {kernel_size}")
+        self.in_channels, self.out_channels = in_channels, out_channels
+        self.kernel_size, self.stride, self.groups = kernel_size, stride, groups
+        self.conv = nn.Conv2d(in_channels, out_channels, kernel_size, stride,
+                              padding=kernel_size // 2, groups=groups, bias=False)
+        self.norm: nn.Module = nn.BatchNorm2d(out_channels)
+        self.point: nn.Conv2d | None = nn.Conv2d(
+            in_channels, out_channels, 1, stride, padding=0, groups=groups, bias=False,
+        )
+        self.point_norm: nn.BatchNorm2d | None = nn.BatchNorm2d(out_channels)
+        self.identity: nn.BatchNorm2d | None = (
+            nn.BatchNorm2d(out_channels)
+            if identity and in_channels == out_channels and stride == 1 else None
+        )
+        self.act = make_activation(act)
+
+    @property
+    def fused(self) -> bool:
+        """Whether the branches have been merged into one convolution."""
+        return self.point is None
+
+    def forward(self, x: Tensor) -> Tensor:
+        out = self.norm(self.conv(x))
+        if self.point is not None:
+            out = out + self.point_norm(self.point(x))
+        if self.identity is not None:
+            out = out + self.identity(x)
+        return self.act(out)
+
+    def fuse(self) -> bool:
+        """Merge every branch into one ``k x k`` convolution; True if anything changed.
+
+        Uses the batch-norms' running statistics, so the merged block equals
+        the original in eval mode (to float32 rounding) and is for inference
+        and export. Puts the block in eval mode.
+        """
+        if self.fused:
+            return False
+        self.eval()
+        kernel, bias = self.equivalent_kernel_bias()
+        merged = nn.Conv2d(
+            self.in_channels, self.out_channels, self.kernel_size, self.stride,
+            padding=self.kernel_size // 2, groups=self.groups, bias=True,
+        ).to(device=kernel.device, dtype=kernel.dtype)
+        with torch.no_grad():
+            merged.weight.copy_(kernel)
+            merged.bias.copy_(bias)
+        self.conv = merged
+        self.norm = nn.Identity()
+        self.point = None
+        self.point_norm = None
+        self.identity = None
+        return True
+
+    @torch.no_grad()
+    def equivalent_kernel_bias(self) -> tuple[Tensor, Tensor]:
+        """The ``(weight, bias)`` of the single convolution all branches add up to."""
+        if self.fused:
+            bias = self.conv.bias if self.conv.bias is not None else torch.zeros(
+                self.out_channels, device=self.conv.weight.device, dtype=self.conv.weight.dtype)
+            return self.conv.weight.clone(), bias.clone()
+        main = fuse_conv_bn(self.conv, self.norm)
+        kernel, bias = main.weight.clone(), main.bias.clone()
+        centre = self.kernel_size // 2
+        point = fuse_conv_bn(self.point, self.point_norm)
+        kernel[:, :, centre, centre] += point.weight[:, :, 0, 0]
+        bias += point.bias
+        if self.identity is not None:
+            per_group = self.in_channels // self.groups
+            eye = torch.zeros_like(kernel)
+            channels = torch.arange(self.out_channels, device=kernel.device)
+            eye[channels, channels % per_group, centre, centre] = 1.0
+            gain = torch.rsqrt(self.identity.running_var + self.identity.eps)
+            if self.identity.affine:
+                gain = gain * self.identity.weight
+            shift = self.identity.bias if self.identity.affine else torch.zeros_like(gain)
+            kernel += eye * gain.reshape(-1, 1, 1, 1)
+            bias += shift - self.identity.running_mean * gain
+        return kernel, bias
+
+    def _load_from_state_dict(self, state_dict: dict, prefix: str, *args: object) -> None:
+        # A ConvNormAct checkpoint for this slot: its conv / norm fill the main
+        # branch, and the new branches start silent (zero batch-norm scale).
+        if (
+            self.point is not None and f"{prefix}conv.weight" in state_dict
+            and f"{prefix}point.weight" not in state_dict
+        ):
+            silent = [("point_norm", self.point_norm)]
+            state_dict[f"{prefix}point.weight"] = self.point.weight.detach().clone()
+            if self.identity is not None:
+                silent.append(("identity", self.identity))
+            for name, norm in silent:
+                state_dict[f"{prefix}{name}.weight"] = torch.zeros_like(norm.weight)
+                state_dict[f"{prefix}{name}.bias"] = torch.zeros_like(norm.bias)
+                state_dict[f"{prefix}{name}.running_mean"] = torch.zeros_like(norm.running_mean)
+                state_dict[f"{prefix}{name}.running_var"] = torch.ones_like(norm.running_var)
+                state_dict[f"{prefix}{name}.num_batches_tracked"] = torch.zeros_like(
+                    norm.num_batches_tracked)
+        super()._load_from_state_dict(state_dict, prefix, *args)
+
+
+def reparameterize(module: nn.Module) -> int:
+    """Merge the branches of every :class:`RepConv` inside ``module``, in place.
+
+    Unlike :func:`fuse_modules` this touches nothing else, so batch-norms
+    elsewhere stay as they are. Returns the number of blocks merged.
+    """
+    return sum(int(child.fuse()) for child in list(module.modules())
+               if isinstance(child, RepConv))
+
+
+def is_fused(module: nn.Module) -> bool:
+    """Whether :func:`fuse_modules` would find nothing left to fold in ``module``.
+
+    ``False`` while any :class:`ConvNormAct` keeps its batch-norm, a
+    :class:`NeXtBlock` its layer scale, a :class:`RepConv` its branches, or
+    an ``nn.Sequential`` a ``Conv2d`` directly followed by a ``BatchNorm2d``.
+    """
+    for child in module.modules():
+        if isinstance(child, RepConv) and not child.fused:
+            return False
+        if isinstance(child, ConvNormAct) and isinstance(child.norm, nn.BatchNorm2d):
+            return False
+        if isinstance(child, NeXtBlock) and child.gamma is not None:
+            return False
+        if isinstance(child, nn.Sequential):
+            layers = list(child)
+            if any(isinstance(a, nn.Conv2d) and isinstance(b, nn.BatchNorm2d)
+                   for a, b in zip(layers, layers[1:])):
+                return False
+    return True
+
+
+def has_branches(module: nn.Module) -> bool:
+    """Whether ``module`` contains a :class:`RepConv` that has not been merged."""
+    return any(isinstance(child, RepConv) and not child.fused for child in module.modules())
+
+
 class RidgeBlock(nn.Module):
     """Residual inverted bottleneck: 7x7 depthwise -> expand -> project.
 
@@ -258,14 +437,18 @@ class WeightedFuse(nn.Module):
 
     ``out = refine(sum_i w_i * x_i / (sum_i w_i + eps))`` with ``w = relu(p)``:
     cheaper than a softmax and each input's contribution can drop to zero.
-    Weights start equal.
+    Weights start equal. ``rep=True`` makes ``refine`` a :class:`RepConv`,
+    which merges back into one 3x3 convolution at :meth:`fuse` time.
     """
 
-    def __init__(self, num_inputs: int, channels: int, eps: float = 1e-4) -> None:
+    def __init__(
+        self, num_inputs: int, channels: int, eps: float = 1e-4, rep: bool = False,
+    ) -> None:
         super().__init__()
         self.weights = nn.Parameter(torch.ones(num_inputs))
         self.eps = eps
-        self.refine = ConvNormAct(channels, channels)
+        self.refine: nn.Module = RepConv(channels, channels) if rep else ConvNormAct(
+            channels, channels)
 
     def forward(self, *inputs: Tensor) -> Tensor:
         weights = torch.relu(self.weights)

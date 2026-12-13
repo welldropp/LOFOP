@@ -523,25 +523,45 @@ class OnnxModel(LOFOP):
     def _infer(self, image: Any, score_threshold: float) -> Results:
         return self.runtime.predict_results(image, score_threshold=score_threshold)
 
-    def summary(self) -> str:
-        """Print and return the graph's inputs, outputs, size and parameters."""
+    def summary(self, *, ascii: bool | None = None) -> str:
+        """Print and return the graph's inputs, outputs and parameters, laid out like Keras 3.
+
+        Torch-free. One row per graph input and output, with the batch axis
+        written ``None``; the footer counts the stored weights (constants in
+        an exported graph, so none are trainable) and their size at FP16 and
+        INT8. ``ascii`` as in :meth:`lofop.Detector.summary`.
+        """
+        from lofop.core.table import format_bytes, render_summary_table, stream_supports_unicode
+
         session = self.runtime._session
-        lines = [f"ONNX model {self.model_path.name}  (torch-free runtime)"]
-        for kind, values in (("input", session.get_inputs()), ("output", session.get_outputs())):
-            for value in values:
-                lines.append(f"  {kind:<6} {value.name:<8} {value.shape} {value.type}")
-        size_mb = self.model_path.stat().st_size / 1e6
-        parameters, opset = _onnx_parameters(self.model_path)
-        classes = len(self.class_names) or "unknown"
-        lines.append(f"  classes {classes}, input size {self.image_size}")
-        if parameters is not None:
-            lines.append(
-                f"  parameters {parameters:,} | opset {opset} | file {size_mb:.2f} MB"
-            )
+        rows = [
+            [f"{value.name} ({kind})", _onnx_shape(value.shape), "0"]
+            for kind, values in (("Input", session.get_inputs()),
+                                 ("Output", session.get_outputs()))
+            for value in values
+        ]
+        parameters, opset, weight_bytes = _onnx_parameters(self.model_path)
+        providers = list(self.runtime.providers)
+        device = "cuda" if any("CUDA" in p or "Tensorrt" in p for p in providers) else "cpu"
+        size = self.image_size
+        title = (f'Model: "{self.model_path.name}" ({self.runtime.task}, input: (1, 3, {size}, '
+                 f'{size}), device: {device}, graph: {self.runtime.output_format})')
+        file_size = format_bytes(self.model_path.stat().st_size)
+        if parameters is None:
+            footer = [f"Total params: unknown (install onnx to count them) | file {file_size}"]
         else:
-            lines.append(f"  file {size_mb:.2f} MB (install onnx to count parameters)")
-        lines.append(f"  providers {', '.join(self.runtime.providers)}")
-        text = "\n".join(lines)
+            footer = [
+                f"Total params: {parameters:,} ({format_bytes(weight_bytes)})",
+                "Trainable params: 0 (0.00 B)",
+                f"Non-trainable params: {parameters:,} ({format_bytes(weight_bytes)})",
+                f"Compute: not measured for ONNX graphs | Edge Size: "
+                f"{format_bytes(parameters * 2)} (FP16) / {format_bytes(parameters)} (INT8)",
+            ]
+        classes = len(self.class_names) or "unknown"
+        footer.append(f"Classes: {classes} | Opset: {opset or 'unknown'} | File: {file_size} | "
+                      f"Providers: {', '.join(providers)}")
+        plain = (not stream_supports_unicode()) if ascii is None else ascii
+        text = render_summary_table(title, rows, footer, ascii=plain)
         print(text)
         return text
 
@@ -628,19 +648,33 @@ def _save_rendered(
     return write_new_image(rendered, directory, stem, suffix)
 
 
-def _onnx_parameters(path: Path) -> tuple[int | None, int | None]:
-    """Weight count and opset of an ONNX file, or ``(None, None)`` without onnx."""
+def _onnx_parameters(path: Path) -> tuple[int | None, int | None, int]:
+    """Weight count, opset and weight bytes of an ONNX file; ``(None, None, 0)`` without onnx."""
     try:
         import onnx
+        from onnx import helper
     except ModuleNotFoundError:
-        return None, None
+        return None, None, 0
     proto = onnx.load(str(path), load_external_data=False)
     total = 0
+    size = 0
     for tensor in proto.graph.initializer:
         count = 1
         for dim in tensor.dims:
             count *= dim
         total += count
+        try:
+            size += count * helper.tensor_dtype_to_np_dtype(tensor.data_type).itemsize
+        except (KeyError, TypeError, ValueError):
+            size += count * 4
     opset = max((entry.version for entry in proto.opset_import if entry.domain in ("", "ai.onnx")),
                 default=None)
-    return total, opset
+    return total, opset, size
+
+
+def _onnx_shape(shape: Any) -> str:
+    """``[1, 3, 640, 640]`` or ``["batch", 3, ...]`` -> ``"(None, 3, 640, 640)"``."""
+    dims = [str(d) if isinstance(d, int) else (d or "?") for d in shape]
+    if dims and (dims[0] == "1" or not dims[0].isdigit()):
+        dims[0] = "None"
+    return "(" + ", ".join(dims) + ("," if len(dims) == 1 else "") + ")"

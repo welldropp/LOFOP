@@ -16,7 +16,7 @@ modern computer-vision engineering practices while remaining self-contained.
 > CLI, Python SDK, LF-DETR (native NMS-free transformers), RT-DETR / RF-DETR adapters,
 > verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
-> 1,104 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> 1,148 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
@@ -26,6 +26,14 @@ your first detection through tracking, NMS-free models, deployment and extending
 
 ## Unreleased (since 1.3.0)
 
+- **Keras-style `model.summary()`**: a boxed `Layer (type) | Output Shape | Param #`
+  table under `Model: "lofop-s" (detect, input: (1, 3, 640, 640), device: cpu, fused: no)`,
+  with parameter sizes, GFLOPs and FP16 / INT8 edge size in the footer. Plain ASCII on
+  terminals without box-drawing characters; exported `.onnx` models print the same layout.
+- **RepConv in the v2 neck**: extra 1x1 and identity branches while training, merged into a
+  single 3x3 conv by `model.fuse()` and by every export, so deployed speed is unchanged.
+- **Task-aligned label assignment** (`TaskAlignedAssigner`) is the default for the v2
+  models; older checkpoints still load.
 - **Datasets by name**: `model.train(data="coco128")` just works, and
   `lofop dataset download --name coco` (also `voc`, `objects365`) downloads with
   resume, extracts and converts to COCO JSON in `~/.cache/lofop/datasets`.
@@ -92,10 +100,10 @@ your first detection through tracking, NMS-free models, deployment and extending
   label assignment). Variants are pure config: `mb-n` 0.9M, `mb-s` 3.5M, `n` 1.8M, `s` 5.1M, `m` 11.0M, `ex` 21.7M
   params (v2: RidgeNetV2/SwiftNetV2, DeltaFusionV2, CIoU + DFL); the 1.2 models stay as `*-v1`.
   Design + trade-offs: [`docs/lofop-detect.md`](docs/lofop-detect.md).
-- **Instance segmentation** — `lofop-detect-{n,s,ex}-seg`: a prototype-based mask branch
+- **Instance segmentation** — `lofop-seg`, `lofop-s-seg`, `lofop-ex-seg`: a prototype-based mask branch
   (StencilHead) on the same detector; trains from COCO polygons through the same SDK/CLI and
   attaches per-detection masks at inference.
-- **Pose estimation** — `lofop-detect-{n,s,ex}-pose`: an offset-based keypoint branch
+- **Pose estimation** — `lofop-pos`, `lofop-s-pose`, `lofop-ex-pose`: an offset-based keypoint branch
   (VertexHead, `num_keypoints` configurable); trains from COCO keypoints and attaches
   per-detection `(x, y, visibility)` skeletons.
 - **LF-DETR, native NMS-free transformers** — `lf-detr-{n,s,ex}`: a hybrid
@@ -309,10 +317,10 @@ lofop dataset download --name coco128                         # also coco, voc, 
 ```bash
 python examples/train_shapes.py --epochs 30 --workdir runs/shapes
 lofop benchmark --config lofop/configs/lofop-detect/n.yaml --config lofop/configs/lofop-detect/s.yaml -o table.md
-lofop predict  --model n --checkpoint runs/shapes/checkpoints/best.pt --source image.png
+lofop predict  --model lofop-n --checkpoint runs/shapes/checkpoints/best.pt --source image.png
 lofop predict  --model model.onnx --source clip.mp4 --classes person --vid-stride 2 --save
-lofop evaluate --config n --checkpoint runs/shapes/checkpoints/best.pt --format coco --source val.json
-lofop evaluate --config n --checkpoint best.pt --data coco128          # a hub dataset
+lofop evaluate --config lofop-n --checkpoint runs/shapes/checkpoints/best.pt --format coco --source val.json
+lofop evaluate --config lofop-n --checkpoint best.pt --data coco128          # a hub dataset
 lofop export --config lofop/configs/lofop-detect/n.yaml --checkpoint runs/shapes/checkpoints/best.pt -o model.onnx
 lofop export --config lofop/configs/lofop-detect/n.yaml --format tensorrt --fp16 -o model.engine   # NVIDIA GPU
 lofop doctor   # environment + backend diagnostics
@@ -326,29 +334,31 @@ is documented in `docs/lofop-detect.md`, and the table renders `-` until numbers
 **Python SDK** — the one-import path ([full reference](docs/sdk.md)):
 
 ```python
-from lofop import LOFOP, Detector
+from lofop import LOFOP
 
-model = LOFOP("lofop-detect-s", num_classes=2)
-model.train(data="data.yaml", epochs=100, imgsz=640)
+model = LOFOP("lofop-s", class_names=["cat", "dog"])      # lofop-n/s/m/ex, -seg, -pos, lf-detr-*
+model.summary()                                           # Keras-style layer table
+model.train(data="data.yaml", epochs=100, imgsz=640)      # or data="coco128" / "coco"
+print(model.evaluate("data.yaml").map50_95)
 for result in model.predict("photos/", stream=True, conf={"cat": 0.5}):
-    print(result.names, result.scores, result.speed)
-LOFOP(model.export(format="onnx")).predict("photo.jpg")   # torch-free, same Results
+    print(result.names, result.boxes, result.scores, result.speed)   # original-image pixels
+LOFOP(model.export("model.onnx")).predict("photo.jpg")    # torch-free, same Results
 
-det = Detector("lofop-detect-ex", num_classes=2, class_names=["cat", "dog"])
-det.train(data_format="coco", train_source="train.json", image_root="images/", epochs=100)
-for hit in det.predict("photo.jpg"):                  # boxes in original image coordinates
-    print(hit.boxes, hit.scores, hit.labels)
-det.export("model.onnx")
+# Explicit dataset files instead of a data spec
+model.train(data_format="coco", train_source="train.json", val_source="val.json",
+            image_root="images/", epochs=100)
 
 # LF-DETR: a native NMS-free transformer; its export needs no NMS anywhere
-nms_free = Detector("lf-detr-s", num_classes=2)
-nms_free.export("lf-detr-s.onnx", nms_free=True)
+LOFOP("lf-detr-s", num_classes=2).export("lf-detr-s.onnx", nms_free=True)
 
 # Hub datasets by name: coco128 downloads on first use
 LOFOP("lf-detr-seg", num_classes=80).train(data="coco128", epochs=3)
 
+# Deployment: fold BatchNorm and RepConv branches, then export or serve
+model.fuse().export("model.engine", half=True)            # TensorRT FP16 (NVIDIA GPU)
+
 # Tracking across frames (pip install "lofop[tracking]")
-for frame in det.track(frame_paths):
+for frame in model.track("clip.mp4"):
     print(frame.tracker_ids, frame.boxes)
 ```
 
@@ -420,7 +430,7 @@ docker/          # CPU, CUDA, and ONNX Runtime images
 docs/            # architecture, per-module references, LOFOP-Detect design doc
 benchmarks/      # reusable performance measurement scripts
 examples/        # end-to-end runnable demos
-tests/           # pytest suite mirroring the package layout (1,104 tests)
+tests/           # pytest suite mirroring the package layout (1,148 tests)
 ```
 
 ## Development

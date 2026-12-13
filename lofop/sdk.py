@@ -64,7 +64,7 @@ from lofop.ops.preprocess import (
 from lofop.registries import HUB
 from lofop.training.torch_data import letterbox_image, letterbox_tensor, tensor_to_image
 from lofop.version import __version__
-from lofop.zoo import CONFIG_DIR, NATIVE_MODELS, native_variant
+from lofop.zoo import CONFIG_DIR, NATIVE_MODELS, native_variant, public_name
 
 __all__ = [
     "LOFOP", "Detector", "OnnxModel", "TrainConfig", "ExportConfig",
@@ -297,6 +297,20 @@ def _load_split(data: Any, split: str) -> Dataset:
                         **({"image_root": root} if root else {}))
 
 
+def _model_name(model: Any) -> str:
+    """A display name for what ``Detector(model)`` was given."""
+    if isinstance(model, (str, Path)):
+        stem = native_variant(model)
+        if stem is not None and not Path(str(model)).is_file():
+            return public_name(stem)
+        return Path(str(model)).stem
+    if isinstance(model, torch.nn.Module):
+        return type(model).__name__
+    spec = model.get("model") if hasattr(model, "get") else None
+    kind = spec.get("type") if hasattr(spec, "get") else None
+    return str(kind).rsplit("/", 1)[-1] if kind else "model"
+
+
 def _dataset_class_names(torch_ds: Any, dataset: Dataset) -> list[str]:
     """Class names in the label order ``torch_ds`` trains with."""
     index_of = torch_ds.class_index
@@ -372,6 +386,7 @@ class Detector(LOFOP):
         self._init_events()
         record: dict | None = None
         state: dict | None = None
+        self.name = _model_name(model)
         if _is_checkpoint_path(model):
             if checkpoint is not None:
                 raise ModelError("Pass a checkpoint as model or as checkpoint=, not both")
@@ -384,6 +399,7 @@ class Detector(LOFOP):
                     context={"checkpoint": str(model)},
                 )
             checkpoint = model
+            self.name = str(record.get("model_name") or self.name)
             model = record["config"]
             num_classes = None  # the stored config already fixes the head
         self.image_size = int(
@@ -636,6 +652,7 @@ class Detector(LOFOP):
             "lofop_version": __version__,
             "class_names": list(self.class_names),
             "image_size": self.image_size,
+            "model_name": self.name,
         }
         if self.model_config is not None:
             record["config"] = self.model_config
@@ -934,34 +951,76 @@ class Detector(LOFOP):
         self.model.optimize_for_inference()
         return self
 
+    @property
+    def task(self) -> str:
+        """``"detect"``, ``"segment"`` or ``"pose"``."""
+        if hasattr(self.model, "mask_head"):
+            return "segment"
+        return "pose" if hasattr(self.model, "keypoint_head") else "detect"
+
+    @property
+    def fused(self) -> bool:
+        """Whether :meth:`fuse` has nothing left to fold (batch-norms, RepConv branches)."""
+        from lofop.models.blocks import is_fused
+
+        return is_fused(self.model)
+
     def summary(
-        self, input_size: int | tuple[int, int] | None = None, depth: int = 2
+        self,
+        input_size: int | tuple[int, int] | None = None,
+        depth: int = 2,
+        *,
+        show_trainable: bool = False,
+        ascii: bool | None = None,
     ) -> str:
-        """Print and return a layer-by-layer summary of the model.
+        """Print and return a layer-by-layer summary, laid out like Keras 3's.
 
         Runs one dummy batch through :meth:`LofopDetect.predict` on this
         detector's device -- so task heads (segmentation masks, pose
         keypoints) are included -- and lists every submodule down to
-        ``depth`` levels with its class, output shape(s), parameter count and
-        whether those parameters train. The footer gives total, trainable and
-        frozen parameters, estimated GFLOPs
-        (:func:`lofop.utils.count_flops`) and weight size at FP32 and INT8.
+        ``depth`` levels::
+
+            Model: "lofop-n" (detect, input: (1, 3, 640, 640), device: cpu, fused: no)
+            ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┓
+            ┃ Layer (type)              ┃ Output Shape           ┃       Param # ┃
+            ┡━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━┩
+            │ backbone (RidgeNetV2)     │ [(None, 32, 80, 80),   │       722,144 │
+            ...
+             Total params: 1,811,423 (6.91 MB)
+             Trainable params: 1,811,423 (6.91 MB)
+             Non-trainable params: 0 (0.00 B)
+             Compute: 4.36 GFLOPs | Edge Size: 3.45 MB (FP16) / 1.73 MB (INT8)
+
+        Output shapes write the batch axis as ``None``, and a layer with
+        several outputs (a feature pyramid) lists them one per line. The
+        footer gives total, trainable and frozen parameters with their
+        memory at the current precision, estimated GFLOPs
+        (:func:`lofop.utils.count_flops`) and weight size at FP16 and INT8.
 
         Args:
             input_size: Dummy input side, or ``(height, width)``; defaults to
                 this detector's ``image_size``.
             depth: Deepest nesting level listed (1 = top-level blocks).
+            show_trainable: Add a ``Trainable`` column (``Y`` / ``N`` /
+                ``partial``).
+            ascii: ``True`` draws the borders with ``=`` and ``-``;
+                ``None`` (default) does so only when standard output cannot
+                print box-drawing characters.
 
         Returns:
             The summary text, exactly as printed. For the structured data use
             :func:`lofop.utils.summarize_model`.
         """
+        from lofop.core.table import stream_supports_unicode
         from lofop.utils.model_summary import summarize_model
 
-        text = summarize_model(
+        result = summarize_model(
             self.model, input_size or self.image_size, depth=depth,
             forward=self.model.predict, device=self.device,
-        ).render()
+            name=self.name, task=self.task, fused=self.fused,
+        )
+        plain = (not stream_supports_unicode()) if ascii is None else ascii
+        text = result.render(ascii=plain, show_trainable=show_trainable)
         print(text)
         return text
 

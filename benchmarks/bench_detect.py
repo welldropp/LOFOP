@@ -27,6 +27,7 @@ import torch  # noqa: E402
 import lofop.models  # noqa: E402, F401  (registers model components)
 from lofop.core.config import Config  # noqa: E402
 from lofop.registries import HUB  # noqa: E402
+from lofop.zoo import public_name  # noqa: E402
 
 _CONFIG_DIR = REPO_ROOT / "lofop" / "configs" / "lofop-detect"
 
@@ -68,8 +69,9 @@ def main(argv: list[str] | None = None) -> int:
         if config_path.stem == "base":
             continue
         name, params, latency = measure_variant(config_path, args.size, args.repeats)
-        print(f"  lofop-detect-{name}: {params:,} params, {latency:.1f} ms", file=sys.stderr)
-        lines.append(f"| lofop-detect-{name} | {params:,} | {latency:.1f} |")
+        label = public_name(name)
+        print(f"  {label}: {params:,} params, {latency:.1f} ms", file=sys.stderr)
+        lines.append(f"| {label} | {params:,} | {latency:.1f} |")
     lines += [
         "",
         "Accuracy (mAP) requires a GPU training run and is not measured here.",

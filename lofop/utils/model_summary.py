@@ -3,8 +3,11 @@
 :func:`summarize_model` runs one dummy batch through a module with forward
 hooks on its submodules, and records for each one the class, the shapes it
 produced, its parameter count and whether those parameters train. The result
-is a :class:`ModelSummary` whose :meth:`~ModelSummary.render` gives the ASCII
-table that :meth:`lofop.Detector.summary` prints.
+is a :class:`ModelSummary`; its :meth:`~ModelSummary.render` draws the table
+:meth:`lofop.Detector.summary` prints, in the layout of Keras 3's
+``model.summary()``: box-drawn ``Layer (type)`` / ``Output Shape`` /
+``Param #`` columns, shapes in ``(None, C, H, W)`` batch notation, and a
+footer with parameter totals and their memory, compute and edge size.
 
 Parameter counts are recursive (a parent includes its children), as in the
 usual nested summaries; the footer totals count each parameter once.
@@ -20,6 +23,7 @@ import torch
 from torch import Tensor, nn
 
 from lofop.core.exceptions import LofopError
+from lofop.core.table import format_bytes, render_summary_table
 from lofop.utils.benchmark import count_flops, module_device
 
 # Shapes listed per row before the rest collapse into "... (+N more)".
@@ -62,7 +66,23 @@ class LayerRow:
 
 @dataclass(frozen=True)
 class ModelSummary:
-    """Structured result of :func:`summarize_model`."""
+    """Structured result of :func:`summarize_model`.
+
+    Attributes:
+        model_name: The name in the title (a variant name such as
+            ``"lofop-n"``, else the class name).
+        input_shape: Shape of the dummy batch, ``(1, 3, H, W)``.
+        device: Where the dummy pass ran.
+        rows: One :class:`LayerRow` per listed submodule.
+        total_parameters / trainable_parameters: Each parameter counted once.
+        flops: Estimated FLOPs of the dummy pass.
+        task: ``detect`` / ``segment`` / ``pose``; ``None`` leaves it out of
+            the title.
+        fused: Whether batch-norms and re-parameterizable branches are
+            merged; ``None`` leaves it out of the title.
+        parameter_bytes / trainable_bytes: Storage of those parameters at
+            their current dtype (``None``: 4 bytes each).
+    """
 
     model_name: str
     input_shape: tuple[int, ...]
@@ -71,6 +91,10 @@ class ModelSummary:
     total_parameters: int
     trainable_parameters: int
     flops: int
+    task: str | None = None
+    fused: bool | None = None
+    parameter_bytes: int | None = None
+    trainable_bytes: int | None = None
 
     @property
     def non_trainable_parameters(self) -> int:
@@ -90,51 +114,61 @@ class ModelSummary:
         """Weight storage at 1 byte per parameter (quantization scales excluded)."""
         return self.total_parameters / 1e6
 
-    def render(self) -> str:
-        """The summary as a fixed-width ASCII table with a totals footer."""
-        header = ("Layer (type)", "Output Shape", "Param #", "Trainable")
-        body: list[tuple[str, str, str, str]] = []
+    @property
+    def size_mb_fp16(self) -> float:
+        """Weight storage at 2 bytes per parameter, in megabytes (1e6 bytes)."""
+        return self.total_parameters * 2 / 1e6
+
+    def title(self) -> str:
+        """``Model: "lofop-n" (detect, input: (1, 3, 640, 640), device: cpu, fused: no)``."""
+        details = [self.task] if self.task else []
+        details.append("input: (" + ", ".join(str(d) for d in self.input_shape) + ")")
+        details.append(f"device: {self.device}")
+        if self.fused is not None:
+            details.append(f"fused: {'yes' if self.fused else 'no'}")
+        return f'Model: "{self.model_name}" ({", ".join(details)})'
+
+    def footer(self) -> list[str]:
+        """The totals lines under the table, Keras 3 style."""
+        total_bytes = (self.parameter_bytes if self.parameter_bytes is not None
+                       else self.total_parameters * 4)
+        trainable_bytes = (self.trainable_bytes if self.trainable_bytes is not None
+                           else self.trainable_parameters * 4)
+        frozen_bytes = total_bytes - trainable_bytes
+        return [
+            f"Total params: {self.total_parameters:,} ({format_bytes(total_bytes)})",
+            f"Trainable params: {self.trainable_parameters:,} "
+            f"({format_bytes(trainable_bytes)})",
+            f"Non-trainable params: {self.non_trainable_parameters:,} "
+            f"({format_bytes(frozen_bytes)})",
+            f"Compute: {self.gflops:,.2f} GFLOPs | Edge Size: "
+            f"{format_bytes(self.total_parameters * 2)} (FP16) / "
+            f"{format_bytes(self.total_parameters)} (INT8)",
+        ]
+
+    def render(self, *, ascii: bool = False, show_trainable: bool = False) -> str:
+        """The summary as a Keras-3-style table.
+
+        Args:
+            ascii: Draw borders with ``=`` and ``-`` instead of Unicode box
+                characters (for terminals and logs without them).
+            show_trainable: Add Keras's ``Trainable`` column: ``Y``, ``N``,
+                ``partial``, or ``-`` for a layer without parameters.
+        """
+        columns: list[tuple[str, int]] = [("Layer (type)", 31), ("Output Shape", 22),
+                                          ("Param #", 13)]
+        if show_trainable:
+            columns.append(("Trainable", 9))
+        marks = {"yes": "Y", "no": "N", "partial": "partial", "-": "-"}
+        body = []
         for row in self.rows:
             label = "  " * (row.depth - 1) + f"{row.name.rsplit('.', 1)[-1]} ({row.type_name})"
-            shapes = list(row.output_shapes) or ["-"]
-            params = f"{row.parameters:,}" if row.parameters else "0"
-            body.append((label, shapes[0], params, row.status))
-            body.extend(("", shape, "", "") for shape in shapes[1:])
-        widths = [
-            max(len(header[col]), *(len(line[col]) for line in body)) if body else len(header[col])
-            for col in range(4)
-        ]
-        total_width = sum(widths) + 3 * 3
-
-        def line(cells: Sequence[str]) -> str:
-            return "   ".join(
-                cell.rjust(width) if col == 2 else cell.ljust(width)
-                for col, (cell, width) in enumerate(zip(cells, widths))
-            ).rstrip()
-
-        shape = ", ".join(str(d) for d in self.input_shape)
-        footer = [
-            ("Total params:", f"{self.total_parameters:,}"),
-            ("Trainable params:", f"{self.trainable_parameters:,}"),
-            ("Non-trainable params:", f"{self.non_trainable_parameters:,}"),
-            ("Estimated GFLOPs:", f"{self.gflops:,.2f}"),
-            ("Model size (FP32):", f"{self.size_mb_fp32:,.2f} MB"),
-            ("Model size (INT8):", f"{self.size_mb_int8:,.2f} MB"),
-        ]
-        key_width = max(len(key) for key, _ in footer)
-        thick, thin = "=" * total_width, "-" * total_width
-        out = [
-            f'Model: "{self.model_name}"',
-            f"Input: ({shape}) on {self.device}",
-            thick,
-            line(header),
-            thick,
-        ]
-        out.extend(line(cells) for cells in body)
-        out.append(thick)
-        out.extend(f"{key.ljust(key_width)}  {value}" for key, value in footer)
-        out.append(thin)
-        return "\n".join(out)
+            cells: list[Any] = [label, _shape_cell(row.output_shapes), f"{row.parameters:,}"]
+            if show_trainable:
+                cells.append(marks[row.status])
+            body.append(cells)
+        return render_summary_table(self.title(), body, self.footer(), columns=columns,
+                                    ascii=ascii)
 
     def __str__(self) -> str:
         return self.render()
@@ -147,6 +181,9 @@ def summarize_model(
     depth: int = 2,
     forward: Callable[[Tensor], Any] | None = None,
     device: torch.device | str | None = None,
+    name: str | None = None,
+    task: str | None = None,
+    fused: bool | None = None,
 ) -> ModelSummary:
     """Run one dummy batch through ``model`` and summarize its submodules.
 
@@ -159,6 +196,9 @@ def summarize_model(
             Pass e.g. ``model.predict`` so task heads that the plain forward
             skips appear with their shapes and count towards the FLOPs.
         device: Where the batch is created; defaults to the model's device.
+        name: Name for the title; defaults to the model's class name.
+        task: Task for the title (``detect``, ``segment``, ``pose``).
+        fused: Fused state for the title; ``None`` leaves it out.
 
     Raises:
         LofopError: ``depth`` is below 1 or ``input_size`` is not positive.
@@ -170,6 +210,7 @@ def summarize_model(
         raise LofopError("input_size must be positive", context={"input_size": input_size})
     target = torch.device(device) if device is not None else module_device(model)
     run = forward or model
+    title = name or type(model).__name__
 
     listed = [
         (name, module) for name, module in model.named_modules()
@@ -207,20 +248,43 @@ def summarize_model(
         ))
     params = list(model.parameters())
     return ModelSummary(
-        model_name=type(model).__name__,
+        model_name=title,
         input_shape=(1, 3, height, width),
         device=str(target),
         rows=tuple(rows),
         total_parameters=sum(p.numel() for p in params),
         trainable_parameters=sum(p.numel() for p in params if p.requires_grad),
         flops=flops,
+        task=task,
+        fused=fused,
+        parameter_bytes=sum(p.numel() * p.element_size() for p in params),
+        trainable_bytes=sum(p.numel() * p.element_size() for p in params if p.requires_grad),
     )
 
 
+def _shape_cell(shapes: Sequence[str]) -> list[str]:
+    """One shape as is; several as a Keras-style list, one shape per line."""
+    if not shapes:
+        return ["-"]
+    if len(shapes) == 1:
+        return [shapes[0]]
+    last = len(shapes) - 1
+    return [("[" if i == 0 else " ") + shape + ("]" if i == last else ",")
+            for i, shape in enumerate(shapes)]
+
+
 def _shapes(output: Any, prefix: str = "") -> list[str]:
-    """Flatten a module output (tensor, sequence, mapping) into shape strings."""
+    """Flatten a module output (tensor, sequence, mapping) into shape strings.
+
+    The leading dimension of a batched tensor (two or more dimensions, the
+    dummy batch of one) prints as ``None``, as Keras writes the batch axis.
+    """
     if isinstance(output, Tensor):
-        return [prefix + "(" + ", ".join(str(d) for d in output.shape) + ")"]
+        dims = [str(d) for d in output.shape]
+        if output.dim() >= 2 and output.shape[0] == 1:
+            dims[0] = "None"
+        inner = ", ".join(dims) + ("," if len(dims) == 1 else "")
+        return [prefix + "(" + inner + ")"]
     if isinstance(output, Mapping):
         found: list[str] = []
         for key, value in output.items():

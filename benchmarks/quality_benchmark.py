@@ -9,7 +9,7 @@ measure.
 Protocol (fixed unless overridden on the command line):
   data     shapes dataset, 128 train images (seed 3), 32 val images (seed 4),
            128px, 2 classes
-  model    lofop-detect-n config, num_classes=2, torch.manual_seed(0)
+  model    lofop-n config, num_classes=2, torch.manual_seed(0)
   train    30 epochs, batch 8, SGD lr 0.02, warmup 2 epochs, EMA
   eval     COCO-protocol evaluator on the EMA weights; precision/recall and
            false positives per image at several confidence thresholds plus a

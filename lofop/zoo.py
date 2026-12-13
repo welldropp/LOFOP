@@ -32,7 +32,7 @@ from lofop.core.exceptions import ModelError
 
 __all__ = [
     "AdapterSpec", "ADAPTER_MODELS", "EXCLUDED_MODELS", "NATIVE_MODELS",
-    "adapter_spec", "list_models", "native_variant", "is_adapter_name",
+    "adapter_spec", "list_models", "native_variant", "public_name", "is_adapter_name",
 ]
 
 CONFIG_DIR = Path(__file__).resolve().parent / "configs" / "lofop-detect"
@@ -165,6 +165,14 @@ def native_variant(model: Any) -> str | None:
     if raw in NATIVE_MODELS.values() and (CONFIG_DIR / f"{raw}.yaml").is_file():
         return raw
     return None
+
+
+def public_name(stem: str) -> str:
+    """The canonical public name of a config stem: ``"n-seg"`` -> ``"lofop-seg"``."""
+    for name, value in NATIVE_MODELS.items():
+        if value == stem:
+            return name
+    return stem
 
 
 def is_adapter_name(model: Any) -> bool:

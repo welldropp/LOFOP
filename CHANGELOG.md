@@ -37,6 +37,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `train_image_root` / `val_image_root`.
 
 ### Added
+- **Keras-style `model.summary()`.** `Detector.summary()` now prints a boxed
+  table (`┏━┳━┓` header, `├─┼─┤` between rows) under
+  `Model: "lofop-s" (detect, input: (1, 3, 640, 640), device: cpu, fused: no)`.
+  Columns are `Layer (type)` as `name (ClassName)`, `Output Shape` with `None`
+  for the batch dimension (several outputs are listed one per line) and a
+  right-aligned `Param #` with thousands separators. The footer gives total,
+  trainable and non-trainable parameters with their byte size, then
+  `Compute: X GFLOPs | Edge Size: X MB (FP16) / X MB (INT8)`. Terminals that
+  cannot encode box-drawing characters get an ASCII table (`=` / `-` rules);
+  `summary(ascii=True)` forces it. `summary(show_trainable=True)` adds a
+  `Trainable` column. `OnnxModel.summary()` uses the same layout and stays
+  torch-free.
+- The torch-free renderer behind both: `lofop.core.table`
+  (`render_summary_table`, `format_bytes`, `stream_supports_unicode`).
+  `ModelSummary` gains `task`, `fused`, `parameter_bytes`, `trainable_bytes`,
+  `size_mb_fp16`, `title()`, `footer()` and `render(ascii=, show_trainable=)`;
+  `summarize_model()` takes `name=`, `task=` and `fused=`.
+- `Detector.name` (the canonical variant name, e.g. `"lofop-s"` for
+  `"lofop-detect-s"`), `Detector.task` and `Detector.fused`. Checkpoints store
+  `model_name`, so a reloaded model keeps its name. `lofop.zoo.public_name()`.
+- **`RepConv`** structural re-parameterization (`lofop.models.RepConv`): a
+  3x3 Conv+BN, a parallel 1x1 Conv+BN and an identity BN branch during
+  training, merged by `fuse()` into one 3x3 convolution (outputs match to
+  < 1e-4). New helpers `lofop.models.reparameterize`,
+  `lofop.models.blocks.is_fused` and `has_branches`. `DeltaFusionV2(rep=True)`
+  and `WeightedFuse(rep=True)` use it for the fusion refinements and the
+  stride-2 bottom-up downsamples; the 1x1 laterals stay plain. `rep: false`
+  checkpoints load into `rep: true` models with identical outputs.
+- **`TaskAlignedAssigner`** (`lofop.models.TaskAlignedAssigner`): positives
+  are each box's `top_k` locations by `score^alpha * IoU^beta`, conflicts go
+  to the best-overlapping box, and `soft_labels=True` turns the normalised
+  alignment into the classification target. New `assigner` registry group
+  (`lofop.registries.ASSIGNERS`, which also holds `DynamicTopKAssigner`) and
+  `LofopDetect(assigner=...)`.
 - **Fluent device and precision methods** on `LOFOP` / `Detector`: `to(device)`,
   `cuda()`, `cpu()`, `half()`, `float()` and `eval()`, each returning the model.
   Inputs follow the model's device and dtype, results stay float32, and
@@ -104,6 +138,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `lofop.deploy.postprocess.slot_order`; `lofop.models.DecoderOutputs`.
 
 ### Changed
+- **v2 LOFOP-Detect configs** (`lofop-n` ... `lofop-ex`, `-seg`, `-pos`) now
+  train with `neck.rep: true` and `assigner/TaskAlignedAssigner`
+  (`soft_labels: false`). Until `fuse()` the RepConv branches add parameters
+  (`lofop-n`: 1,811,423 while training, 1,785,183 merged); exports and fused
+  models carry none of them. v1 configs keep `DynamicTopKAssigner`.
+  On the fixed benchmark (`benchmarks/quality_benchmark.py`, 30 CPU epochs,
+  paired runs against 1.3.0 at 1 and 4 threads): mAP@50 0.913 / 0.923 ->
+  0.942 / 0.944 and best F1 0.894 / 0.904 -> 0.898 / 0.909; mAP@50:95
+  moved 0.694 -> 0.706 at 1 thread and 0.728 -> 0.687 at 4 threads (1.3.0
+  alone spans 0.694-0.728 across thread counts on this small benchmark, so
+  that metric shows no clear change either way). Scores run higher: the best-F1
+  threshold rises from 0.70 to 0.80-0.85, and at `conf=0.25` there are about
+  2.2 false positives per image instead of 0.7-0.9 (with higher recall).
+  Raise `conf` when precision matters. COCO has not been measured.
+- ONNX export merges RepConv branches on a copy of the model, so the
+  exported graph has the same operators as a plain model and the model you
+  hold stays trainable. `fuse()` merges them in place.
+- `summary()` output changed layout (see Added): the old `Input:` /
+  `Trainable` text lines are gone, and output shapes print `None` for the
+  batch dimension. `Detector.summary()` gains `ascii=`.
+- README, SDK_BOOK, MANUAL and the docs use the current SDK throughout:
+  canonical names (`lofop-s`, `lofop-seg`, ...), `LOFOP(...)` and `data=`.
+  Benchmark tables label models with their canonical names.
 - `write_new_image` moved to `lofop.deploy.postprocess`. `lofop.api` still
   exports it.
 - `lofop predict`: `--num-classes` and `--size` default to the model's own.

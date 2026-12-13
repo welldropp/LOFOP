@@ -121,6 +121,21 @@ prior is a hyperparameter (2.5 strides).
 **Performance notes:** cost matrices are (num_gt x num_points-in-prior), computed with no_grad;
 negligible next to the forward pass.
 
+#### TaskAlignedAssigner (v2 default)
+
+v2 configs use `assigner/TaskAlignedAssigner` instead. Candidates are the locations inside each
+box (optionally narrowed by `center_radius`, in strides); a box too small to contain any
+location takes its nearest one. Each candidate is ranked by the alignment metric
+`t = score^alpha * IoU^beta` (defaults `alpha=1`, `beta=6`, so localisation quality dominates),
+and each box keeps its `top_k` (13) best. A location claimed by several boxes goes to the box it
+overlaps most. `assign` returns `(assigned, iou_targets, alignment)`; with `soft_labels=True` the
+classification target of a positive is `t / max_t * max_IoU` per box instead of 1.
+
+The v2 configs set `soft_labels: false`: the IoU-quality branch already ties confidence to box
+tightness, and soft targets measured about 0.03 mAP@50:95 lower on the fixed benchmark
+(`benchmarks/quality_benchmark.py`). Assigners live in the `assigner` registry, so a config can
+swap them with `assigner: {type: assigner/DynamicTopKAssigner}`.
+
 ### 2.5 Losses
 
 - **Classification:** sigmoid focal loss (gamma=2, alpha=0.25) over all locations -- dense heads
@@ -186,6 +201,15 @@ conv. P4 fuses three inputs (lateral C4, the top-down path and the bottom-up pat
 resolution contributes; SPPF is the cheapest way to widen the receptive field of the deepest
 level.
 
+With `rep: true` (the v2 default) the 3x3 refinement after every weighted fusion and the stride-2
+bottom-up downsamples are `RepConv` blocks: a 3x3 Conv+BN, a parallel 1x1 Conv+BN and (when
+shapes allow) an identity BN branch, summed before the activation. The extra branches give the
+optimiser easier paths during training; `fuse()` folds all three into one 3x3 convolution, so
+the deployed graph costs exactly what a plain 3x3 conv costs. The 1x1 lateral projections stay
+plain `ConvNormAct`, because making them 3x3 would add compute that fusion cannot remove. The
+dense branch keeps the `ConvNormAct` parameter names, so `rep: false` checkpoints load into a
+`rep: true` model with silent (zero-gain) extra branches and identical outputs.
+
 #### Decoupled distribution head and losses
 
 `ApexHead(reg_max=16, cls_width=..., reg_width=...)` keeps separate classification and regression
@@ -210,10 +234,12 @@ Losses for v2 configs (`box_loss: ciou`):
 #### Deployment fusion: `.fuse()`
 
 `LofopDetect.fuse()` (and `Detector.fuse()`) folds every `Conv2d + BatchNorm2d` pair in place, and
-the NeXt layer scale into its projection conv. It switches the model to eval mode and returns it.
+the NeXt layer scale into its projection conv, and merges every `RepConv` into a single 3x3
+convolution. It switches the model to eval mode and returns it.
 The fused model gives the same detections as the unfused one (tests check relative error
 < 1e-4 on all six variants, v1 configs, seg and pose). Fuse before ONNX export for a smaller,
-faster graph. Group norms in the head are not folded.
+faster graph. ONNX export merges `RepConv` branches on a copy even without `.fuse()`, so the
+exported graph never carries training-only branches. Group norms in the head are not folded.
 
 ## 3. Model family and config
 
@@ -222,17 +248,18 @@ classes:
 
 | Variant | Backbone | Widths / depths | Neck / head width | Params |
 |---|---|---|---|---|
-| `lofop-detect-mb-n` | SwiftNetV2 | 24/48/96/192, 1/3/3/1 | 64 | 0.91M |
-| `lofop-detect-mb-s` | SwiftNetV2 | 32/64/128/256, 2/4/4/2 | 96 | 3.46M |
-| `lofop-detect-n` | RidgeNetV2 | base 32, 1/2/3/1 | 64 | 1.79M |
-| `lofop-detect-s` | RidgeNetV2 | base 48, 1/2/3/2 | 96 | 5.12M |
-| `lofop-detect-m` | RidgeNetV2 | base 64, 2/3/6/2 | 128 | 11.00M |
-| `lofop-detect-ex` | RidgeNetV2 | base 80, 2/3/7/3 | 160 (3 head convs) | 21.69M |
+| `lofop-mb-n` | SwiftNetV2 | 24/48/96/192, 1/3/3/1 | 64 | 0.91M |
+| `lofop-mb-s` | SwiftNetV2 | 32/64/128/256, 2/4/4/2 | 96 | 3.46M |
+| `lofop-n` | RidgeNetV2 | base 32, 1/2/3/1 | 64 | 1.79M |
+| `lofop-s` | RidgeNetV2 | base 48, 1/2/3/2 | 96 | 5.12M |
+| `lofop-m` | RidgeNetV2 | base 64, 2/3/6/2 | 128 | 11.00M |
+| `lofop-ex` | RidgeNetV2 | base 80, 2/3/7/3 | 160 (3 head convs) | 21.69M |
 
 The LOFOP 1.2 (v1) family stays available: `n-v1` 1.31M, `s-v1` 3.84M, `ex-v1` 20.12M,
 `mb-n-v1` 0.89M, `mb-s-v1` 3.39M.
 
-Exact counts per class-count via `benchmarks/bench_detect.py`.
+Exact counts per class-count via `benchmarks/bench_detect.py`. Counts are the deployed (fused) graph; while
+training, the v2 neck's RepConv branches add a little (26,240 weights for `lofop-n`).
 
 Configs live in `lofop/configs/lofop-detect/` and build through the registry:
 `HUB.build(cfg.model)` returns a ready `LofopDetect`.

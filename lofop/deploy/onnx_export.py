@@ -27,6 +27,7 @@ has to guess how to read it.
 
 from __future__ import annotations
 
+import copy
 import json
 import warnings
 from pathlib import Path
@@ -37,6 +38,7 @@ from torch import Tensor, nn
 
 from lofop.core.exceptions import LofopError
 from lofop.core.logging import get_logger
+from lofop.models.blocks import has_branches, reparameterize
 from lofop.models.detector import LofopDetect, flatten_levels
 from lofop.models.query_detector import LofopQuery
 
@@ -277,19 +279,33 @@ def as_export_module(model: Any) -> ExportModule:
     Dense LOFOP models are wrapped in :class:`DenseExportWrapper`, NMS-free
     ones (LF-DETR, ``lofop-q-*``) in :class:`QueryExportWrapper`; an
     :class:`ExportModule` (as the RT-DETR adapter builds) is used as is.
+
+    A model with unmerged :class:`~lofop.models.blocks.RepConv` branches is
+    exported from a copy whose branches are merged into single convolutions,
+    so every format gets the inference-time graph and the caller's model is
+    left trainable.
     """
     if isinstance(model, ExportModule):
         return model.eval()
     if isinstance(model, LofopDetect):
-        return DenseExportWrapper(model)
+        return DenseExportWrapper(_merged_branches(model))
     if isinstance(model, LofopQuery):
-        return QueryExportWrapper(model)
+        return QueryExportWrapper(_merged_branches(model))
     raise LofopError(
         "This model cannot be exported yet",
         context={"model": type(model).__name__,
                  "exportable": "LOFOP dense variants (detect / seg / pose), LF-DETR and "
                                "lofop-q-*, RT-DETR, RF-DETR"},
     )
+
+
+def _merged_branches(model: nn.Module) -> nn.Module:
+    """``model``, or an eval-mode copy with its RepConv branches merged."""
+    if not has_branches(model):
+        return model
+    merged = copy.deepcopy(model).eval()
+    reparameterize(merged)
+    return merged
 
 
 _MAX_STRIDE = 32  # coarsest pyramid level; dynamic inputs must be divisible by it.

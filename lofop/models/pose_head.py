@@ -5,7 +5,7 @@ ApexHead: every pyramid location regresses, for each keypoint, an (x, y)
 offset from the location center in stride units plus a visibility logit. A
 detection's skeleton is read off at its winning location -- no heatmaps, no
 second-stage crop, so pose costs one extra tower. Used by
-:class:`~lofop.models.LofopPose` (``lofop-detect-*-pose`` variants).
+:class:`~lofop.models.LofopPose` (``lofop-pos``, ``lofop-s-pose``, ``lofop-ex-pose``).
 """
 
 from __future__ import annotations
