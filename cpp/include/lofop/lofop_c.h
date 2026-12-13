@@ -43,7 +43,7 @@ typedef struct {
     float score_threshold;
     float nms_iou;
     int32_t max_detections;
-    int32_t image_size;  /* 0 = read from the graph */
+    int32_t image_size;  /* 0 = from the model (graph shape, else metadata, else 640) */
     float pad_value;
     int32_t soft_nms;    /* 0 = greedy NMS, 1 = Soft-NMS */
     float soft_sigma;
@@ -76,10 +76,20 @@ int32_t lofop_detector_predict_pixels(lofop_detector* detector, const uint8_t* p
 /* Model input side length this detector runs at. */
 int32_t lofop_detector_input_size(const lofop_detector* detector);
 
+/* Number of class names the model carries (its lofop.class_names metadata);
+ * 0 when it has none, or on a NULL detector. */
+int32_t lofop_detector_num_classes(const lofop_detector* detector);
+
+/* UTF-8 name of class `label`, from the model's lofop.class_names metadata.
+ * Returns NULL when the label is out of range or the model carries no names
+ * (callers then use their own, e.g. "class_<label>"). The string is owned by
+ * `detector` and stays valid until it is freed. */
+const char* lofop_detector_class_name(const lofop_detector* detector, int32_t label);
+
 /* Message describing the most recent failure on this thread; never NULL. */
 const char* lofop_last_error(void);
 
-/* SDK version string, e.g. "1.2.2"; always equals the Python package version. */
+/* SDK version string, e.g. "1.3.0"; always equals the Python package version. */
 const char* lofop_version(void);
 
 /* Non-zero when this build can load .onnx files by path. */

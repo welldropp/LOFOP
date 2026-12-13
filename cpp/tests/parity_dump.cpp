@@ -8,7 +8,10 @@
 //
 //   lofop_parity_dump <model.onnx> <image.ppm> <score_threshold> <max_detections>
 //
-// Output: one line per detection, "label score x1 y1 x2 y2", in rank order.
+// Output: one line per detection, "label score x1 y1 x2 y2<TAB>name", in rank
+// order. The name is whatever the SDK resolved with no Options::class_names --
+// the model's own lofop.class_names metadata -- after a tab, since names may
+// contain spaces.
 
 #include <cstdio>
 #include <cstdlib>
@@ -29,10 +32,10 @@ int main(int argc, char** argv) {
     try {
         const lofop::Detector detector(argv[1], options);
         for (const auto& hit : detector.predict(std::string(argv[2]))) {
-            std::printf("%d %.9g %.9g %.9g %.9g %.9g\n", hit.label,
+            std::printf("%d %.9g %.9g %.9g %.9g %.9g\t%s\n", hit.label,
                         static_cast<double>(hit.confidence), static_cast<double>(hit.x1),
                         static_cast<double>(hit.y1), static_cast<double>(hit.x2),
-                        static_cast<double>(hit.y2));
+                        static_cast<double>(hit.y2), hit.name.c_str());
         }
     } catch (const lofop::Error& exc) {
         std::cerr << "error: " << exc.what() << '\n';

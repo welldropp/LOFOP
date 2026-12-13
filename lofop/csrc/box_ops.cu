@@ -62,7 +62,7 @@ __global__ void decode_dense_kernel(const float* scores, int32_t n, int32_t num_
         }
     }
     // A negative label marks a below-threshold row; the host side compacts.
-    label_out[i] = best_score > threshold ? best : -1;
+    label_out[i] = best_score >= threshold ? best : -1;
     score_out[i] = best_score;
 }
 

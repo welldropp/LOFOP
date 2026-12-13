@@ -79,13 +79,15 @@ std::vector<float> shift_by_class(const std::vector<float>& boxes,
 
 Detector::Detector(const std::string& model_path, Options options)
     : engine_(make_onnxruntime_engine(model_path, options.image_size)),
-      options_(std::move(options)) {}
+      options_(std::move(options)),
+      model_class_names_(engine_->class_names()) {}
 
 Detector::Detector(std::unique_ptr<Engine> engine, Options options)
     : engine_(std::move(engine)), options_(std::move(options)) {
     if (!engine_) {
         throw Error("Detector received a null engine");
     }
+    model_class_names_ = engine_->class_names();
 }
 
 bool Detector::nms_free() const {
@@ -95,9 +97,14 @@ bool Detector::nms_free() const {
     return engine_->output_format() == "query";
 }
 
+const std::vector<std::string>& Detector::class_names() const {
+    return options_.class_names.empty() ? model_class_names_ : options_.class_names;
+}
+
 std::string Detector::class_name(int label) const {
-    if (label >= 0 && static_cast<std::size_t>(label) < options_.class_names.size()) {
-        return options_.class_names[static_cast<std::size_t>(label)];
+    const std::vector<std::string>& names = class_names();
+    if (label >= 0 && static_cast<std::size_t>(label) < names.size()) {
+        return names[static_cast<std::size_t>(label)];
     }
     return "class_" + std::to_string(label);
 }

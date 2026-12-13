@@ -14,7 +14,7 @@
 #   cmake -S cpp -B build -DLOFOP_WITH_ONNXRUNTIME=ON -DONNXRUNTIME_ROOT=/path/to/onnxruntime
 
 cmake_minimum_required(VERSION 3.16)
-project(lofop VERSION 1.2.2 LANGUAGES CXX)
+project(lofop VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,6 +38,7 @@ add_library(lofop
   src/detector.cpp
   src/engine_onnxruntime.cpp
   src/capi.cpp
+  src/metadata.cpp
   "${LOFOP_CSRC}/box_ops.cpp"
   "${LOFOP_CSRC}/preprocess.cpp"
 )

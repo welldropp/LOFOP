@@ -152,7 +152,7 @@ class LofopQuery(nn.Module):
         results = []
         for image_index in range(images.shape[0]):
             scores, labels = scores_all[image_index].max(dim=1)
-            keep = scores > self.score_threshold
+            keep = scores >= self.score_threshold
             if not keep.any():
                 results.append(self._empty_result(images))
                 continue

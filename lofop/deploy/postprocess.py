@@ -27,6 +27,7 @@ __all__ = [
     "Results", "Detections", "postprocess_dense", "select_dense", "select_slots",
     "postprocess_query",
     "assemble_masks", "unletterbox_keypoints", "render_annotations", "as_pil_image",
+    "write_new_image",
 ]
 
 # Keys of Results.speed, in pipeline order.
@@ -231,6 +232,64 @@ class Results:
         self.plot(**plot_kwargs).save(target)
         return target
 
+    def show(self, **plot_kwargs: Any) -> Any:
+        """Open :meth:`plot` in the system image viewer; return the drawn image.
+
+        Uses Pillow's viewer, so it works with LOFOP's default (headless)
+        OpenCV. For a live window over a video or camera, use
+        ``predict(source, show=True)``. ``plot_kwargs`` go to :meth:`plot`.
+        """
+        rendered = self.plot(**plot_kwargs)
+        rendered.show(title=Path(self.source).name if self.source else "LOFOP")
+        return rendered
+
+    def save_crop(
+        self,
+        save_dir: str | Path = "runs/crops",
+        file_name: str | None = None,
+        *,
+        image: Any = None,
+    ) -> list[Path]:
+        """Save each detection's box region as its own image.
+
+        Crops are written as ``save_dir/<class name>/<file_name>.jpg``, and,
+        like every LOFOP writer, never replace an existing file
+        (``<file_name>_1.jpg``, ...). Boxes are clipped to the image, and
+        boxes with no pixels left after clipping are skipped.
+
+        Args:
+            save_dir: Root directory; one sub-directory per class name.
+            file_name: File stem; defaults to the source's stem, else
+                ``"crop"``.
+            image: The image to crop; defaults to the source image these
+                results hold (:attr:`orig_img`).
+
+        Returns:
+            The written paths, in detection order (skipped boxes omitted).
+        """
+        source = self.orig_img if image is None else image
+        if source is None:
+            raise LofopError(
+                "No image to crop: these results do not hold their source image; "
+                "pass one to save_crop(image=...)"
+            )
+        picture = as_pil_image(source)
+        width, height = picture.size
+        stem = file_name or (Path(self.source).stem if self.source else "crop")
+        root = Path(save_dir)
+        written: list[Path] = []
+        for box, label in zip(self.boxes, self.labels):
+            x1, y1, x2, y2 = (float(v) for v in box)
+            left, top = max(0, int(x1)), max(0, int(y1))
+            right, bottom = min(width, int(-(-x2 // 1))), min(height, int(-(-y2 // 1)))
+            if right <= left or bottom <= top:
+                continue
+            directory = root / _safe_dir_name(self.class_name(int(label)))
+            directory.mkdir(parents=True, exist_ok=True)
+            crop = picture.crop((left, top, right, bottom))
+            written.append(write_new_image(crop, directory, stem, ".jpg"))
+        return written
+
 
 # The earlier name; kept so existing code and pickles keep working.
 Detections = Results
@@ -294,6 +353,31 @@ def as_pil_image(source: Any) -> Any:
     if array.ndim == 3 and array.shape[2] == 1:
         array = array[:, :, 0]
     return Image.fromarray(array).convert("RGB")
+
+
+def write_new_image(image: Any, directory: Path, stem: str, suffix: str) -> Path:
+    """Save under ``directory`` as ``stem``/``stem_<n>`` -- never replacing a file.
+
+    The exclusive-create open makes the no-overwrite rule hold even when
+    several processes write into the same directory.
+    """
+    fmt = "JPEG" if suffix == ".jpg" else "PNG"
+    for attempt in range(100_000):
+        path = directory / (f"{stem}{suffix}" if attempt == 0 else f"{stem}_{attempt}{suffix}")
+        try:
+            with path.open("xb") as handle:
+                image.save(handle, format=fmt, **({"quality": 95} if fmt == "JPEG" else {}))
+        except FileExistsError:
+            continue
+        return path
+    raise LofopError("No free file name for the image",
+                     context={"directory": str(directory), "stem": stem})
+
+
+def _safe_dir_name(name: str) -> str:
+    """A class name usable as one directory name on every OS."""
+    cleaned = "".join("_" if c in '<>:"/\\|?*' or ord(c) < 32 else c for c in name).strip(" .")
+    return cleaned or "unnamed"
 
 
 def _mask_image(mask: Any) -> Any:
@@ -416,7 +500,7 @@ def select_slots(
     """Final detections from an NMS-free LOFOP graph (LF-DETR, ``lofop-q-*``).
 
     Each query slot contributes at most one detection: its best class (the
-    first on a tie), kept when its score exceeds ``score_threshold``. Kept
+    first on a tie), kept when its score is at least ``score_threshold``. Kept
     slots are sorted by score, descending and stable (equal scores keep slot
     order), and capped at ``max_detections``. **No suppression** -- training
     gave every object one slot.
@@ -581,7 +665,7 @@ def postprocess_query(
     order = numpy.argpartition(-flat, top - 1)[:top] if 0 < top < flat.size else numpy.arange(
         flat.size)
     order = order[numpy.argsort(-flat[order], kind="stable")]
-    order = order[flat[order] > score_threshold]
+    order = order[flat[order] >= score_threshold]
     queries, labels = numpy.divmod(order, prob.shape[1])
     picked = box[queries]
     if box_format == "cxcywh":

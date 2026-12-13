@@ -158,6 +158,24 @@ int32_t lofop_detector_input_size(const lofop_detector* detector) {
     return static_cast<int32_t>(detector->detector->input_size());
 }
 
+int32_t lofop_detector_num_classes(const lofop_detector* detector) {
+    if (detector == nullptr || !detector->detector) {
+        return 0;
+    }
+    return static_cast<int32_t>(detector->detector->class_names().size());
+}
+
+const char* lofop_detector_class_name(const lofop_detector* detector, int32_t label) {
+    if (detector == nullptr || !detector->detector || label < 0) {
+        return nullptr;
+    }
+    const auto& names = detector->detector->class_names();
+    if (static_cast<std::size_t>(label) >= names.size()) {
+        return nullptr;
+    }
+    return names[static_cast<std::size_t>(label)].c_str();
+}
+
 const char* lofop_last_error(void) { return g_last_error.c_str(); }
 
 const char* lofop_version(void) { return lofop::kVersion; }

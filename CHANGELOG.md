@@ -6,7 +6,84 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- **The quality benchmark scored detections at the deployment threshold**
+  (audit A29). `benchmarks/quality_benchmark.py` collected predictions at
+  0.25 after 1.3.0 raised the default, so its mAP was not comparable with
+  `evaluate()`. `_collect_predictions` now runs under
+  `lofop.training.evaluation_threshold` (0.05), restoring the model's
+  threshold afterwards. Regression test: `tests/utils/test_quality_benchmark.py`.
+- **The C++ SDK silently mis-decoded RT-DETR / RF-DETR exports** (audit A30):
+  it returned no detections with exit code 0. The ONNX Runtime engine now
+  reads `lofop.preprocess`, `lofop.box_format`, `lofop.box_units` and
+  `lofop.score_kind` at load time and throws `lofop::Error` (NULL plus
+  `lofop_last_error()` in the C ABI) for any contract it cannot decode:
+  stretch preprocessing, `cxcywh` boxes, normalised units or logits. The
+  message names the reason and points to `lofop.runtime`. Graphs that state
+  none of these entries load as before. New: `lofop::ModelContract`,
+  `lofop::parse_model_contract`, `lofop::unsupported_contract`,
+  `lofop::parse_json_object_string`. Tested in `cpp/tests/test_lofop.cpp`
+  and end-to-end in `tests/test_cross_path_parity.py`.
+
 ### Added
+- **Fluent device and precision methods** on `LOFOP` / `Detector`: `to(device)`,
+  `cuda()`, `cpu()`, `half()`, `float()` and `eval()`, each returning the model.
+  Inputs follow the model's device and dtype, results stay float32, and
+  `train()` / `export()` use FP32 weights. A missing GPU raises `LofopError`.
+  RT-DETR supports all of them. RF-DETR supports the device methods and
+  `eval()`; its `half()` points to `export(half=True)`. `OnnxModel` raises a
+  `LofopError` explaining how to choose its device or precision instead.
+- **Real-time options on `predict()` and `track()`**: `show=True` (an OpenCV
+  window; `q`, `Esc` or closing it ends the stream), `classes=` (names or
+  indices) and `vid_stride=` (every n-th frame of a video, stream or camera;
+  skipped frames are grabbed, not decoded). The digit string `"0"` opens
+  webcam 0. New torch-free `lofop.runtime.display.Viewer`; without OpenCV's
+  GUI build `show=True` raises a `LofopError` naming `opencv-python`.
+- `Results.show()` (Pillow's image viewer) and
+  `Results.save_crop(save_dir="runs/crops")`, which writes each detection to
+  `<save_dir>/<class>/<stem>.jpg` without overwriting.
+- **`lofop predict` CLI upgrade** (audit A19). `--model` takes a variant name,
+  config, `.pt` or `.onnx`. `--source` takes several images, folders, videos,
+  a webcam index or RTSP/HTTP streams. New options: `--conf`, `--classes`,
+  `--vid-stride`, `--save`, `--save-dir` and `--show`. Results stream as they
+  arrive, and Ctrl+C stops cleanly. An `.onnx` model runs without PyTorch and
+  refuses `--checkpoint` / `--num-classes`. `--config` and `--score-threshold`
+  remain as aliases.
+- **Video decoding is exercised in CI** (audit A26): `tests/sdk/test_realtime.py`
+  writes real MP4 files with OpenCV and decodes them through `predict()` (all
+  frames and strided), the ONNX runtime and the CLI. Camera and RTSP sources
+  and the display window are covered with stand-ins.
+
+### Changed
+- `write_new_image` moved to `lofop.deploy.postprocess`. `lofop.api` still
+  exports it.
+- `lofop predict`: `--num-classes` and `--size` default to the model's own.
+
+## [1.3.0] - 2026-12-13
+
+### Added
+- **The C++ SDK reads the model's own class names and input size** (audit
+  A24), so C++ inference is as zero-config as `lofop.runtime.Detector`:
+  - `Engine::class_names()` (default empty); the ONNX Runtime engine reads
+    the `lofop.class_names` metadata the exporter stores. `Detector` uses
+    them when `Options::class_names` is empty (an explicit list still
+    wins); `Detector::class_names()` reports the names in effect.
+  - `Options::image_size = 0` now means: the graph's fixed input shape,
+    else its `lofop.image_size` metadata (dynamic-shape exports), else 640
+    -- the precedence `lofop.runtime.Detector` already used.
+  - `lofop::parse_json_string_list` / `lofop::parse_json_positive_int`
+    (`cpp/src/metadata.cpp`): dependency-free readers for the JSON values
+    `json.dumps` writes, `\uXXXX` escapes and surrogate pairs decoded to
+    UTF-8. Compiled with or without ONNX Runtime.
+  - C ABI: `lofop_detector_num_classes` and `lofop_detector_class_name`.
+  - `lofop_parity_dump` prints each detection's resolved name; the
+    cross-language parity test exports a model with non-ASCII, spaced class
+    names and asserts C++ returns the same names as Python, and that a
+    dynamic-shape export runs at its stored `image_size` in C++.
+- `lofop.training.EVAL_SCORE_THRESHOLD` (0.05) and
+  `lofop.training.evaluation_threshold(model)`, a context manager that lowers
+  a model's threshold for the duration of an evaluation and restores it.
+- `tests/test_threshold_parity.py`: the boundary and default on every path.
 - **LF-DETR, LOFOP's native NMS-free transformer family** (`lf-detr-n`,
   `lf-detr-s`, `lf-detr-ex`; also `lfdetr-*` / `LF-DETR-*`), in
   `lofop/models/lf_detr.py` with configs `lofop/configs/lofop-detect/lf-detr-*.yaml`.
@@ -251,6 +328,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
   to make `soft_nms` class-aware).
 ### Changed
+- **One confidence rule everywhere: default 0.25, kept when `score >=
+  threshold`** (audits A21, A27).
+  - The PyTorch dense detector (`LofopDetect`, and the shipped
+    `base.yaml` / `base-v1.yaml` configs every `lofop-detect-*` variant
+    inherits) defaulted to 0.05 while `lofop.runtime` and the C++ SDK used
+    0.25, so the same model returned more boxes in Python than once
+    exported. All three now default to 0.25. Set
+    `detector.model.score_threshold` (or pass `conf=`) for the old behaviour.
+  - The decode kernels (`decode_dense` and `soft_nms` in C++, CUDA and the
+    Python fallbacks), `LofopDetect` / `LofopQuery` / `LFDETR.predict`,
+    `postprocess_query` and the RF-DETR adapter kept scores strictly above
+    the threshold, while the per-class filter kept scores equal to it. Every
+    path now keeps a score equal to the threshold. Only a score exactly on
+    the threshold changes outcome.
+  - Evaluation is unaffected: `Trainer.evaluate` and `Detector.evaluate`
+    score at `EVAL_SCORE_THRESHOLD` (0.05, the cut they used before), since
+    mAP integrates over the low-confidence tail that the 0.25 inference
+    default hides. Reported mAP is unchanged.
+- Version 1.3.0 across `pyproject.toml`, `lofop/version.py`, the C++ SDK
+  (`project(lofop VERSION ...)`, `lofop::kVersion`) and the docs (audit A25:
+  the code reported 1.2.2 while the docs described 1.3 behaviour).
 - **`lofop.ops.assignment.optimal_assignment` solves rectangular matrices
   directly** (shorter side as rows) instead of padding them square: O(n^2 m)
   for n <= m. Matching 3 objects to 300 queries drops from about 0.3 s per
@@ -485,7 +583,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Python SDK (`Detector`) and the `lofop` CLI.
 - Packaging for PyPI (wheel/sdist) and AUR; CI and release workflows.
 
-[Unreleased]: https://github.com/tedo001/LOFOP/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/tedo001/LOFOP/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/tedo001/LOFOP/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/tedo001/LOFOP/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/tedo001/LOFOP/compare/v1.1.3...v1.2.1
 [1.1.3]: https://github.com/tedo001/LOFOP/compare/v1.1.2...v1.1.3

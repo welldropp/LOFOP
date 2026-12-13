@@ -47,19 +47,31 @@ from lofop.core.config import Config  # noqa: E402
 from lofop.data.synthetic import generate_shapes_dataset  # noqa: E402
 from lofop.models.losses import pairwise_iou  # noqa: E402
 from lofop.registries import HUB  # noqa: E402
-from lofop.training import DetectionTorchDataset, Trainer, evaluate_detections  # noqa: E402
+from lofop.training import (  # noqa: E402
+    DetectionTorchDataset,
+    Trainer,
+    evaluate_detections,
+    evaluation_threshold,
+)
 
 _THRESHOLDS = [0.10, 0.25, 0.50]
 
 
 def _collect_predictions(model, val_data):
+    """Predictions at the evaluation threshold (0.05), not the 0.25 default.
+
+    mAP, the PR points below 0.25 and the best-F1 scan all need the
+    low-confidence tail, so collection runs under ``evaluation_threshold``,
+    exactly as ``Trainer.evaluate`` does; the model's own threshold is
+    restored afterwards.
+    """
     from torch.utils.data import DataLoader
 
     from lofop.training.torch_data import detection_collate
 
     loader = DataLoader(val_data, batch_size=8, collate_fn=detection_collate)
     predictions, targets = [], []
-    with torch.inference_mode():
+    with torch.inference_mode(), evaluation_threshold(model):
         for images, batch_targets in loader:
             for result in model.predict(images):
                 predictions.append({k: v.cpu() for k, v in result.items()})
