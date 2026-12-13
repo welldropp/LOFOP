@@ -242,6 +242,31 @@ def load_checkpoint_state(path: str | Path) -> dict:
     return _read_checkpoint(path)[0]
 
 
+def _hub_weights(model: Any, *, pretrained: bool, checkpoint: Any) -> Any:
+    """``model``, or the hub checkpoint it names (``"lofop-n.pt"``, ``pretrained=True``)."""
+    from lofop.weights import pretrained_weights, resolve_weights
+
+    if not isinstance(model, (str, Path)):
+        if pretrained:
+            raise ModelError("pretrained=True needs a variant name, e.g. LOFOP('lofop-n', "
+                             "pretrained=True)")
+        return model
+    suffix = Path(str(model)).suffix.lower()
+    if suffix in _CHECKPOINT_SUFFIXES:
+        return resolve_weights(model) or model
+    if not pretrained:
+        return model
+    stem = native_variant(model) if not suffix else None
+    if stem is None:
+        raise ModelError(
+            "pretrained=True needs a variant name, e.g. LOFOP('lofop-n', pretrained=True)",
+            context={"model": str(model)},
+        )
+    if checkpoint is not None:
+        raise ModelError("Pass pretrained=True or checkpoint=, not both")
+    return pretrained_weights(public_name(stem), ".pt")
+
+
 def _is_checkpoint_path(model: Any) -> bool:
     """A ``.pt``/``.pth`` file to load -- or, missing, one that names no variant."""
     if not isinstance(model, (str, Path)):
@@ -373,8 +398,8 @@ class Detector(LOFOP):
               ``"lofop-detect-*"`` names still work. Append ``-v1``
               (``"lofop-s-v1"``) for the LOFOP 1.2 architecture, which
               checkpoints trained before 1.3 need. A name with a ``.pt``
-              suffix (``"lofop-n.pt"``) loads that file when it exists and
-              otherwise builds the variant;
+              suffix (``"lofop-n.pt"``) loads that file when it exists, else
+              the cached or downloaded hub weights (:mod:`lofop.weights`);
             * a path to a model config YAML;
             * a ``.pt`` checkpoint written by this SDK or by a training run
               (LOFOP 1.3 or later): the architecture, class names and image
@@ -397,6 +422,9 @@ class Detector(LOFOP):
         num_keypoints: Keypoints per instance for pose variants (default 17,
             the COCO person skeleton). Ignored by detection/segmentation
             models.
+        pretrained: Load the variant's released weights from the LOFOP hub
+            (``LOFOP("lofop-n", pretrained=True)`` is ``LOFOP("lofop-n.pt")``);
+            raises :class:`LofopError` when they have not been published.
         nms_mode: Duplicate-removal strategy: ``"greedy"`` (default),
             ``"soft"`` (score decay, better in crowds), or ``"free"``
             (NMS-free peak selection -- no suppression loop at all).
@@ -419,7 +447,9 @@ class Detector(LOFOP):
         device: str | None = None,
         num_keypoints: int | None = None,
         nms_mode: str | None = None,
+        pretrained: bool = False,
     ) -> None:
+        model = _hub_weights(model, pretrained=pretrained, checkpoint=checkpoint)
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.dtype = torch.float32
         self._init_events()
@@ -445,14 +475,6 @@ class Detector(LOFOP):
             image_size or (record or {}).get("image_size") or _DEFAULT_IMAGE_SIZE
         )
         self.model_config: dict | None = None
-        if isinstance(model, (str, Path)) and Path(str(model)).suffix.lower() in (
-            ".pt", ".pth", ".onnx"
-        ):
-            logger.warning(
-                "%s does not exist; building the %s variant from its config with "
-                "untrained weights (LOFOP ships no pretrained weights yet)",
-                model, Path(str(model)).stem,
-            )
         if isinstance(model, _DETECTOR_TYPES):
             self.model = model
         else:

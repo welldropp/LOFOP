@@ -1,8 +1,6 @@
 """Two-pillar model naming: lofop-n/s/m/ex, lofop-seg, lofop-pos, legacy
 aliases, and names with .pt / .onnx suffixes."""
 
-import logging
-
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -62,12 +60,15 @@ def test_lofop_m_and_legacy_build_the_same_architecture():
     assert new.model_config == old.model_config
 
 
-def test_missing_pt_with_variant_name_builds_the_variant(tmp_path, monkeypatch, caplog):
+def test_missing_pt_with_variant_name_goes_to_the_hub(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    with caplog.at_level(logging.WARNING):
-        model = LOFOP("lofop-n.pt", num_classes=2, image_size=64, device="cpu")
-    assert isinstance(model, Detector)
-    assert "untrained weights" in caplog.text
+    monkeypatch.setenv("LOFOP_WEIGHTS_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("LOFOP_HUB_URL", "http://127.0.0.1:9")  # nothing listens here
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    with pytest.raises(LofopError, match="Cannot reach the LOFOP hub"):
+        LOFOP("lofop-n.pt", device="cpu")
+    # The bare name still builds the architecture with untrained weights.
+    assert isinstance(LOFOP("lofop-n", num_classes=2, image_size=64, device="cpu"), Detector)
 
 
 def test_existing_pt_named_like_a_variant_loads_the_file(tmp_path, monkeypatch):
@@ -82,9 +83,9 @@ def test_existing_pt_named_like_a_variant_loads_the_file(tmp_path, monkeypatch):
 
 def test_onnx_suffix_dispatch(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    # Missing file named after a variant -> the PyTorch variant.
-    assert _model_class("lofop-n.onnx") is Detector
-    # Missing file with any other name -> OnnxModel, which reports it missing.
+    # Every .onnx opens on the runtime: a variant name is fetched from the hub,
+    # any other missing name is reported missing.
+    assert _model_class("lofop-n.onnx") is OnnxModel
     assert _model_class("other.onnx") is OnnxModel
     with pytest.raises(LofopError, match="not found"):
         LOFOP("other.onnx")

@@ -16,7 +16,7 @@ modern computer-vision engineering practices while remaining self-contained.
 > CLI, Python SDK, LF-DETR (native NMS-free transformers), RT-DETR / RF-DETR adapters,
 > verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
-> 1,190 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> 1,213 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
@@ -26,6 +26,13 @@ your first detection through tracking, NMS-free models, deployment and extending
 
 ## Unreleased (since 1.3.0)
 
+- **Pretrained weights by name**: `LOFOP("lofop-n.pt")`, `LOFOP("lofop-n.onnx")` and
+  `LOFOP("lofop-n", pretrained=True)` use a local file, else `~/.cache/lofop/weights/`,
+  else download from the Hugging Face Hub repository
+  [`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS), with
+  SHA-256 checks and a clear error for weights not uploaded yet (`$LOFOP_HUB_URL` points
+  at a mirror). `scripts/publish_weights.py` fuses, exports, checks and uploads a trained
+  checkpoint in one command.
 - **Keras-style `model.summary()`**: a boxed `Layer (type) | Output Shape | Param #`
   table under `Model: "lofop-s" (detect, input: (1, 3, 640, 640), device: cpu, fused: no)`,
   with parameter sizes, GFLOPs and FP16 / INT8 edge size in the footer. Plain ASCII on
@@ -426,18 +433,20 @@ lofop/
   api.py         # LOFOP(...): one entry point for names, configs, .pt and .onnx
   sdk.py         # high-level Python SDK: the Detector class (docs/sdk.md)
   zoo.py         # model names, aliases, list_models() and the license guardrail
+  weights.py     # pretrained weights: local file -> cache -> hub download (torch-free)
   mlops/         # experiment registry (lofop runs list / show / compare)
   runtime/       # torch-free ONNX inference: Detector, Detection, Image
   csrc/          # C++ kernels: box ops + shared letterbox preprocessing
-  configs/       # packaged model families (LOFOP-Detect, query, LF-DETR) + hub datasets (data/)
+  configs/       # packaged model families (LOFOP-Detect, query, LF-DETR), hub datasets
+                 # (data/) and the released weight checksums (weights.json)
   cli.py         # `lofop` command: dataset / train / benchmark / export
 cpp/             # C++ inference SDK (CMake): headers, C ABI, tests, example
 configs/         # training config examples
 docker/          # CPU, CUDA, and ONNX Runtime images
-docs/            # architecture, per-module references, LOFOP-Detect design doc
+docs/            # architecture, per-module references, LOFOP-Detect design doc, audits/
 benchmarks/      # reusable performance measurement scripts
 examples/        # end-to-end runnable demos
-tests/           # pytest suite mirroring the package layout (1,190 tests)
+tests/           # pytest suite mirroring the package layout (1,213 tests)
 ```
 
 ## Development

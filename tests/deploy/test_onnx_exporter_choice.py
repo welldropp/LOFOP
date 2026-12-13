@@ -37,6 +37,8 @@ def test_default_export_uses_torch_export_without_deprecation(tmp_path, caplog):
 
     assert _exporter_used(caplog) == "dynamo"
     assert not _legacy_warnings(caught)
+    # One self-contained file: no external-data sidecar next to it.
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["m.onnx"]
 
 
 def test_opsets_below_18_use_the_legacy_exporter(tmp_path, caplog):

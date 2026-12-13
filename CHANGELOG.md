@@ -56,8 +56,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   images in separate folders, but the recipe had one `image_root`. It now
   reads `dataset: coco`, and training configs accept per-split
   `train_image_root` / `val_image_root`.
+- **A token for a download followed the redirect to storage.** `download_file`
+  (`lofop.data.hub`) kept the `Authorization` header when a server redirected
+  to another host, as model hubs do for every large file: the token leaked to
+  the storage host, which can also reject the request. The header now stays
+  on the original host.
+- **ONNX export left a stray `<name>.onnx.data` file.** The `torch.export`
+  exporter (new in this release) wrote weights to a side file, then LOFOP
+  rewrote the graph with its metadata inline, leaving an unused copy of the
+  weights next to it. The graph is now written self-contained.
 
 ### Added
+- **Pretrained weights hub.** New torch-free module `lofop.weights`:
+  `LOFOP("lofop-n.pt")`, `LOFOP("lofop-n.onnx")` and
+  `LOFOP("lofop-n", pretrained=True)` look for the local file, then the cache
+  `~/.cache/lofop/weights/`, then download from the Hugging Face Hub
+  repository `tedo001/LOFOPV1-WEIGHTS`. Downloads resume and are verified with
+  SHA-256 (against `lofop/configs/weights.json` when the release lists the
+  file, else the hub's own hash). A file the hub does not have yet raises a
+  `LofopError` that says so; an unreachable hub says how to work offline.
+  Configuration: `LOFOP_HUB_URL` (default `https://huggingface.co`),
+  `LOFOP_HUB_REPO`, `LOFOP_HUB_REVISION`, `LOFOP_WEIGHTS_DIR`, and `HF_TOKEN`
+  for a private repository. `Detector(..., pretrained=True)` is new.
+  `download_file(..., headers=)` sends extra request headers.
+- **`scripts/publish_weights.py`**: fuse a trained checkpoint, save
+  `<variant>.pt`, export `<variant>.onnx`, check both reproduce the model,
+  print their SHA-256, optionally record them in the manifest
+  (`--update-manifest`), and upload both with `huggingface_hub.HfApi`
+  (`--no-upload` for a dry run, `--unfused` for a trainable `.pt`).
+  Tests: `tests/test_weights_hub.py` (a local hub server; no network needed).
 - **ONNX export uses PyTorch's `torch.export`-based exporter** (audit A15).
   From opset 18 (the default), `export("model.onnx")` writes the graph with
   `dynamo=True`: smaller graphs (268 nodes for `lofop-n` against 680), no
@@ -176,6 +203,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `lofop.deploy.postprocess.slot_order`; `lofop.models.DecoderOutputs`.
 
 ### Changed
+- **`LOFOP("lofop-n.pt")` and `LOFOP("lofop-n.onnx")` load hub weights** when
+  no such file exists locally (see Added): they used to build an untrained
+  `lofop-n` with a warning (`.pt`) or route `.onnx` to the PyTorch model. A
+  variant that is not uploaded yet raises `LofopError`; `LOFOP("lofop-n")`
+  still builds an untrained model. `.onnx` names now always open on the
+  torch-free runtime.
+- The audit reports moved from the repository root to `docs/audits/`.
 - **v2 LOFOP-Detect configs** (`lofop-n` ... `lofop-ex`, `-seg`, `-pos`) now
   train with `neck.rep: true` and `assigner/TaskAlignedAssigner`
   (`soft_labels: false`). Until `fuse()` the RepConv branches add parameters

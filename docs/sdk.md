@@ -52,6 +52,7 @@ Detector(
     class_names=None,         # optional label names, len == num_classes
     image_size=640,           # inference resolution
     device=None,              # "cpu" / "cuda"; auto-selects CUDA when available
+    pretrained=False,         # True: published hub weights for the variant
 )
 ```
 
@@ -60,6 +61,7 @@ Detector(
 | Form | Example | Use when |
 |---|---|---|
 | Variant name | `"lofop-ex"` or just `"ex"` | you want a standard size |
+| Hub weights | `"lofop-n.pt"`, `"lofop-n.onnx"` | you want published pretrained weights |
 | Config YAML path | `"my_model.yaml"` | you keep custom model configs |
 | Config / dict | `Detector({"model": {...}})` | programmatic model specs |
 | Built module | `Detector(my_lofop_detect)` | you assembled the model yourself |
@@ -228,6 +230,12 @@ Checkpoints from `save()`, `train()` and `lofop train` (LOFOP 1.3+) record the m
 class names and image size, so a bare path reopens them. Weights-only files and older
 checkpoints need the architecture named, with `checkpoint=`. `checkpoint=` also accepts
 Trainer checkpoints (`best.pt`/`last.pt`); EMA weights win when present.
+
+`LOFOP("lofop-n.pt")` (or `"lofop-n.onnx"`, or `LOFOP("lofop-n", pretrained=True)`) uses
+the local file when it exists, else the cache `~/.cache/lofop/weights/`, else downloads
+it from the hub repository `tedo001/LOFOPV1-WEIGHTS` with a SHA-256 check. Weights not
+uploaded yet raise `LofopError`. See `lofop.weights` and SDK_BOOK chapter 5;
+`scripts/publish_weights.py` publishes a trained checkpoint.
 
 ## Performance: `optimize()`
 
