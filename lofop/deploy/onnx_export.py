@@ -170,6 +170,10 @@ class QueryExportWrapper(ExportModule):
         query_index: (B, Q) int64, LF-DETR only -- the pyramid locations
             its query selection chose. Runtimes ignore it; export
             verification uses it (see :meth:`reference`).
+        coefficients: (B, Q, K) mask coefficients per query slot, and
+        prototypes: (B, K, H/4, W/4) prototype masks -- segmentation models
+            (``lf-detr-*-seg``) only; a kept slot's mask is
+            ``sigmoid(coefficients . prototypes)`` cropped to its box.
 
     The same two tensors, in the same layout, as a dense LOFOP graph -- only
     the contract differs: ``output_format`` is ``query``, so a runtime takes
@@ -183,6 +187,8 @@ class QueryExportWrapper(ExportModule):
         "boxes": {0: "batch", 1: "num_queries"},
         "scores": {0: "batch", 1: "num_queries"},
         "query_index": {0: "batch", 1: "num_queries"},
+        "coefficients": {0: "batch", 1: "num_queries"},
+        "prototypes": {0: "batch", 2: "proto_height", 3: "proto_width"},
     }
     #: Two backends may rank near-tied proposals differently; a selection is
     #: accepted when every chosen proposal scores within this many logits of
@@ -196,12 +202,19 @@ class QueryExportWrapper(ExportModule):
         # then also returns the chosen token indices (``query_index``), which
         # verification uses to replay the selection.
         self.selects = hasattr(model.head, "decode")
-        self.output_names = ("boxes", "scores") + (("query_index",) if self.selects else ())
+        self.segments = hasattr(model, "segment") and hasattr(model, "mask_head")
+        self.output_names = (
+            ("boxes", "scores")
+            + (("query_index",) if self.selects else ())
+            + (("coefficients", "prototypes") if self.segments else ())
+        )
         self.eval()
 
     def contract(self) -> dict[str, Any]:
+        extra = {"mask_threshold": float(self.model.mask_threshold)} if self.segments else {}
         return {
-            "task": "detect", "output_format": "query",
+            **extra,
+            "task": "segment" if self.segments else "detect", "output_format": "query",
             "preprocess": {"resize": "letterbox"},
             "box_format": "xyxy", "box_units": "pixels", "score_kind": "probabilities",
             "max_detections": int(self.model.max_detections),
@@ -215,13 +228,18 @@ class QueryExportWrapper(ExportModule):
             # The slot count is a Python int by design (the graph has a fixed
             # number of query slots); the tracer's note about it is expected.
             warnings.simplefilter("ignore", torch.jit.TracerWarning)
-            features = self.model.neck(self.model.backbone(images))
-            if self.selects:
-                class_logits, boxes, index, _ = self.model.head.decode(features, select)
+            if self.segments:
+                class_logits, boxes, index, coefficients, prototypes = self.model.segment(
+                    images, select)
             else:
-                class_logits, boxes = self.model.head(features)
+                features = self.model.neck(self.model.backbone(images))
+                if self.selects:
+                    class_logits, boxes, index, _ = self.model.head.decode(features, select)
+                else:
+                    class_logits, boxes = self.model.head(features)
         corners, scores = self._corners(images, boxes[:, -1]), class_logits[:, -1].sigmoid()
-        return (corners, scores, index) if self.selects else (corners, scores)
+        outputs = (corners, scores, index) if self.selects else (corners, scores)
+        return outputs + (coefficients, prototypes) if self.segments else outputs
 
     def reference(self, example: Tensor, actual: list[Any]) -> tuple[Tensor, ...]:
         if not self.selects:

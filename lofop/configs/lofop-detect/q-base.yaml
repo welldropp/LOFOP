@@ -21,3 +21,6 @@ model:
     num_queries: 100
     num_layers: 3
     num_heads: 4
+    # Contrastive denoising (training only): noised copies of the true boxes
+    # as extra queries, positives to reconstruct, negatives to reject.
+    denoising_queries: 100

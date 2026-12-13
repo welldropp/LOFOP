@@ -50,6 +50,42 @@ The validator catches degenerate/out-of-bounds/non-finite boxes, dangling catego
 duplicate image entries, missing image files, and empty datasets. Statistics include per-category
 counts, boxes-per-image, COCO-convention small/medium/large breakdown, and image-size counts.
 
+## Dataset hub
+
+`lofop.data.hub` downloads and prepares public datasets by name. Each one is a YAML file in
+`lofop/configs/data/`: its download host, the files each split needs, and a builder that
+turns the extracted files into COCO JSON.
+
+| Name | Classes | Size | Builder | Implicit download |
+|---|---:|---:|---|---|
+| `coco` | 80 | 19.3 GB | `coco` (JSON used as-is) | no |
+| `coco128` | 80 | 0.27 GB | `coco_subset` (first 128 train2017 images) | yes |
+| `voc` | 20 | 2.8 GB | `voc` (XML to COCO JSON) | no |
+| `objects365` | 365 | 712 GB | `objects365` (re-points image paths) | no |
+
+```python
+from lofop.data import DATASETS, download_dataset, resolve_dataset, expand_data
+
+coco = download_dataset("coco", splits=("val",))       # PreparedDataset
+coco.load("val")                                       # canonical Dataset
+coco.data_spec()      # {"format": "coco", "val_source": ..., "val_image_root": ...}
+expand_data("coco128")                                 # the same, for any data: value
+DATASETS.register("my-data.yaml")                      # add your own
+```
+
+- **Resume**: a partial download is `<file>.part`; retries and later runs continue it with
+  HTTP `Range`. HTTP 408, 425, 429, 500, 502, 503 and 504 and dropped connections are retried with backoff. A
+  server that ignores `Range` restarts the file; HTTP 416 restarts it from zero.
+- **Integrity**: optional `md5` / `sha256` per file, checked after download.
+- **Extraction**: zip, tar and tar.gz; absolute paths, `..` and drive letters are rejected,
+  tar links skipped. Archives are deleted afterwards unless `keep_archives=True`.
+- **Layout**: `<root>/downloads/<host>/<path>` holds downloads (shared between datasets),
+  `<root>/<name>/` the prepared dataset, and `<root>/<name>/lofop.yaml` records its splits.
+- **Root**: `root=`, else `$LOFOP_DATASETS_DIR`, else `~/.cache/lofop/datasets`.
+- **Implicit downloads**: `resolve_dataset` / `expand_data` (used by `train`, `evaluate` and
+  the CLI) download only datasets marked `auto_download` (`coco128`); others raise a
+  `DataError` naming `lofop dataset download --name <name>`.
+
 ## CLI
 
 ```bash
@@ -57,6 +93,8 @@ lofop dataset convert  --from coco --source instances.json --to yolo --target ou
 lofop dataset validate --format yolo --source dataset_root/          # exit 1 on errors
 lofop dataset stats    --format coco --source instances.json -o stats.md [--json]
 lofop dataset show     --format coco --source instances.json -o vis/ [--limit N]
+lofop dataset list                                     # hub datasets
+lofop dataset download --name coco [--splits val] [--root DIR] [--mirror URL]
 ```
 
 `--image-root` points COCO sources at their image directory so validation can check files (and

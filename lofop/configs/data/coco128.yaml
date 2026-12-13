@@ -1,0 +1,29 @@
+# The first 128 COCO train2017 images (by image id), built from the official
+# COCO annotations and image URLs. Train and val are the same 128 images: it is
+# a smoke-test set for checking a pipeline end to end, not a benchmark.
+name: coco128
+title: COCO128
+description: The first 128 COCO 2017 training images, used as both train and val.
+homepage: https://cocodataset.org
+license: Annotations CC BY 4.0; images are subject to the Flickr terms of use.
+num_classes: 80
+size_gb: 0.27
+auto_download: true
+base_url: http://images.cocodataset.org/
+files:
+  # Read in place (not extracted); shared with the coco dataset's download.
+  - path: annotations/annotations_trainval2017.zip
+    splits: [train, val]
+    size: 241 MB
+    extract: false
+    skip_if_exists: coco/annotations/instances_train2017.json
+builder: coco_subset
+subset:
+  archive: annotations/annotations_trainval2017.zip
+  member: annotations/instances_train2017.json
+  # Used instead of the archive when the coco dataset is already prepared.
+  coco_annotations: coco/annotations/instances_train2017.json
+  count: 128
+splits:
+  train: {annotations: lofop/train.json, images: images}
+  val: {annotations: lofop/train.json, images: images}

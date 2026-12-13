@@ -7,8 +7,8 @@ the framework stays importable without it. Importing this package registers
 ``head/ApexHead``, ``head/StencilHead``, ``head/VertexHead``,
 ``head/SlateHead``, ``model/LofopDetect``, ``model/LofopSegment``,
 ``model/LofopPose``, ``model/LofopQuery`` and the LF-DETR parts
-``backbone/LumenNet``, ``neck/LumenEncoder``, ``head/LumenHead`` and
-``model/LFDETR``.
+``backbone/LumenNet``, ``neck/LumenEncoder``, ``head/LumenHead``,
+``model/LFDETR`` and ``model/LofopDETRSegment``.
 Design document: docs/lofop-detect.md.
 """
 
@@ -27,6 +27,7 @@ from lofop.models.blocks import FusedMBConv, NeXtBlock, fuse_conv_bn, fuse_modul
 from lofop.models.detector import LofopDetect
 from lofop.models.head import ApexHead, HeadOutputs
 from lofop.models.lf_detr import LFDETR, LumenEncoder, LumenHead, LumenNet
+from lofop.models.lf_detr_seg import LofopDETRSegment
 from lofop.models.losses import (
     ciou_loss,
     dfl_loss,
@@ -79,6 +80,7 @@ __all__ = [
     "LofopPose",
     "LofopQuery",
     "LFDETR",
+    "LofopDETRSegment",
     "LumenNet",
     "LumenEncoder",
     "LumenHead",

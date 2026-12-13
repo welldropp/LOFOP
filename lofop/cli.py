@@ -12,12 +12,15 @@ Current commands::
     lofop dataset validate --format yolo --source dataset_root/
     lofop dataset stats    --format coco --source ann.json [-o stats.md]
     lofop dataset show     --format coco --source ann.json -o vis/ [--limit 10]
-    lofop train            --config configs/train_shapes.yaml
+    lofop dataset list
+    lofop dataset download --name coco [--splits train val] [--root DIR] [--mirror URL]
+    lofop train            --config configs/train_shapes.yaml   (data: a section or coco128)
     lofop benchmark        --config lofop/configs/lofop-detect/n.yaml [...] [-o table.md]
     lofop predict          --model best.pt --source photos/ clip.mp4 0 rtsp://cam/live
                            [--conf 0.4] [--classes person car] [--vid-stride 2]
                            [--save] [--save-dir runs/predict] [--show] [--json]
     lofop evaluate         --config s --checkpoint best.pt --format coco --source val.json
+    lofop evaluate         --config s --checkpoint best.pt --data coco128
     lofop export           --config lofop/configs/lofop-detect/s.yaml -o model.onnx
     lofop doctor
     lofop runs {list, show, compare} [--root runs/registry]
@@ -84,6 +87,25 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("--limit", type=int, default=None, help="render at most this many samples")
     show.add_argument("--width", type=int, default=3, help="box outline thickness in pixels")
 
+    actions.add_parser("list", help="list the datasets `dataset download` knows")
+    download = actions.add_parser(
+        "download", help="download, extract and prepare a public dataset",
+    )
+    download.add_argument("--name", required=True, help="dataset name (see `dataset list`)")
+    download.add_argument("--splits", nargs="+", default=["train", "val"],
+                          help="splits to prepare (default: train val)")
+    download.add_argument("--root", default=None,
+                          help="datasets directory (default: $LOFOP_DATASETS_DIR or "
+                               "~/.cache/lofop/datasets)")
+    download.add_argument("--mirror", default=None,
+                          help="base URL to download from instead of the official host")
+    download.add_argument("--keep-archives", action="store_true",
+                          help="keep the downloaded archives after extracting them")
+    download.add_argument("--retries", type=int, default=5,
+                          help="attempts per file; each resumes the partial download")
+    download.add_argument("--force", action="store_true",
+                          help="prepare again even if already prepared")
+
     train = commands.add_parser("train", help="train a detector from a training config")
     train.add_argument("--config", required=True, help="training config YAML")
     train.add_argument("--resume", action="store_true", help="resume from last.pt")
@@ -141,8 +163,12 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--config", required=True, help="model config YAML or variant name")
     evaluate.add_argument("--checkpoint", default=None, help="weights (best.pt/last.pt) to load")
     evaluate.add_argument("--num-classes", type=int, default=80, help="number of object classes")
-    evaluate.add_argument("--format", dest="format_name", required=True, help="dataset format name")
-    evaluate.add_argument("--source", required=True, help="dataset file or directory")
+    evaluate.add_argument("--data", default=None,
+                          help="dataset-hub name (coco128, coco, voc, objects365) or data YAML")
+    evaluate.add_argument("--split", default="val", help="split of --data to evaluate on")
+    evaluate.add_argument("--format", dest="format_name", default=None,
+                          help="dataset format name (with --source)")
+    evaluate.add_argument("--source", default=None, help="dataset file or directory")
     evaluate.add_argument("--image-root", default=None, help="image directory (COCO sources)")
     evaluate.add_argument("--size", type=int, default=640, help="evaluation resolution")
     evaluate.add_argument("--batch-size", type=int, default=8, help="evaluation batch size")
@@ -235,6 +261,36 @@ def _cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dataset_list(args: argparse.Namespace) -> int:
+    from lofop.data import DATASETS
+    from lofop.data.hub import dataset_root, prepared_dataset
+
+    print(f"datasets directory: {dataset_root()}")
+    for name in DATASETS:
+        spec = DATASETS[name]
+        prepared = prepared_dataset(name)
+        state = f"prepared ({', '.join(sorted(prepared.splits))})" if prepared else "not downloaded"
+        auto = ", downloads on first use" if spec.auto_download else ""
+        print(f"{name:<12} {spec.size_gb:>7g} GB  {spec.num_classes:>4} classes  "
+              f"{state}{auto}")
+        print(f"{'':<12} {spec.description}")
+    return 0
+
+
+def _cmd_dataset_download(args: argparse.Namespace) -> int:
+    from lofop.data import download_dataset
+
+    prepared = download_dataset(
+        args.name, args.root, tuple(args.splits), mirror=args.mirror,
+        keep_archives=args.keep_archives, retries=args.retries, force=args.force,
+    )
+    print(f"{prepared.name} is ready in {prepared.root}")
+    for split, files in sorted(prepared.splits.items()):
+        print(f"  {split}: {files.annotations} (images: {files.images})")
+    print(f"Train on it with: LOFOP('lofop-s').train(data={prepared.name!r})")
+    return 0
+
+
 def _cmd_train(args: argparse.Namespace) -> int:
     import lofop.models  # noqa: F401  (registers model components)
     from lofop.core.config import Config
@@ -244,10 +300,18 @@ def _cmd_train(args: argparse.Namespace) -> int:
     cfg = Config.load(args.config)
     model = HUB.build(cfg.model)
     data = cfg.data
+    if isinstance(data, str) or "dataset" in data:  # ``data: coco128`` / ``dataset: coco``
+        from lofop.data import expand_data
+
+        data = Config(expand_data(data if isinstance(data, str) else data.to_dict()))
     image_size = data.get("image_size", 640)
-    load_kwargs = {"image_root": data.image_root} if "image_root" in data else {}
+
+    def load_kwargs(split: str) -> dict:
+        root = data.get(f"{split}_image_root") or data.get("image_root")
+        return {"image_root": root} if root else {}
+
     train_ds = DetectionTorchDataset(
-        load_dataset(data.format, data.train_source, **load_kwargs),
+        load_dataset(data.format, data.train_source, **load_kwargs("train")),
         image_size=image_size, augment=True,
         strong_augment=data.get("strong_augment", False),
         include_masks=hasattr(model, "mask_head"),
@@ -256,7 +320,8 @@ def _cmd_train(args: argparse.Namespace) -> int:
     val_ds = None
     if "val_source" in data:
         val_ds = DetectionTorchDataset(
-            load_dataset(data.format, data.val_source, **load_kwargs), image_size=image_size,
+            load_dataset(data.format, data.val_source, **load_kwargs("val")),
+            image_size=image_size,
         )
     record = {
         "format": 1,
@@ -407,8 +472,13 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         args.config, num_classes=args.num_classes, checkpoint=args.checkpoint,
         image_size=args.size,
     )
-    dataset = load_dataset(args.format_name, args.source, **_load_kwargs(args))
-    metrics = detector.evaluate(dataset, batch_size=args.batch_size)
+    if args.data:
+        dataset = args.data
+    elif args.format_name and args.source:
+        dataset = load_dataset(args.format_name, args.source, **_load_kwargs(args))
+    else:
+        raise LofopError("lofop evaluate needs --data, or --format with --source")
+    metrics = detector.evaluate(dataset, batch_size=args.batch_size, split=args.split)
     result = {
         "map50": metrics.map50,
         "map50_95": metrics.map50_95,
@@ -512,6 +582,7 @@ def main(argv: list[str] | None = None) -> int:
         handlers = {
             "convert": _cmd_convert, "validate": _cmd_validate,
             "stats": _cmd_stats, "show": _cmd_show,
+            "list": _cmd_dataset_list, "download": _cmd_dataset_download,
         }
         return handlers[args.action](args)
     except LofopError as exc:

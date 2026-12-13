@@ -25,6 +25,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `lofop::parse_json_object_string`. Tested in `cpp/tests/test_lofop.cpp`
   and end-to-end in `tests/test_cross_path_parity.py`.
 
+- **Mask assembly was far too slow at full resolution.** `assemble_masks`
+  and the query decoder in `lofop.deploy.postprocess` resampled prototypes
+  with one three-operand `einsum`, which NumPy evaluates in
+  O(K·Y·X·h·w): 300 masks at 640x480 took minutes. A two-step matmul
+  (`_resample`, float64) gives the same masks (max difference 9e-13) in
+  0.3 s. This affected the dense `-seg` runtime as well.
+- **`configs/train/coco.yaml` could not train**: COCO keeps train and val
+  images in separate folders, but the recipe had one `image_root`. It now
+  reads `dataset: coco`, and training configs accept per-split
+  `train_image_root` / `val_image_root`.
+
 ### Added
 - **Fluent device and precision methods** on `LOFOP` / `Detector`: `to(device)`,
   `cuda()`, `cpu()`, `half()`, `float()` and `eval()`, each returning the model.
@@ -54,10 +65,57 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   frames and strided), the ONNX runtime and the CLI. Camera and RTSP sources
   and the display window are covered with stand-ins.
 
+- **Dataset hub** (`lofop.data.hub`, torch-free). `DATASETS` registers
+  `coco`, `coco128`, `objects365` and `voc` from
+  `lofop/configs/data/*.yaml`; `DATASETS.register(...)` adds your own.
+  `download_dataset(name, root="~/.cache/lofop/datasets", splits=("train",
+  "val"))` downloads with HTTP range resume (a `.part` file survives an
+  interrupted run), retries with backoff, logs progress, verifies optional
+  md5/sha256, extracts zip and tar archives with path-traversal checks, and
+  converts VOC and Objects365 to COCO JSON. `$LOFOP_DATASETS_DIR` changes
+  the root and `mirror=` replaces the download host.
+- **Hub names wherever data is read**: `train(data="coco128")`,
+  `evaluate("coco")`, `preview_batch(data="coco128")` and the CLI accept a
+  name. `coco128` downloads on first use (270 MB); the large datasets ask
+  you to run `lofop dataset download --name <name>` first. Training
+  configs may say `data: {dataset: coco}`.
+- **`lofop dataset list` and `lofop dataset download --name coco`**
+  (`--splits`, `--root`, `--mirror`, `--keep-archives`, `--retries`,
+  `--force`). `lofop evaluate --data coco --split val` evaluates on a hub
+  dataset or YAML spec; `--format` / `--source` remain.
+- **NMS-free instance segmentation: `LofopDETRSegment`** (`lf-detr-seg`,
+  `lf-detr-s-seg`, `lf-detr-ex-seg`; also `lfdetr-seg`). LF-DETR's decoder
+  queries predict mask coefficients with a small MLP, combined with a
+  `StencilHead` prototype map. The mask loss uses the set matcher's
+  assignments. Exports are query graphs with `boxes`, `scores`,
+  `query_index`, `coefficients` and `prototypes`; `lofop.runtime` assembles
+  the masks, and the C++ SDK reads the boxes.
+- **`export(..., nms_free=True)`** asserts the exported graph needs no NMS
+  (LF-DETR, LofopQuery, RT-DETR and RF-DETR) and raises `LofopError` for a
+  dense model; `nms_free=False` refuses an NMS-free model.
+- **Contrastive denoising (CDN) training for LumenHead and SlateHead**
+  (`lofop.models.denoising`). Noised copies of the ground truth, positive
+  and negative groups, are decoded alongside the matching queries behind an
+  attention mask and supervised directly (`dn_cls`, `dn_box`, `dn_giou`).
+  Options: `denoising_queries`, `denoising_box_noise`,
+  `denoising_label_noise`. Training-only: predictions, exports and
+  inference speed are unchanged.
+- `StencilHead(dense_coefficients=False)` and `StencilHead.prototypes()`;
+  `lofop.deploy.postprocess.slot_order`; `lofop.models.DecoderOutputs`.
+
 ### Changed
 - `write_new_image` moved to `lofop.deploy.postprocess`. `lofop.api` still
   exports it.
 - `lofop predict`: `--num-classes` and `--size` default to the model's own.
+
+- `lf-detr-*` and `lofop-q-*` configs now train with denoising queries
+  (200 and 100), so their loss dicts gain `dn_cls`, `dn_box` and `dn_giou`.
+  Older checkpoints load unchanged; the denoising weights (7.8k parameters
+  for `lf-detr-n`) are dropped from exports.
+- `coco128` is built from the official COCO annotations and images (the
+  first 128 train2017 images by id), not from a third-party archive.
+- `Detector.evaluate(val_data, batch_size=8, split="val")` accepts a hub
+  name, YAML path or data mapping as well as a `Dataset`.
 
 ## [1.3.0] - 2026-12-13
 

@@ -25,3 +25,6 @@ model:
     type: head/LumenHead
     num_classes: ${num_classes}
     num_queries: 300
+    # Contrastive denoising (training only): noised copies of the true boxes
+    # as extra queries, positives to reconstruct, negatives to reject.
+    denoising_queries: 200

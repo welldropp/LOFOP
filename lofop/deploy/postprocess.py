@@ -25,7 +25,7 @@ from lofop.ops import batched_nms, class_offset_boxes, decode_dense, soft_nms
 
 __all__ = [
     "Results", "Detections", "postprocess_dense", "select_dense", "select_slots",
-    "postprocess_query",
+    "slot_order", "postprocess_query",
     "assemble_masks", "unletterbox_keypoints", "render_annotations", "as_pil_image",
     "write_new_image",
 ]
@@ -515,16 +515,33 @@ def select_slots(
         score_threshold: Minimum score.
         max_detections: Cap on returned detections; ``<= 0`` keeps all.
     """
+    slots, labels, kept_scores = slot_order(
+        scores, score_threshold=score_threshold, max_detections=max_detections)
+    return Results(
+        boxes=[[float(v) for v in boxes[slot]] for slot in slots],
+        scores=kept_scores,
+        labels=labels,
+    )
+
+
+def slot_order(
+    scores: Sequence[Sequence[float]],
+    *,
+    score_threshold: float = 0.25,
+    max_detections: int = 300,
+) -> tuple[list[int], list[int], list[float]]:
+    """The query slots :func:`select_slots` keeps, in output order.
+
+    Returns ``(slots, labels, scores)``; segmentation graphs use ``slots`` to
+    pick the kept queries' mask coefficients.
+    """
     indices, labels, _ = decode_dense(scores, score_threshold=score_threshold)
     kept_scores = [float(scores[i][label]) for i, label in zip(indices, labels)]
     order = sorted(range(len(indices)), key=lambda k: -kept_scores[k])
     if max_detections > 0:
         order = order[:max_detections]
-    return Results(
-        boxes=[[float(v) for v in boxes[indices[k]]] for k in order],
-        scores=[kept_scores[k] for k in order],
-        labels=[int(labels[k]) for k in order],
-    )
+    return ([int(indices[k]) for k in order], [int(labels[k]) for k in order],
+            [kept_scores[k] for k in order])
 
 
 def _bilinear_matrix(targets: Any, source_size: int, target_extent: int) -> Any:
@@ -611,8 +628,19 @@ def assemble_masks(
     cols = pad_left + _nearest_index(width, new_w)
     weight_y = _bilinear_matrix(rows, proto_h, input_size)
     weight_x = _bilinear_matrix(cols, proto_w, input_size)
-    resized = numpy.einsum("yh,khw,xw->kyx", weight_y, probs.astype(numpy.float32), weight_x)
+    resized = _resample(probs.astype(numpy.float32), weight_y, weight_x)
     return resized > threshold
+
+
+def _resample(maps: Any, weight_y: Any, weight_x: Any) -> Any:
+    """``(K, h, w)`` maps to ``(K, Y, X)``: ``weight_y @ maps @ weight_x.T`` per map.
+
+    Two matrix products, ``O(K * h * X * (w + Y))``; a single three-operand
+    einsum would cost ``O(K * Y * X * h * w)``.
+    """
+    numpy = _numpy("mask assembly")
+    columns = numpy.matmul(maps, weight_x.T)  # (K, h, X)
+    return numpy.matmul(weight_y, columns)  # (K, Y, X)
 
 
 def unletterbox_keypoints(keypoints: Any, letterbox: Any) -> list:
@@ -681,7 +709,7 @@ def postprocess_query(
         mask_h, mask_w = logits_m.shape[-2:]
         weight_y = _bilinear_matrix(numpy.arange(height), mask_h, height)
         weight_x = _bilinear_matrix(numpy.arange(width), mask_w, width)
-        mask_out = numpy.einsum("yh,khw,xw->kyx", weight_y, logits_m, weight_x) > 0
+        mask_out = _resample(logits_m, weight_y, weight_x) > 0
     return Results(
         boxes=picked.tolist(),
         scores=flat[order].astype(float).tolist(),

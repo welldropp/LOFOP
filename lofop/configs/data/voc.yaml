@@ -1,0 +1,26 @@
+# Pascal VOC: train on VOC2007 + VOC2012 trainval, validate on VOC2007 test.
+name: voc
+title: Pascal VOC 2007 + 2012
+description: 16.5k training and 4.9k validation images, 20 object classes.
+homepage: http://host.robots.ox.ac.uk/pascal/VOC/
+license: Images are subject to the Flickr terms of use; see the VOC homepage.
+num_classes: 20
+size_gb: 2.8
+auto_download: false
+base_url: http://host.robots.ox.ac.uk/pascal/VOC/
+files:
+  - path: voc2012/VOCtrainval_11-May-2012.tar
+    splits: [train]
+    size: 1.9 GB
+  - path: voc2007/VOCtrainval_06-Nov-2007.tar
+    splits: [train]
+    size: 439 MB
+  - path: voc2007/VOCtest_06-Nov-2007.tar
+    splits: [val]
+    size: 431 MB
+builder: voc
+classes: [aeroplane, bicycle, bird, boat, bottle, bus, car, cat, chair, cow, diningtable,
+          dog, horse, motorbike, person, pottedplant, sheep, sofa, train, tvmonitor]
+splits:
+  train: {sets: [VOC2007/trainval, VOC2012/trainval], annotations: lofop/train.json, images: VOCdevkit}
+  val: {sets: [VOC2007/test], annotations: lofop/val.json, images: VOCdevkit}

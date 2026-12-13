@@ -30,6 +30,7 @@ ONNX, TensorRT, OpenVINO, LiteRT and TorchScript unchanged.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import torch
 import torch.nn.functional as F
@@ -37,13 +38,18 @@ from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
 from lofop.models.blocks import ConvNormAct, RidgeBlock
+from lofop.models.denoising import (
+    ContrastiveDenoising,
+    DenoisingQueries,
+    drop_unused_denoising_keys,
+)
 from lofop.models.query_detector import LofopQuery
 from lofop.models.query_head import SlateHead, _inverse_sigmoid
 from lofop.registries import BACKBONES, HEADS, MODELS, NECKS
 
 __all__ = [
-    "Attention", "LFDETR", "LumenBlock", "LumenEncoder", "LumenHead", "LumenNet",
-    "box_sine_embedding", "sine_position_2d",
+    "Attention", "DecoderOutputs", "LFDETR", "LumenBlock", "LumenEncoder", "LumenHead",
+    "LumenNet", "box_sine_embedding", "sine_position_2d",
 ]
 
 
@@ -145,12 +151,22 @@ class Attention(nn.Module):
         batch = x.shape[0]
         return x.reshape(batch, -1, self.num_heads, self.head_dim).transpose(1, 2)
 
-    def forward(self, query: Tensor, key: Tensor, value: Tensor) -> Tensor:
+    def forward(self, query: Tensor, key: Tensor, value: Tensor,
+                mask: Tensor | None = None) -> Tensor:
+        """Attend ``query`` to ``key``/``value``.
+
+        ``mask``: optional (Nq, Nk) bool, ``True`` where attention is blocked
+        (every row must leave at least one key open). Used by denoising
+        training only, so exported graphs carry no mask.
+        """
         batch, width = query.shape[0], query.shape[-1]
         q = self._split(self.query(query)) * self.scale
         k = self._split(self.key(key))
         v = self._split(self.value(value))
-        weights = self.dropout(torch.softmax(q @ k.transpose(-2, -1), dim=-1))
+        scores = q @ k.transpose(-2, -1)
+        if mask is not None:
+            scores = scores.masked_fill(mask, float("-inf"))
+        weights = self.dropout(torch.softmax(scores, dim=-1))
         mixed = (weights @ v).transpose(1, 2).reshape(batch, -1, width)
         return self.output(mixed)
 
@@ -390,6 +406,30 @@ class LumenEncoder(nn.Module):
 # ------------------------------------------------------------------------ head
 
 
+@dataclass
+class DecoderOutputs:
+    """Everything :meth:`LumenHead.decode_queries` produces.
+
+    Attributes:
+        class_logits: (B, L + 1, Q, C) -- the selected proposals, then one
+            entry per decoder layer.
+        boxes: (B, L + 1, Q, 4) normalised ``cxcywh``.
+        index: (B, Q) selected token indices.
+        selection_scores: (B, N) per-token selection scores.
+        queries: (B, Q, width) final-layer query features (normalised).
+        denoising_logits: (B, L, D, C) for the denoising queries, when given.
+        denoising_boxes: (B, L, D, 4) for the denoising queries, when given.
+    """
+
+    class_logits: Tensor
+    boxes: Tensor
+    index: Tensor
+    selection_scores: Tensor
+    queries: Tensor
+    denoising_logits: Tensor | None = None
+    denoising_boxes: Tensor | None = None
+
+
 class _DecoderLayer(nn.Module):
     """Query self-attention and cross-attention, both position-aware."""
 
@@ -407,10 +447,10 @@ class _DecoderLayer(nn.Module):
         self.dropout = nn.Dropout(dropout)
 
     def forward(self, queries: Tensor, query_pos: Tensor, memory: Tensor,
-                memory_pos: Tensor) -> Tensor:
+                memory_pos: Tensor, self_mask: Tensor | None = None) -> Tensor:
         normed = self.norm_self(queries)
         attended = self.self_attention(
-            normed + query_pos, normed + query_pos, normed
+            normed + query_pos, normed + query_pos, normed, self_mask
         )
         queries = queries + self.dropout(attended)
 
@@ -452,6 +492,13 @@ class LumenHead(nn.Module):
         dropout: Dropout inside the decoder.
         anchor_scale: Side of a stride-8 anchor, as a fraction of the input;
             it doubles at each coarser level.
+        denoising_queries: Contrastive denoising queries per image during
+            training (positives and negatives; see
+            :mod:`lofop.models.denoising`); 0 disables denoising. Inference
+            and export never use them.
+        denoising_box_noise: Box noise scale of the denoising queries.
+        denoising_label_noise: Probability of a denoising query's class
+            being replaced by a random one.
 
     Forward takes ``[P3, P4, P5]`` and returns ``(class_logits, boxes)``:
     ``(B, L + 1, Q, C)`` logits and ``(B, L + 1, Q, 4)`` normalized
@@ -470,6 +517,9 @@ class LumenHead(nn.Module):
         feedforward: int = 512,
         dropout: float = 0.0,
         anchor_scale: float = 0.05,
+        denoising_queries: int = 0,
+        denoising_box_noise: float = 1.0,
+        denoising_label_noise: float = 0.25,
     ) -> None:
         super().__init__()
         if num_classes < 1:
@@ -509,6 +559,15 @@ class LumenHead(nn.Module):
         for mlp in (self.proposal_box, *self.box_heads):
             nn.init.zeros_(mlp.layers[-1].weight)
             nn.init.zeros_(mlp.layers[-1].bias)
+        self.denoising = (
+            ContrastiveDenoising(num_classes, width, denoising_queries,
+                                 denoising_box_noise, denoising_label_noise)
+            if denoising_queries > 0 else None
+        )
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):  # noqa: ANN001
+        drop_unused_denoising_keys(self, state_dict, prefix)
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     to_corners = staticmethod(SlateHead.to_corners)
     to_normalised = staticmethod(SlateHead.to_normalised)
@@ -561,6 +620,27 @@ class LumenHead(nn.Module):
             :meth:`forward` outputs, the ``(B, Q)`` selected token indices and
             the ``(B, N)`` per-token selection scores they were ranked by.
         """
+        out = self.decode_queries(features, select)
+        return out.class_logits, out.boxes, out.index, out.selection_scores
+
+    def forward_with_denoising(
+        self, features: list[Tensor], denoising: DenoisingQueries
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
+        """Training forward with denoising queries: ``(logits, boxes, dn_logits, dn_boxes)``."""
+        out = self.decode_queries(features, denoising=denoising)
+        return out.class_logits, out.boxes, out.denoising_logits, out.denoising_boxes
+
+    def decode_queries(
+        self, features: list[Tensor], select: Tensor | None = None,
+        denoising: DenoisingQueries | None = None,
+    ) -> DecoderOutputs:
+        """:meth:`decode` plus the final queries' features and any denoising outputs.
+
+        Task heads read per-query predictions (mask coefficients) from
+        ``queries``. With ``denoising``, its queries run through the decoder
+        in front of the selected ones, under its attention mask, and their
+        per-layer outputs come back separately.
+        """
         memory, memory_pos, anchor_logits = self._memory(features)
         width = self.width
 
@@ -584,17 +664,35 @@ class LumenHead(nn.Module):
         class_outputs = [selected_logits]
         box_outputs = [selected_boxes.sigmoid()]
         reference = selected_boxes.detach()
+        count, mask = 0, None
+        if denoising is not None:
+            count, mask = denoising.count, denoising.attention_mask(int(queries.shape[1]))
+            queries = torch.cat([denoising.content, queries], dim=1)
+            reference = torch.cat([denoising.reference, reference], dim=1)
+        dn_classes, dn_boxes = [], []
+        normed = queries
         for layer, class_head, box_head in zip(self.layers, self.class_heads, self.box_heads):
             reference_box = reference.sigmoid()
             query_pos = self.query_pos(box_sine_embedding(reference_box, self.width))
-            queries = layer(queries, query_pos, memory, memory_pos)
+            queries = layer(queries, query_pos, memory, memory_pos, mask)
             normed = self.output_norm(queries)
             refined = reference + box_head(normed)
-            class_outputs.append(class_head(normed))
-            box_outputs.append(refined.sigmoid())
+            logits, boxes = class_head(normed), refined.sigmoid()
+            class_outputs.append(logits[:, count:])
+            box_outputs.append(boxes[:, count:])
+            if count:
+                dn_classes.append(logits[:, :count])
+                dn_boxes.append(boxes[:, :count])
             reference = refined.detach()
-        return (torch.stack(class_outputs, dim=1), torch.stack(box_outputs, dim=1),
-                index, selection_scores)
+        return DecoderOutputs(
+            class_logits=torch.stack(class_outputs, dim=1),
+            boxes=torch.stack(box_outputs, dim=1),
+            index=index,
+            selection_scores=selection_scores,
+            queries=normed[:, count:],
+            denoising_logits=torch.stack(dn_classes, dim=1) if count else None,
+            denoising_boxes=torch.stack(dn_boxes, dim=1) if count else None,
+        )
 
 
 # ----------------------------------------------------------------------- model

@@ -513,9 +513,16 @@ configuration. Measured parameter counts at 80 classes:
 | `lofop-q-n` | LofopQuery | 1.28M | detection | NMS-free slate head |
 | `lofop-q-s` | LofopQuery | 3.84M | detection | NMS-free slate head |
 | `lofop-mbq-n` | LofopQuery | 0.86M | detection | SwiftNet + NMS-free slate head |
+| `lf-detr-seg` | LofopDETRSegment | 2.40M | + masks | **NMS-free** masks, chapter 11 |
+| `lf-detr-s-seg` | LofopDETRSegment | 6.48M | + masks | **NMS-free** masks |
+| `lf-detr-ex-seg` | LofopDETRSegment | 25.13M | + masks | **NMS-free** masks |
+
+Counts are the inference graph. LF-DETR and the `lofop-q-*` slate heads also train a few
+thousand denoising weights (7,776 for `lf-detr-n`, chapter 11), which `num_parameters`
+includes and export leaves out.
 
 Every name accepts its short form (`n`, `seg`, `pos`), the `lofop-n-seg` / `lofop-n-pose`
-spellings, and `lf-detr-*` also `lfdetr-n` or `LF-DETR-n`. `lofop.list_models()` returns
+spellings, and `lf-detr-*` also `lfdetr-n` or `LF-DETR-n` (`lfdetr-seg` for the masks). `lofop.list_models()` returns
 every accepted name, by family.
 
 The detection, seg and pose variants use the v2 architecture (RidgeNetV2 or SwiftNetV2,
@@ -530,7 +537,8 @@ and pose branches add roughly 5&ndash;11% parameters and almost no latency.
 
 **How to choose.** Start at `lofop-s`. Move to `lofop-n` or `lofop-mb-n` if CPU or NPU
 latency binds; move to `lofop-m` or `lofop-ex` if you have GPU budget and accuracy matters
-more than speed. Pick `-seg` or `-pos` when you need masks or keypoints. Pick `lf-detr-*`
+more than speed. Pick `-seg` or `-pos` when you need masks or keypoints, and
+`lf-detr-seg` when you want masks without NMS. Pick `lf-detr-*`
 when you want a transformer detector whose output needs no NMS at all &mdash; crowded
 scenes, a post-processing budget that must not depend on scene density, or a C++ /
 edge deployment that should not carry an NMS step &mdash; and budget more training
@@ -539,7 +547,7 @@ twice the latency of the dense model of similar size.
 
 ```python
 det = Detector("lf-detr-n", num_classes=80)
-print(det.num_parameters)     # 2219136
+print(det.num_parameters)     # 2226912: 2219136 exported plus 7776 training-only
 ```
 
 ### Third-party DETR models: RT-DETR and RF-DETR
@@ -669,6 +677,90 @@ data = load_dataset("coco", "instances.json", image_root="images/")
 print(data)          # Dataset(name=..., categories=80, samples=5000, annotations=36781)
 ```
 
+### The dataset hub: datasets by name
+
+COCO, COCO128, Objects365 and Pascal VOC download, unpack and convert with one call.
+Every split ends up as COCO-format JSON plus an image folder, whatever the original
+format, and any `data=` argument in this book accepts the name instead of paths:
+
+```python
+from lofop import LOFOP
+
+model = LOFOP("lofop-s", num_classes=80)
+model.train(data="coco128", epochs=3)          # 128 images, fetched on first use
+```
+
+| Name | Classes | Download | Fetched by `data="..."` | Splits |
+|---|---:|---:|---|---|
+| `coco128` | 80 | 0.27 GB | yes | train = val (the first 128 train2017 images) |
+| `coco` | 80 | 19.3 GB | no, download first | train2017, val2017 |
+| `voc` | 20 | 2.8 GB | no, download first | train = VOC2007+2012 trainval, val = VOC2007 test |
+| `objects365` | 365 | 712 GB | no, download first | train, val |
+
+`coco128` is a smoke-test set: train and val are the same images, so its mAP says the
+pipeline works, not that the model generalises. LOFOP builds it from the official COCO
+annotations and the per-image COCO URLs. The large datasets are never downloaded as a side
+effect. Naming one that is not on disk raises a `DataError` that tells you the command:
+
+```bash
+lofop dataset download --name coco                  # train and val
+lofop dataset download --name coco --splits val     # 1 GB of images instead of 19 GB
+lofop dataset list                                  # names, sizes, what is prepared
+```
+
+or, from Python:
+
+```python
+from lofop.data import download_dataset
+
+coco = download_dataset("coco", splits=("val",))   # -> PreparedDataset
+val = coco.load("val")                             # a canonical Dataset, chapter 6
+coco.data_spec()                                   # the data: mapping train() reads
+```
+
+```python
+download_dataset(name, root="~/.cache/lofop/datasets", splits=("train", "val"), *,
+                 mirror=None, keep_archives=False, retries=5, force=False)
+    -> PreparedDataset
+```
+
+What the downloader does for you:
+
+- **Resumes.** A file in progress is kept as `<name>.part`. A dropped connection is
+  retried (`retries` times, with backoff) from the byte it stopped at, using HTTP `Range`
+  requests, and running the same command again after Ctrl+C or a crash continues it too.
+  A server that ignores `Range` is detected and the file restarts cleanly.
+- **Reports progress** in the log at most every five seconds: bytes, percent, rate and
+  time left.
+- **Extracts safely.** Zip and tar archives are unpacked with a check that rejects
+  absolute paths and `..`, and tar links are skipped. Archives are deleted once
+  extracted unless `keep_archives=True`.
+- **Converts.** VOC XML becomes COCO JSON with the standard 20-class order. Objects365
+  annotations are re-pointed at the extracted image folders, and images missing from the
+  archives are dropped with a warning instead of failing mid-epoch.
+- **Prepares once.** A finished dataset records its splits in `<root>/<name>/lofop.yaml`,
+  so the second `data="coco"` is instant. `force=True` prepares it again. Downloads are
+  shared, so `coco128` reuses the annotation archive of an earlier `coco` download.
+
+`root` defaults to `~/.cache/lofop/datasets`, or `$LOFOP_DATASETS_DIR` if set. `mirror=`
+replaces the download host, for a local copy or a closer mirror. Before it starts, the
+hub logs the dataset's licence and warns when the disk has less than twice the download
+size free.
+
+Your own datasets register the same way. A dataset is a YAML file like those in
+`lofop/configs/data/` (name, `base_url`, `files` with the splits that need each, a
+`builder`: `coco`, `coco_subset`, `voc` or `objects365`, and where each split's
+annotations and images end up):
+
+```python
+from lofop.data import DATASETS
+
+DATASETS.register("my-data.yaml")          # or a mapping, or a DatasetSpec
+DATASETS.names()                           # ['coco', 'coco128', 'my-data', ...]
+```
+
+The hub uses the standard library and PyYAML only, so it runs without PyTorch.
+
 ### The canonical model
 
 ```python
@@ -745,6 +837,11 @@ training config file works too. It can also be a canonical `Dataset`. When the m
 still has placeholder class names, it adopts the dataset's, so predictions and
 checkpoints carry real names. A dataset with more classes than the model predicts is
 rejected up front with a `ModelError`, instead of failing mid-epoch.
+
+`data` can also name a hub dataset (chapter 6): `data="coco128"`, `data="coco"`. In a
+config file, `data: {dataset: coco, image_size: 640}` resolves the dataset and keeps your
+other keys. When train and val images live in different folders, as in COCO, give
+`train_image_root` and `val_image_root` instead of one `image_root`.
 
 The explicit form, as in earlier releases, still works:
 
@@ -834,11 +931,13 @@ Before a long run, look at what the network will actually see:
 ```python
 path = det.preview_batch("coco", "train.json", image_root="images/", batch_size=8)
 # runs/preview/batch_preview.png
+det.preview_batch(data="coco128")                  # a hub dataset or data: mapping
 ```
 
 ```python
 preview_batch(data_format="coco", source=None, image_root="", batch_size=4,
-              strong_augment=True, output_path="runs/preview/batch_preview.png") -> Path
+              strong_augment=True, output_path="runs/preview/batch_preview.png",
+              *, data=None, split="train") -> Path
 ```
 
 `preview_batch` builds the same `DetectionTorchDataset` that `train()` would, with this
@@ -904,7 +1003,9 @@ mAP@50 0.92, best F1 0.90.
 ## 8. Evaluation and benchmarking
 
 ```python
-metrics = det.evaluate(val_data, batch_size=8)
+metrics = det.evaluate(val_data, batch_size=8)     # a Dataset
+metrics = det.evaluate("coco")                     # a hub dataset's val split
+metrics = det.evaluate("data.yaml", split="val")   # a data: spec, as for train()
 
 metrics.map50            # mAP at IoU 0.50
 metrics.map50_95         # COCO primary metric
@@ -973,6 +1074,9 @@ the per-location mask `coefficients` and the shared `prototypes`, and
 same bilinear upsampling, box crop and threshold as `predict`. Measured on one model,
 PyTorch and the ONNX runtime returned the same 22 detections with no mask pixel
 disagreeing.
+
+For masks without NMS, `lf-detr-seg` puts the same prototype masks on LF-DETR's query
+slots (chapter 11).
 
 ## 10. Pose estimation
 
@@ -1066,6 +1170,67 @@ The variants differ only in widths and depths:
 | queries | 300 | 300 | 300 |
 | parameters (80 classes) | 2.22M | 6.16M | 23.86M |
 
+### NMS-free segmentation: `lf-detr-seg`
+
+`lf-detr-seg`, `lf-detr-s-seg` and `lf-detr-ex-seg` (`LofopDETRSegment`) add instance
+masks to LF-DETR without giving up the one-box-per-object output:
+
+```python
+model = LOFOP("lf-detr-seg", num_classes=80)
+model.train(data="coco", epochs=300)        # reads COCO polygons, like chapter 9
+
+hit = model.predict("street.jpg")[0]
+hit.masks.shape                             # (K, H, W) bool, original image size
+model.export("lf-detr-seg.onnx", nms_free=True)
+```
+
+A `StencilHead` builds the shared prototype masks from the finest pyramid level (16 for
+`n`/`s`, 32 for `ex`), as in the dense `-seg` models. Instead of a coefficient per
+pyramid location, a two-layer MLP on each final decoder query predicts that slot's
+coefficients, so a mask belongs to a slot exactly as its box does. Training adds a mask
+loss on the slots the set matcher assigned to objects: binary cross-entropy inside the
+ground-truth box, normalised by box area (`mask_weight` 2.0).
+
+The exported graph has five outputs, `boxes`, `scores`, `query_index`, `coefficients`
+and `prototypes`, and its contract says `task: segment`, `output_format: query`.
+`LOFOP("lf-detr-seg.onnx")` assembles the masks without PyTorch; in the parity test,
+PyTorch and the runtime disagreed on 7.6e-6 of mask pixels. The C++ SDK reads the boxes
+and scores.
+
+### Contrastive denoising
+
+Set-prediction models learn slowly partly because the matcher reassigns objects between
+slots early in training, so a slot's target keeps changing. LF-DETR and the `lofop-q-*`
+slate heads therefore train with **contrastive denoising** queries:
+
+- Each batch adds groups of noised copies of the ground truth to the decoder input.
+  In each group, **positive** copies have their corners moved by less than half the
+  box size and learn to return the true box and class. **Negative** copies are moved
+  further and learn to predict "no object". A quarter of the copies also get a random
+  label.
+- These queries need no matching: each knows its object. That gives the decoder a
+  stable target from the first step, and the negatives teach it to reject near-misses
+  that would otherwise become duplicates.
+- An attention mask keeps the matching queries from seeing the noised ones, and the
+  groups from seeing each other, so nothing leaks from the ground truth.
+- The loss dict gains `dn_cls`, `dn_box` and `dn_giou`, with the same weights as the
+  matched losses.
+
+It is on in the shipped configs: 200 denoising queries for LF-DETR's `LumenHead` and
+100 for the slate heads. Change it in the head config:
+
+```yaml
+head:
+  type: head/LumenHead
+  denoising_queries: 200        # 0 turns it off
+  denoising_box_noise: 1.0      # corner noise, as a fraction of half the box size
+  denoising_label_noise: 0.25   # share of copies with a random label
+```
+
+It only changes training. `predict`, `export` and both runtimes never build denoising
+queries, the exported graph is unchanged, and checkpoints from before this release load
+as they are.
+
 ### Why you would choose it
 
 - **Post-processing cost stops depending on scene density.** Greedy NMS is quadratic in
@@ -1080,8 +1245,8 @@ The variants differ only in widths and depths:
 
 ### Why you might not
 
-- **Slower convergence.** Set-prediction models need more epochs than dense heads.
-  Budget for it.
+- **Slower convergence.** Set-prediction models need more epochs than dense heads,
+  even with contrastive denoising. Budget for it.
 - **Higher CPU latency.** On CPU, `lf-detr-n` measured 130 ms against 57 ms for
   `lofop-n` at 640 px (chapter 5).
 - **The slot count caps detections per image.** 300 queries is ample for ordinary
@@ -1311,7 +1476,8 @@ det.export("model.torchscript")                           # TorchScript for LibT
 The signature is `export(path=None, *, format=None, half=None, int8=None, dynamic=None,
 config=None, **kwargs)`. The format comes from `format=`, else `config.format`, else the
 path suffix, else ONNX. `ExportConfig` holds the same options as a typed dataclass
-(`format`, `half`, `int8`, `dynamic`, `image_size`, `opset`, `verify`, `extra`);
+(`format`, `half`, `int8`, `dynamic`, `image_size`, `opset`, `verify`, `nms_free`,
+`extra`);
 explicit arguments override its fields. The earlier keywords still work: `fp16=True`
 means `half=True`, and `opset`, `verify`, `image_size`, `tolerance`, `workspace` and so
 on pass through.
@@ -1326,6 +1492,17 @@ on pass through.
 
 An option the format cannot honour raises `LofopError` before any work starts, and the
 error lists the formats that can. ONNX FP16/INT8 conversion is not built in yet.
+
+`nms_free=True` makes the NMS-free requirement explicit: the export goes ahead only for a
+model whose graph needs no NMS (`lf-detr-*`, `lf-detr-*-seg`, `lofop-q-*`, RT-DETR,
+RF-DETR), and a dense model raises `LofopError` naming the models that qualify. Use it in
+a deployment script that must never ship an NMS step. `nms_free=False` asserts the
+opposite. Left out, the graph is whatever the model is.
+
+```python
+LOFOP("lf-detr-s-seg").export("model.onnx", nms_free=True)   # ok
+LOFOP("lofop-s").export("model.onnx", nms_free=True)         # LofopError
+```
 
 Every model exports: dense detection, segmentation and pose, LF-DETR and the
 `lofop-q-*` variants, and the RT-DETR / RF-DETR models of chapter 5.
@@ -1840,6 +2017,8 @@ lofop dataset convert  --from coco --source instances.json --to yolo --target ou
 lofop dataset validate --format yolo --source out/           # exit 1 on errors
 lofop dataset stats    --format coco --source instances.json -o stats.md
 lofop dataset show     --format coco --source instances.json -o vis/ --limit 10
+lofop dataset list                                           # the hub's datasets
+lofop dataset download --name coco --splits val --root /data/datasets
 
 lofop train    --config configs/train/example.yaml
 lofop train    --config configs/train/example.yaml --resume
@@ -1850,6 +2029,7 @@ lofop predict  --model lofop-s --source images/ clip.mp4 --conf 0.4 --classes pe
 lofop predict  --model model.onnx --source rtsp://cam/stream --vid-stride 3 --show
 lofop predict  --model best.pt --source 0 --show            # webcam 0; q or Esc quits
 lofop evaluate --config n --checkpoint best.pt --format coco --source val.json
+lofop evaluate --config n --checkpoint best.pt --data coco          # hub val split
 
 lofop benchmark --config lofop/configs/lofop-detect/n.yaml --results-dir results/
 lofop export    --config lofop/configs/lofop-detect/n.yaml --checkpoint best.pt -o model.onnx
@@ -1868,6 +2048,12 @@ once. Results print as they arrive, so a camera or stream runs until `q`/`Esc` (
 `--json` for one JSON document, or `-o file.json` to write it. `--checkpoint` and
 `--num-classes` apply to PyTorch models only. With an `.onnx` model they are refused, and
 the command runs without PyTorch installed.
+
+`lofop dataset download` takes `--name`, `--splits` (default `train val`), `--root`,
+`--mirror`, `--keep-archives`, `--retries` and `--force`. Run it again after an
+interruption and it continues where it stopped. `lofop train` reads hub names in a
+config's `data:` (`data: coco128` or `data: {dataset: coco}`), and `lofop evaluate
+--data` takes a hub name or a data YAML, with `--split` (default `val`).
 
 The dataset commands need no PyTorch, so they run on an edge box or in CI.
 
@@ -2036,14 +2222,15 @@ Detector.load(path, **kwargs) -> Detector
 .names -> dict[int, str]
 .summary(input_size=None, depth=2) -> str
 .preview_batch(data_format="coco", source=None, image_root="", batch_size=4,
-               strong_augment=True, output_path="runs/preview/batch_preview.png") -> Path
+               strong_augment=True, output_path="runs/preview/batch_preview.png",
+               *, data=None, split="train") -> Path
 .track(source, *, conf=None, score_threshold=0.1, strong_threshold=0.5,
        weak_threshold=0.1, max_cost=0.8, grace_frames=30, confirm_after=3,
        class_aware=True, tracker=None, show=False, classes=None, vid_stride=1)
        -> Iterator[Results]
 .to(device) / .cuda(index=None) / .cpu() / .half() / .float() / .eval() -> Detector
 .train(config: TrainConfig | None = None, /, **kwargs)   # TrainConfig fields or aliases
-.evaluate(val_data, *, batch_size=8) -> DetectionMetrics
+.evaluate(val_data, *, batch_size=8, split="val") -> DetectionMetrics
 .export(path=None, *, format=None, half=None, int8=None, dynamic=None,
         config: ExportConfig | None = None, **kwargs) -> Path
 .save(path) -> Path
@@ -2052,7 +2239,7 @@ Detector.load(path, **kwargs) -> Detector
 TrainConfig(data=None, epochs=100, batch_size=16, image_size=None, lr=0.01, ...,
             extra={})                 # aliases: imgsz, batch, project
 ExportConfig(format="onnx", half=False, int8=False, dynamic=False, image_size=None,
-             opset=18, verify=True, extra={})
+             opset=18, verify=True, nms_free=None, extra={})
 .optimize() -> Detector
 .num_parameters -> int
 ```
@@ -2062,7 +2249,20 @@ ExportConfig(format="onnx", half=False, int8=False, dynamic=False, image_size=No
 `Dataset`, `Sample`, `BoxAnnotation`, `Category`, `load_dataset`, `save_dataset`,
 `convert_dataset`, `get_adapter`, `FORMATS`, `DatasetAdapter`, `validate_dataset`,
 `ValidationReport`, `Issue`, `Severity`, `compute_stats`, `DatasetStats`, `draw_boxes`,
-`draw_masks`, `draw_keypoints`, `tile_images`, `render_sample`, `visualize_dataset`
+`draw_masks`, `draw_keypoints`, `tile_images`, `render_sample`, `visualize_dataset`;
+the dataset hub: `DATASETS`, `DatasetSpec`, `PreparedDataset`, `download_dataset`,
+`resolve_dataset`, `expand_data`, `extract_archive` (and in `lofop.data.hub`:
+`DatasetRegistry`, `DatasetFile`, `SplitFiles`, `download_file`, `prepared_dataset`,
+`dataset_root`, `DEFAULT_ROOT`)
+
+```python
+download_dataset(name, root=None, splits=("train", "val"), *, mirror=None,
+                 keep_archives=False, retries=5, force=False) -> PreparedDataset
+resolve_dataset(name, root=None, splits=("train", "val"), *, download=None)
+    -> PreparedDataset                     # downloads only auto_download sets unless asked
+PreparedDataset.load(split="train") -> Dataset
+PreparedDataset.data_spec() -> dict        # the data: mapping train() reads
+```
 
 ### lofop.models
 
@@ -2070,8 +2270,10 @@ ExportConfig(format="onnx", half=False, int8=False, dynamic=False, image_size=No
 `DeltaFusionV2`, `ApexHead`, `StencilHead`, `VertexHead`, `SlateHead`, `LofopDetect`,
 `LofopSegment`, `LofopPose`, `LofopQuery`, `DynamicTopKAssigner`, `PivotMatcher`,
 `sigmoid_focal_loss`, `giou_loss`, `ciou_loss`, `dfl_loss`, `pairwise_iou`; LF-DETR:
-`LumenNet`, `LumenEncoder`, `LumenHead`, `LFDETR` (and in `lofop.models.lf_detr`:
-`LumenBlock`, `Attention`, `sine_position_2d`, `box_sine_embedding`)
+`LumenNet`, `LumenEncoder`, `LumenHead`, `LFDETR`, `LofopDETRSegment` (and in
+`lofop.models.lf_detr`: `LumenBlock`, `Attention`, `DecoderOutputs`, `sine_position_2d`,
+`box_sine_embedding`); contrastive denoising in `lofop.models.denoising`:
+`ContrastiveDenoising`, `DenoisingQueries`
 
 ### lofop.training
 
@@ -2108,7 +2310,8 @@ ExportConfig(format="onnx", half=False, int8=False, dynamic=False, image_size=No
 `TorchScriptExporter`; `prepare_export` resolves format and options).
 `lofop.deploy.onnx_export`: `ExportModule`, `DenseExportWrapper`, `QueryExportWrapper`,
 `as_export_module`, `verify_onnx`. `lofop.deploy.postprocess`: `select_dense`,
-`select_slots`, `postprocess_query`, `assemble_masks`, `unletterbox_keypoints`.
+`select_slots`, `slot_order`, `postprocess_query`, `assemble_masks`,
+`unletterbox_keypoints`.
 
 ### lofop.runtime
 
@@ -2154,9 +2357,14 @@ Stated plainly, so you can plan around it:
   exporters are tested against stand-ins in CI, not on device. RT-DETR exports are
   verified on randomly initialised models only (the test machine cannot download the
   pretrained weights).
-- **The C++ SDK reads boxes only** from segmentation and pose graphs, and refuses the
+- **The C++ SDK reads boxes only** from segmentation (including `lf-detr-seg`) and
+  pose graphs, and refuses the
   stretch-preprocessed RT-DETR / RF-DETR exports at load time with a clear error. It
   does decode LF-DETR.
+- **Dataset hub downloads are tested against a local server**, not the real hosts:
+  CI checks resume, retries, extraction and conversion, but the COCO, VOC and
+  Objects365 URLs have not been fetched from CI. `mirror=` points at another host if
+  one moves.
 - **Pose flip augmentation disabled**, pending left/right keypoint pair mapping.
 - **`strong_augment` unsupported** for segmentation and pose.
 - **CUDA ops tier and the DDP training path** are implemented and guarded but have not

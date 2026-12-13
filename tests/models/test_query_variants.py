@@ -156,7 +156,7 @@ class TestLofopQuery:
         model = build(name)
         assert isinstance(model, LofopQuery)
         losses = model.compute_losses(torch.rand(2, 3, 128, 128), sample_targets())
-        assert set(losses) == {"cls", "box", "giou", "total"}
+        assert set(losses) == {"cls", "box", "giou", "dn_cls", "dn_box", "dn_giou", "total"}
         losses["total"].backward()
         model.eval()
         with torch.no_grad():
