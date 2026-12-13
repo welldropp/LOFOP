@@ -129,6 +129,7 @@ for result in det.predict("clip.mp4", stream=True):      # generator, one frame 
 ```python
 det.preview_batch("coco", "train.json", image_root="images/", batch_size=8)
 # -> Path("runs/preview/batch_preview.png")
+det.preview_batch(data="coco128", split="train")    # a hub dataset or data: mapping
 ```
 
 Validates the dataset (logging a warning that lists any issues), builds the training
@@ -148,8 +149,23 @@ from lofop.sdk import TrainConfig
 det.train(TrainConfig(data=my_dataset, epochs=50, grad_accum_steps=2))
 ```
 
-`data` is a `Dataset`, or a `data:` mapping / YAML (`format`, `train_source`, `val_source`,
-`image_root`, `image_size`, `strong_augment`). The earlier two ways still work:
+`data` is a `Dataset`, a `data:` mapping / YAML (`format`, `train_source`, `val_source`,
+`image_root` or per-split `train_image_root` / `val_image_root`, `image_size`,
+`strong_augment`), or a dataset-hub name:
+
+```python
+det.train(data="coco128", epochs=3)            # downloads 270 MB on first use
+det.train(data="coco", epochs=300)             # after: lofop dataset download --name coco
+det.train(data={"dataset": "voc", "image_size": 512}, epochs=100)
+```
+
+The hub (`lofop.data.hub`, torch-free) knows `coco`, `coco128`, `voc` and `objects365`.
+`download_dataset(name, root="~/.cache/lofop/datasets", splits=("train", "val"))`
+downloads with HTTP range resume and retries, extracts safely and converts every split to
+COCO JSON. Only `coco128` downloads implicitly; naming a large dataset that is not on disk
+raises a `DataError` with the download command. See SDK_BOOK chapter 6.
+
+The earlier two ways still work:
 
 ```python
 # 1. From annotation files on disk (COCO / YOLO / VOC):
@@ -174,6 +190,8 @@ returns, so `predict()` immediately uses the best result. Returns `DetectionMetr
 
 ```python
 metrics = det.evaluate(val_dataset)     # canonical dataset in, COCO protocol out
+metrics = det.evaluate("coco")          # a hub dataset's val split (split="val")
+metrics = det.evaluate("data.yaml")     # a data: spec, as for train()
 print(metrics.map50, metrics.map50_95, metrics.precision, metrics.recall)
 ```
 
@@ -184,6 +202,7 @@ det.export("model.onnx")                       # ONNX, verified via onnxruntime
 det.export("model.engine", half=True)          # TensorRT FP16 (suffix picks the format)
 det.export(format="onnx", dynamic=True)        # -> runs/export/model.onnx
 det.export("m.onnx", opset=18, verify=False)   # kwargs pass to the deploy layer
+det.export("m.onnx", nms_free=True)            # require an NMS-free graph (LF-DETR, ...)
 ```
 
 Formats are `Exporter` classes in the `lofop.registries.EXPORTERS` registry (`onnx`,
@@ -193,7 +212,8 @@ honour (`half`/`int8` for ONNX, `dynamic` for TensorRT) raise an error naming th
 that can. Exports store the class names, image size, task and output contract, which
 `LOFOP("model.onnx")` reads back. The exported graph contains network + box decoding;
 finish inference torch-free with `lofop.deploy.postprocess_dense` for dense models or
-`lofop.deploy.postprocess.select_slots` for NMS-free ones (LF-DETR, `lofop-q-*`), see
+`lofop.deploy.postprocess.select_slots` for NMS-free ones (LF-DETR, `lf-detr-seg`,
+`lofop-q-*`). `nms_free=True` fails with a `LofopError` for a dense model; see
 [docs/deploy.md](deploy.md).
 
 ## Weights: `save()` / `checkpoint=`

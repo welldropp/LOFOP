@@ -1,0 +1,24 @@
+# COCO 2017 object detection, from the official COCO servers.
+name: coco
+title: COCO 2017
+description: 118k training and 5k validation images, 80 object classes, boxes and polygons.
+homepage: https://cocodataset.org
+license: Annotations CC BY 4.0; images are subject to the Flickr terms of use.
+num_classes: 80
+size_gb: 19.3
+auto_download: false
+base_url: http://images.cocodataset.org/
+files:
+  - path: annotations/annotations_trainval2017.zip
+    splits: [train, val]
+    size: 241 MB
+  - path: zips/train2017.zip
+    splits: [train]
+    size: 18 GB
+  - path: zips/val2017.zip
+    splits: [val]
+    size: 778 MB
+builder: coco
+splits:
+  train: {annotations: annotations/instances_train2017.json, images: train2017}
+  val: {annotations: annotations/instances_val2017.json, images: val2017}

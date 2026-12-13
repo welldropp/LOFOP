@@ -39,7 +39,7 @@ from lofop.deploy.postprocess import (
     assemble_masks,
     postprocess_query,
     select_dense,
-    select_slots,
+    slot_order,
     unletterbox_keypoints,
 )
 from lofop.ops import backend as ops_backend
@@ -181,7 +181,8 @@ class Detector:
             elif role in outputs:
                 roles[role] = role
         needed = {"segment": ("coefficients", "prototypes"), "pose": ("keypoints",)}
-        if self.output_format == "dense":
+        letterboxed = (self.preprocess.get("resize", "letterbox") == "letterbox")
+        if self.output_format == "dense" or letterboxed:
             missing = [r for r in needed.get(self.task, ()) if r not in roles]
             if missing:
                 raise LofopError(
@@ -339,18 +340,29 @@ class Detector:
         self, outputs: dict[str, Any], image: Image, meta: Any, threshold: float
     ) -> Results:
         if self.preprocess.get("resize", "letterbox") == "letterbox":
-            # LOFOP's own NMS-free graphs (LF-DETR, lofop-q-*): one box per
-            # slot in letterboxed pixels; threshold, sort, map back.
-            detections = select_slots(
-                outputs["boxes"][0], outputs["scores"][0],
-                score_threshold=threshold, max_detections=self.max_detections,
+            # LOFOP's own NMS-free graphs (LF-DETR and its -seg variants,
+            # lofop-q-*): one box per slot in letterboxed pixels; threshold,
+            # sort, map back.
+            boxes = outputs["boxes"][0]
+            slots, labels, scores = slot_order(
+                outputs["scores"][0], score_threshold=threshold,
+                max_detections=self.max_detections,
             )
-            mapped = unletterbox_boxes(detections.boxes, meta)
+            kept_boxes = [[float(v) for v in boxes[slot]] for slot in slots]
+            mapped = unletterbox_boxes(kept_boxes, meta)
             keep = nonempty_boxes(mapped)
+            masks = None
+            if self.task == "segment":
+                masks = assemble_masks(
+                    outputs["coefficients"][0][slots], outputs["prototypes"][0],
+                    kept_boxes, input_size=self.image_size, letterbox=meta,
+                    threshold=float(self.metadata.get("mask_threshold", 0.5)),
+                )[keep]
             return Results(
                 boxes=[[float(v) for v in mapped[i]] for i in keep],
-                scores=[float(detections.scores[i]) for i in keep],
-                labels=[int(detections.labels[i]) for i in keep],
+                scores=[float(scores[i]) for i in keep],
+                labels=[int(labels[i]) for i in keep],
+                masks=masks,
             )
         return postprocess_query(
             outputs["boxes"][0], outputs["scores"][0],

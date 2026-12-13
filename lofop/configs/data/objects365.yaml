@@ -1,0 +1,31 @@
+# Objects365 v2, from the dataset's official download host.
+name: objects365
+title: Objects365 v2
+description: About 1.7M training and 80k validation images, 365 object classes.
+homepage: https://www.objects365.org
+license: See the terms of use on the Objects365 homepage before downloading.
+num_classes: 365
+size_gb: 712
+auto_download: false
+base_url: https://dorc.ks3-cn-beijing.ksyun.com/data-set/2020Objects365%E6%95%B0%E6%8D%AE%E9%9B%86/
+files:
+  - path: train/zhiyuan_objv2_train.tar.gz
+    splits: [train]
+  - path: train/patch{i}.tar.gz
+    range: [0, 50]
+    splits: [train]
+    extract_to: images/train
+  - path: val/zhiyuan_objv2_val.json
+    splits: [val]
+  - path: val/images/v1/patch{i}.tar.gz
+    range: [0, 15]
+    splits: [val]
+    extract_to: images/val
+  - path: val/images/v2/patch{i}.tar.gz
+    range: [16, 43]
+    splits: [val]
+    extract_to: images/val
+builder: objects365
+splits:
+  train: {source: zhiyuan_objv2_train.json, annotations: lofop/train.json, images: images/train}
+  val: {source: zhiyuan_objv2_val.json, annotations: lofop/val.json, images: images/val}

@@ -249,15 +249,52 @@ def _is_checkpoint_path(model: Any) -> bool:
     return Path(str(model)).is_file() or native_variant(model) is None
 
 
-def _data_spec(data: Any) -> Config:
-    """A ``data:`` mapping from a mapping, a data YAML, or a training config YAML."""
+def _hub_name(data: Any) -> str | None:
+    """``data`` as a dataset-hub name (``"coco128"``), when it is one and not a file."""
+    from lofop.data.hub import DATASETS
+
+    if isinstance(data, str) and not Path(data).exists() and data in DATASETS:
+        return data
+    return None
+
+
+def _data_spec(data: Any, splits: tuple[str, ...] = ("train", "val")) -> Config:
+    """A ``data:`` mapping from a hub name, a mapping, a data YAML, or a training config.
+
+    A dataset-hub name resolves to its prepared copy; small datasets
+    (``coco128``) download on first use, large ones must be downloaded first
+    (see :func:`lofop.data.resolve_dataset`).
+    """
+    from lofop.data.hub import expand_data
+
+    if _hub_name(data) is not None:
+        return Config(expand_data(data, splits))
     if isinstance(data, (str, Path)):
         spec = Config.load(Path(data))
     else:
         spec = data if isinstance(data, Config) else Config(dict(data))
-    if "data" in spec and isinstance(spec.get("data"), Config):
-        spec = spec.data
+    nested = spec.get("data") if "data" in spec else None
+    if isinstance(nested, Config):
+        spec = nested
+    elif isinstance(nested, str):  # ``data: coco128`` in a training config
+        return _data_spec(nested, splits)
+    if "dataset" in spec:  # ``{"dataset": "coco", "image_size": 640}``
+        spec = Config(expand_data(spec.to_dict(), splits))
     return spec
+
+
+def _load_split(data: Any, split: str) -> Dataset:
+    """One split of ``data`` (a hub name or a ``data:`` mapping / YAML) as a Dataset."""
+    from lofop.data import load_dataset
+
+    spec = _data_spec(data, splits=(split,))
+    source = spec.get(f"{split}_source", spec.get(split))
+    if not source:
+        raise LofopError(f"The data has no {split!r} split",
+                         context={"keys": sorted(spec.to_dict())})
+    root = spec.get(f"{split}_image_root") or spec.get("image_root")
+    return load_dataset(spec.get("format", "coco"), source,
+                        **({"image_root": root} if root else {}))
 
 
 def _dataset_class_names(torch_ds: Any, dataset: Dataset) -> list[str]:
@@ -495,9 +532,12 @@ class Detector(LOFOP):
             det.train(data="data.yaml", epochs=100, imgsz=640)
             det.train(TrainConfig(data=dataset, epochs=50), lr=0.02)
 
-        Data comes from ``data`` (a :class:`~lofop.data.Dataset`, or a
-        ``data:`` mapping / YAML: ``format``, ``train_source``,
-        ``val_source``, ``image_root``), or, as before, from
+        Data comes from ``data``: a dataset-hub name (``"coco128"``,
+        ``"coco"``, ``"voc"``, ``"objects365"``; see
+        :func:`lofop.data.download_dataset`), a :class:`~lofop.data.Dataset`,
+        or a ``data:`` mapping / YAML (``format``, ``train_source``,
+        ``val_source``, ``image_root``, or per split ``train_image_root`` /
+        ``val_image_root``), or, as before, from
         ``train_data``/``val_data`` or ``data_format`` + ``train_source``.
         When the detector still has placeholder class names it adopts the
         dataset's, so predictions and saved checkpoints carry real names.
@@ -525,6 +565,7 @@ class Detector(LOFOP):
         train_data, val_data = cfg.train_data, cfg.val_data
         data_format, train_source, val_source = cfg.data_format, cfg.train_source, cfg.val_source
         image_root, strong_augment = cfg.image_root, cfg.strong_augment
+        train_root = val_root = None
         image_size = cfg.image_size
         if isinstance(cfg.data, Dataset):
             train_data = cfg.data
@@ -534,6 +575,8 @@ class Detector(LOFOP):
             train_source = spec.get("train_source", spec.get("train", train_source))
             val_source = spec.get("val_source", spec.get("val", val_source))
             image_root = spec.get("image_root", image_root)
+            train_root = spec.get("train_image_root")
+            val_root = spec.get("val_image_root")
             image_size = image_size or spec.get("image_size")
             if strong_augment is None:
                 strong_augment = spec.get("strong_augment")
@@ -543,10 +586,13 @@ class Detector(LOFOP):
                     "Provide data (a Dataset or a data YAML/mapping), train_data, "
                     "or data_format + train_source",
                 )
-            load_kwargs = {"image_root": image_root} if image_root else {}
-            train_data = load_dataset(data_format, train_source, **load_kwargs)
+            def roots(split_root: Any) -> dict[str, Any]:
+                chosen = split_root or image_root
+                return {"image_root": chosen} if chosen else {}
+
+            train_data = load_dataset(data_format, train_source, **roots(train_root))
             if val_source:
-                val_data = load_dataset(data_format, val_source, **load_kwargs)
+                val_data = load_dataset(data_format, val_source, **roots(val_root))
         if image_size:
             self.image_size = int(image_size)
         extras = self._task_extras()
@@ -601,10 +647,10 @@ class Detector(LOFOP):
         Task variants pull their extra supervision from the same canonical
         dataset: segmentation rasterizes polygons, pose scales keypoints.
         """
-        from lofop.models import LofopPose, LofopSegment
+        from lofop.models import LofopDETRSegment, LofopPose, LofopSegment
 
         return {
-            "include_masks": isinstance(self.model, LofopSegment),
+            "include_masks": isinstance(self.model, (LofopSegment, LofopDETRSegment)),
             "include_keypoints": isinstance(self.model, LofopPose),
         }
 
@@ -616,6 +662,9 @@ class Detector(LOFOP):
         batch_size: int = 4,
         strong_augment: bool = True,
         output_path: str | Path = "runs/preview/batch_preview.png",
+        *,
+        data: Any = None,
+        split: str = "train",
     ) -> Path:
         """Render one augmented training batch, with its targets, to an image grid.
 
@@ -641,6 +690,10 @@ class Detector(LOFOP):
                 segmentation and pose models support only the default recipe.
             output_path: Where the grid image is written; parent directories
                 are created and an existing file at this path is replaced.
+            data: Instead of ``data_format`` + ``source``: a dataset-hub name
+                (``"coco128"``) or a ``data:`` mapping / YAML, as for
+                :meth:`train`. A hub name in ``source`` works too.
+            split: The split of ``data`` to preview.
 
         Returns:
             The path of the written image.
@@ -653,6 +706,10 @@ class Detector(LOFOP):
 
         if batch_size < 1:
             raise LofopError("batch_size must be >= 1", context={"batch_size": batch_size})
+        if data is None and _hub_name(source) is not None:
+            data, source = source, None
+        if data is not None:
+            source = _load_split(data, split)
         if isinstance(source, Dataset):
             dataset = source
         elif source is None:
@@ -703,8 +760,12 @@ class Detector(LOFOP):
         logger.info("Saved a %d-image batch preview to %s", len(tiles), path)
         return path
 
-    def evaluate(self, val_data: Dataset, *, batch_size: int = 8):
+    def evaluate(self, val_data: Any, *, batch_size: int = 8, split: str = "val"):
         """COCO-protocol evaluation on a canonical dataset.
+
+        ``val_data`` is a :class:`~lofop.data.Dataset`, a dataset-hub name
+        (``"coco"`` evaluates on its ``val`` split; see ``split``) or a
+        ``data:`` mapping / YAML, as for :meth:`train`.
 
         Returns:
             :class:`~lofop.training.DetectionMetrics` (``map50``,
@@ -719,6 +780,8 @@ class Detector(LOFOP):
         )
         from lofop.training.torch_data import detection_collate
 
+        if not isinstance(val_data, Dataset):
+            val_data = _load_split(val_data, split)
         loader = DataLoader(
             DetectionTorchDataset(val_data, image_size=self.image_size),
             batch_size=batch_size, collate_fn=detection_collate,
@@ -759,8 +822,10 @@ class Detector(LOFOP):
             dynamic: Symbolic batch/height/width axes (ONNX, OpenVINO).
             config: An :class:`ExportConfig`; the arguments above override
                 its fields.
-            **kwargs: ``image_size``, ``opset`` and ``verify`` set the config
-                fields; ``fp16`` is an alias of ``half``; anything else goes
+            **kwargs: ``image_size``, ``opset``, ``verify`` and ``nms_free``
+                set the config fields (``nms_free=True`` insists on an
+                NMS-free graph: LF-DETR and its ``-seg`` variants,
+                ``lofop-q-*``); ``fp16`` is an alias of ``half``; anything else goes
                 to the exporter (``tolerance``, ``calibration_inputs``,
                 ``workspace``, ...).
 
@@ -775,7 +840,8 @@ class Detector(LOFOP):
         """
         exporter, cfg, target = prepare_export(
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
-            default_image_size=self.image_size, **kwargs,
+            default_image_size=self.image_size,
+            nms_free_graph=isinstance(self.model, LofopQuery), **kwargs,
         )
         # Export from float32 weights on the CPU whatever this detector runs
         # at; half=True asks the exporter for FP16 where the format has it.

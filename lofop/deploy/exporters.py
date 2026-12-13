@@ -70,6 +70,12 @@ class ExportConfig:
         image_size: Input resolution; defaults to the detector's.
         opset: ONNX opset for ONNX-based formats.
         verify: Check the exported model numerically against PyTorch.
+        nms_free: ``True`` requires an NMS-free graph (LF-DETR, ``lofop-q-*``,
+            RT-DETR, RF-DETR): one box per query slot that a runtime only
+            thresholds and sorts, marked ``output_format: query``. ``False``
+            requires a dense graph that needs NMS. ``None`` (default) exports
+            whichever the model is. A request the model cannot meet raises
+            :class:`LofopError` naming the models that can.
         extra: Format-specific options passed through to the exporter.
     """
 
@@ -80,6 +86,7 @@ class ExportConfig:
     image_size: int | None = None
     opset: int = 18
     verify: bool = True
+    nms_free: bool | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -309,6 +316,7 @@ def prepare_export(
     dynamic: bool | None = None,
     config: ExportConfig | None = None,
     default_image_size: int | None = None,
+    nms_free_graph: bool | None = None,
     **kwargs: Any,
 ) -> tuple[Exporter, ExportConfig, Path]:
     """Resolve ``export()`` arguments into ``(exporter, config, target path)``.
@@ -318,12 +326,15 @@ def prepare_export(
     config fields, ``fp16`` aliases ``half``, and anything else goes to the
     exporter through ``config.extra``. Options the format cannot honour are
     rejected here, before any work.
+
+    ``nms_free_graph`` says whether the caller's model exports an NMS-free
+    graph; a ``nms_free`` request it cannot meet is rejected.
     """
     cfg = replace(config) if config is not None else ExportConfig()
     cfg.extra = dict(cfg.extra)
     if "fp16" in kwargs:
         half = bool(kwargs.pop("fp16")) if half is None else half
-    for name in ("image_size", "opset", "verify"):
+    for name in ("image_size", "opset", "verify", "nms_free"):
         if name in kwargs:
             setattr(cfg, name, kwargs.pop(name))
     cfg.extra.update(kwargs)
@@ -336,8 +347,25 @@ def prepare_export(
     cfg.format = exporter.format
     cfg.image_size = cfg.image_size or default_image_size
     exporter.check(cfg)
+    _check_nms_free(cfg.nms_free, nms_free_graph)
     target = Path(path) if path is not None else Path("runs/export") / f"model{exporter.suffix}"
     return exporter, cfg, target
+
+
+def _check_nms_free(requested: bool | None, graph_is_nms_free: bool | None) -> None:
+    if requested is None or graph_is_nms_free is None or bool(requested) == graph_is_nms_free:
+        return
+    if requested:
+        raise LofopError(
+            "nms_free=True needs an NMS-free model; this one is dense (its boxes go "
+            "through NMS)",
+            context={"nms_free_models": "lf-detr-n/s/ex, lf-detr-seg/-s-seg/-ex-seg, "
+                                        "lofop-q-n/s, lofop-mbq-n, rtdetr-*, rfdetr-*"},
+        )
+    raise LofopError(
+        "nms_free=False asks for a dense graph, but this model is NMS-free: it has one "
+        "box per query slot and no NMS to keep; omit nms_free",
+    )
 
 
 def exporter_for_path(path: str | Path) -> str | None:

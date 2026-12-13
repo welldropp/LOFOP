@@ -111,7 +111,7 @@ Issues = "https://github.com/tedo001/LOFOP/issues"
 include = ["lofop*"]
 
 [tool.setuptools.package-data]
-lofop = ["csrc/*.cpp", "csrc/*.cu", "configs/lofop-detect/*.yaml"]
+lofop = ["csrc/*.cpp", "csrc/*.cu", "configs/lofop-detect/*.yaml", "configs/data/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
