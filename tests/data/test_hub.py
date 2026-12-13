@@ -179,7 +179,8 @@ class TestDownloadFile:
         assert "Downloading a.bin (100.0 KB)" in caplog.text
         assert "a.bin: done" in caplog.text
 
-    def test_an_existing_file_is_not_downloaded_again(self, server, tmp_path):
+    @staticmethod
+    def test_an_existing_file_is_not_downloaded_again(server, tmp_path):
         (tmp_path / "a.bin").write_bytes(b"done")
         download_file(f"{server.url}/a.bin", tmp_path / "a.bin")
         assert server.requests == []
@@ -221,7 +222,8 @@ class TestDownloadFile:
         download_file(f"{server.url}/a.bin", tmp_path / "a.bin")
         assert len(server.requests) == 3
 
-    def test_a_missing_file_fails_at_once(self, server, tmp_path):
+    @staticmethod
+    def test_a_missing_file_fails_at_once(server, tmp_path):
         with pytest.raises(DataError, match="HTTP 404"):
             download_file(f"{server.url}/missing.bin", tmp_path / "m.bin")
         assert len(server.requests) == 1
@@ -477,7 +479,8 @@ class TestCoco128:
         assert all(path.startswith("/train2017/") for path in fetched)
         assert len(prepared.load("train")) == len(self.IDS)
 
-    def test_downloads_on_first_use(self, server, root, registry_override):
+    @staticmethod
+    def test_downloads_on_first_use(server, root, registry_override):
         registry_override(dataclasses.replace(DATASETS["coco128"], base_url=server.url + "/"))
         payload = coco_payload([5, 6], url_base=server.url)
         server.files["/annotations/annotations_trainval2017.zip"] = make_zip(

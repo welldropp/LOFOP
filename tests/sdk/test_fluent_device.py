@@ -177,7 +177,8 @@ class TestAdapters:
             class_names = ["person"]
             model = types.SimpleNamespace(device=torch.device("cuda"), inference_model=object())
 
-            def predict(self, image, threshold=0.5, include_source_image=True):
+            @staticmethod
+            def predict(image, threshold=0.5, include_source_image=True):
                 return types.SimpleNamespace(
                     xyxy=numpy.zeros((0, 4)), confidence=numpy.zeros(0),
                     class_id=numpy.zeros(0, dtype=int), mask=None)

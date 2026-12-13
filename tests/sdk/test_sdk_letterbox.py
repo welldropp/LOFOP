@@ -36,7 +36,8 @@ def boxes_output():
 
 
 class TestBoxes:
-    def test_boxes_map_back_and_padding_boxes_are_dropped(self):
+    @staticmethod
+    def test_boxes_map_back_and_padding_boxes_are_dropped():
         det = stub(Detector("lofop-detect-n", num_classes=3, image_size=SIZE, device="cpu"),
                    boxes_output())
         result = det.predict(IMAGE)[0]
@@ -45,7 +46,8 @@ class TestBoxes:
         assert result.boxes[0] == pytest.approx([16.0, 8.0, 80.0, 56.0])
         assert result.boxes[1] == pytest.approx([0.0, 0.0, 128.0, 64.0])
 
-    def test_path_pil_and_tensor_inputs_agree(self, tmp_path):
+    @staticmethod
+    def test_path_pil_and_tensor_inputs_agree(tmp_path):
         path = tmp_path / "wide.png"
         IMAGE.save(path)
         det = stub(Detector("lofop-detect-n", num_classes=3, image_size=SIZE, device="cpu"),
@@ -56,7 +58,8 @@ class TestBoxes:
 
 
 class TestTaskOutputs:
-    def test_masks_are_cropped_to_content_then_resized(self):
+    @staticmethod
+    def test_masks_are_cropped_to_content_then_resized():
         masks = torch.zeros((1, SIZE, SIZE), dtype=torch.bool)
         masks[0, 16:32, 0:32] = True  # top-left quarter of the content band
         det = stub(
@@ -69,7 +72,8 @@ class TestTaskOutputs:
         assert bool(result.masks[0, :32, :64].all())
         assert not bool(result.masks[0, 32:, :].any()) and not bool(result.masks[0, :, 64:].any())
 
-    def test_keypoints_undo_padding_and_scale(self):
+    @staticmethod
+    def test_keypoints_undo_padding_and_scale():
         det = stub(
             Detector("lofop-detect-n-pose", num_classes=1, image_size=SIZE, device="cpu",
                      num_keypoints=2),
@@ -81,7 +85,8 @@ class TestTaskOutputs:
         assert result.keypoints[0][0] == pytest.approx([20.0, 8.0, 0.9])
         assert result.keypoints[0][1] == pytest.approx([80.0, 64.0, 0.2])
 
-    def test_dropped_detections_drop_their_masks_and_keypoints(self):
+    @staticmethod
+    def test_dropped_detections_drop_their_masks_and_keypoints():
         det = stub(
             Detector("lofop-detect-n-seg", num_classes=3, image_size=SIZE, device="cpu"),
             {**boxes_output(), "masks": torch.ones((3, SIZE, SIZE), dtype=torch.bool)},

@@ -94,7 +94,8 @@ class TestNmsPython:
 
 
 class TestClassOffset:
-    def test_bands_are_disjoint_and_rank_based(self):
+    @staticmethod
+    def test_bands_are_disjoint_and_rank_based():
         boxes = [[-5, 0, 10, 10], [0, 0, 20, 20], [3, 3, 8, 8]]
         shifted = class_offset_boxes(boxes, [79, 3, 79])
         lo, hi = -5.0, 20.0
@@ -107,7 +108,8 @@ class TestClassOffset:
         assert max(band_3) < min(band_79)
         assert min(band_3) >= 0.0
 
-    def test_preserves_iou_within_a_class(self):
+    @staticmethod
+    def test_preserves_iou_within_a_class():
         boxes, _ = random_boxes(30, seed=11)
         shifted = class_offset_boxes(boxes, [42] * len(boxes))
         original = iou_matrix(boxes, boxes, native=False)
@@ -115,7 +117,8 @@ class TestClassOffset:
         for row_a, row_b in zip(original, moved):
             assert row_b == pytest.approx(row_a, abs=1e-9)
 
-    def test_empty_and_mismatched(self):
+    @staticmethod
+    def test_empty_and_mismatched():
         assert class_offset_boxes([], []) == []
         with pytest.raises(LofopError, match="equal length"):
             class_offset_boxes([[0, 0, 1, 1]], [0, 1])
@@ -132,7 +135,8 @@ SMALL_DUPLICATES = [[100.3, 100.2, 120.7, 120.9], [101.1, 100.9, 121.2, 121.5],
 class TestHighClassIds:
     @pytest.mark.parametrize("native", [False, pytest.param(True, marks=needs_compiler)])
     @pytest.mark.parametrize("boxes", [DUPLICATES, SMALL_DUPLICATES], ids=["medium", "small"])
-    def test_greedy_suppresses_for_every_coco_class(self, native, boxes, request):
+    @staticmethod
+    def test_greedy_suppresses_for_every_coco_class(native, boxes, request):
         if native:
             request.getfixturevalue("native_lib")
         failures = [
@@ -143,7 +147,8 @@ class TestHighClassIds:
         assert failures == []
 
     @pytest.mark.parametrize("native", [False, pytest.param(True, marks=needs_compiler)])
-    def test_large_ids_and_images(self, native, request):
+    @staticmethod
+    def test_large_ids_and_images(native, request):
         if native:
             request.getfixturevalue("native_lib")
         boxes = [[3000, 2000, 3400, 2400], [3010, 2010, 3410, 2410], [10, 10, 50, 50]]
@@ -151,7 +156,8 @@ class TestHighClassIds:
                            iou_threshold=0.6, native=native) == [0, 2]
 
     @needs_compiler
-    def test_soft_nms_decays_only_within_class(self, native_lib):
+    @staticmethod
+    def test_soft_nms_decays_only_within_class(native_lib):
         shifted = class_offset_boxes(DUPLICATES, [79, 79, 80])
         keep, kept = soft_nms(shifted, [0.9, 0.8, 0.7], sigma=0.5,
                               score_threshold=0.0, native=True)
@@ -160,7 +166,8 @@ class TestHighClassIds:
         assert decayed[1] < 0.8  # same class as box 0: decayed
         assert decayed[2] == pytest.approx(0.7)  # other class: untouched
 
-    def test_native_matches_python_with_many_classes(self, native_lib):
+    @staticmethod
+    def test_native_matches_python_with_many_classes(native_lib):
         boxes, scores = random_boxes(300, seed=21, span=2000.0)
         classes = [(i * 37) % 80 for i in range(len(boxes))]
         py = batched_nms(boxes, scores, classes, iou_threshold=0.5, native=False)
