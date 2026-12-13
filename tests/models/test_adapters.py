@@ -251,10 +251,10 @@ def test_rfdetr_too_old_for_the_variant(monkeypatch):
         LOFOP("rfdetr-seg-large", device="cpu")
 
 
-def test_adapters_do_not_train():
+def test_adapters_train_needs_data():
     model = LOFOP("rfdetr-nano", rf_model=FakeRF(), device="cpu")
-    with pytest.raises(LofopError, match="weights="):
-        model.train(data="data.yaml")
+    with pytest.raises(LofopError, match="needs data="):
+        model.train(device="cpu")
 
 
 # -- RT-DETR -------------------------------------------------------------------

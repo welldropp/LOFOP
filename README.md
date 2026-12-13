@@ -9,7 +9,7 @@
 original detector: **LOFOP-Detect**. It is an independent design and implementation that follows
 modern computer-vision engineering practices while remaining self-contained.
 
-> **Status:** **1.3.0** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
+> **Status:** **1.3.1** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
 > Pretrained weights are in training and will appear on the Hugging Face Hub, no upgrade needed.
 > Core engine, data subsystem (with visualization), three-tier native ops (Python /
 > C++ / optional CUDA), the LOFOP-Detect family (detection + segmentation + pose
@@ -228,6 +228,23 @@ model = LOFOP("rfdetr-seg-small")    # RF-DETR (rfdetr, Apache-2.0)
 model = LOFOP("runs/export/model.onnx")   # any export, torch-free
 print(list_models())
 ```
+
+RT-DETR and RF-DETR also fine-tune on your own data and score with LOFOP's
+evaluator, so they compare directly with native LOFOP models:
+
+```python
+model = LOFOP("rfdetr-small")                     # or "rtdetr-l"
+model.train(data="my_data.yaml", epochs=50)       # CUDA + mixed precision
+model.evaluate("my_data.yaml")                    # mAP50-95, mAP50, P, R
+LOFOP("rtdetr-l", weights="runs/detr/<run>/best") # reload a fine-tuned RT-DETR
+```
+
+```bash
+lofop train    --model rtdetr-l --data my_data.yaml --epochs 50
+lofop evaluate --model rfdetr-small --data coco128
+```
+
+RF-DETR training uses rfdetr's trainer: `pip install "lofop[detr-train]"`.
 
 The non-Apache rfdetr[plus] models (`rfdetr-atto`, `-femto`, `-pico`, `-xl`,
 `-2xl`) are refused by design, so everything `LOFOP(...)` loads stays
