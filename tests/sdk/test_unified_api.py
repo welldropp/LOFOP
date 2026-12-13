@@ -280,9 +280,16 @@ class TestOnnxModel:
 
     @staticmethod
     def test_summary_lists_the_graph(exported, capsys):
-        text = LOFOP(exported[1]).summary()
+        text = LOFOP(exported[1]).summary(ascii=False)
         assert text in capsys.readouterr().out
-        assert "images" in text and "scores" in text and "parameters" in text
+        lines = text.splitlines()
+        assert lines[0].startswith(f'Model: "{exported[1].name}" (detect, input: (1, 3, ')
+        assert lines[1].startswith("┏") and "┃ Layer (type)" in lines[2]
+        assert any(line.startswith("│ images (Input)") and "(None, 3, " in line for line in lines)
+        assert any(line.startswith("│ scores (Output)") for line in lines)
+        assert " Trainable params: 0 (0.00 B)" in lines
+        assert any(line.startswith(" Total params: ") for line in lines)
+        assert "┏" not in LOFOP(exported[1]).summary(ascii=True)
 
     @staticmethod
     def test_rejects_nms_free_mode(exported):

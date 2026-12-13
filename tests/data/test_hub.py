@@ -14,6 +14,7 @@ import json
 import logging
 import tarfile
 import threading
+import urllib.parse
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -327,10 +328,14 @@ class TestRegistry:
         )
 
     @staticmethod
-    def test_no_dataset_source_carries_a_gpl_or_agpl_archive():
+    def test_every_dataset_downloads_from_its_official_host():
+        # Only the datasets' own publishers: no third-party repackaged archives.
+        official = {
+            "images.cocodataset.org", "host.robots.ox.ac.uk", "dorc.ks3-cn-beijing.ksyun.com",
+        }
         for name in DATASETS:
             for item in DATASETS[name].files:
-                assert "ultralytics" not in DATASETS[name].url(item)
+                assert urllib.parse.urlsplit(DATASETS[name].url(item)).netloc in official
 
     @staticmethod
     def test_unknown_names_list_the_choices():

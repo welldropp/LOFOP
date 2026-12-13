@@ -19,7 +19,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
-from lofop.models.blocks import SPPF, ConvNormAct, PulseAttention, WeightedFuse
+from lofop.models.blocks import SPPF, ConvNormAct, PulseAttention, RepConv, WeightedFuse
 from lofop.registries import NECKS
 
 
@@ -100,6 +100,13 @@ class DeltaFusionV2(nn.Module):
         width: Channel width of the outgoing P3/P4/P5 maps.
         sppf_kernel: Max-pool size inside SPPF.
         eps: Stabilizer of the fusion-weight normalization.
+        rep: Build the four fusion refinements and the two stride-2
+            bottom-up convolutions as :class:`~lofop.models.blocks.RepConv`
+            (3x3 + 1x1 + identity branches while training). ``fuse()`` and
+            every export merge them back into single 3x3 convolutions, so
+            the deployed graph is the same size and speed as ``rep=False``.
+            The 1x1 input projections stay plain: a 3x3 branch there would
+            add real compute. The v2 configs set ``rep: true``.
     """
 
     def __init__(
@@ -108,6 +115,7 @@ class DeltaFusionV2(nn.Module):
         width: int = 96,
         sppf_kernel: int = 5,
         eps: float = 1e-4,
+        rep: bool = False,
     ) -> None:
         super().__init__()
         if len(in_channels) != 3:
@@ -121,10 +129,13 @@ class DeltaFusionV2(nn.Module):
         )
         self.sppf = SPPF(in_channels[2], width, sppf_kernel)
         self.context = PulseAttention(width)
-        self.top_down = nn.ModuleList(WeightedFuse(2, width, eps) for _ in range(2))
-        self.downsamples = nn.ModuleList(ConvNormAct(width, width, stride=2) for _ in range(2))
-        self.mid_fuse = WeightedFuse(3, width, eps)
-        self.top_fuse = WeightedFuse(2, width, eps)
+        self.top_down = nn.ModuleList(WeightedFuse(2, width, eps, rep) for _ in range(2))
+        self.downsamples = nn.ModuleList(
+            RepConv(width, width, stride=2) if rep else ConvNormAct(width, width, stride=2)
+            for _ in range(2)
+        )
+        self.mid_fuse = WeightedFuse(3, width, eps, rep)
+        self.top_fuse = WeightedFuse(2, width, eps, rep)
 
     def forward(self, features: list[Tensor]) -> list[Tensor]:
         if len(features) != 3:

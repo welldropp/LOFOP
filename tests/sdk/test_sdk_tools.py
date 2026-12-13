@@ -9,6 +9,7 @@ from PIL import Image  # noqa: E402
 import lofop.sdk as sdk  # noqa: E402
 from lofop import Detector  # noqa: E402
 from lofop.core.exceptions import DataError, LofopError  # noqa: E402
+from lofop.core.table import format_bytes  # noqa: E402
 from lofop.data import save_dataset  # noqa: E402
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample  # noqa: E402
 from lofop.data.synthetic import generate_shapes_dataset  # noqa: E402
@@ -74,16 +75,41 @@ def task_dataset(tmp_path):
     return dataset
 
 
+def row(text, label):
+    """The table line of the layer called ``label`` (``"backbone (RidgeNetV2)"``)."""
+    return next(line for line in text.splitlines() if line.startswith(f"│ {label}")
+                or line.startswith(f" {label}"))
+
+
 class TestSummary:
     @staticmethod
-    def test_prints_and_returns_the_same_table(capsys):
+    def test_prints_and_returns_the_same_keras_table(capsys):
         det = tiny_detector()
-        text = det.summary()
+        text = det.summary(ascii=False)
         assert capsys.readouterr().out.strip() == text.strip()
-        assert text.startswith('Model: "LofopDetect"')
-        assert f"Input: (1, 3, {SIZE}, {SIZE}) on cpu" in text
-        for heading in ("Layer (type)", "Output Shape", "Param #", "Trainable"):
-            assert heading in text
+        assert text.splitlines()[0] == (
+            f'Model: "{det.name}" (detect, input: (1, 3, {SIZE}, {SIZE}), device: cpu, '
+            "fused: no)")
+        header = text.splitlines()[2]
+        assert header.startswith("┃ Layer (type)") and "┃ Output Shape" in header
+        assert header.endswith("Param # ┃") and "Trainable" not in header
+
+    @staticmethod
+    def test_names_tasks_and_fused_state_in_the_title():
+        det = Detector("lofop-n", num_classes=3, image_size=SIZE, device="cpu")
+        assert det.name == "lofop-n" and det.task == "detect" and not det.fused
+        assert det.summary(depth=1).startswith('Model: "lofop-n" (detect,')
+        det.fuse()
+        assert det.fused and "fused: yes)" in det.summary(depth=1).splitlines()[0]
+        assert Detector("n-seg", num_classes=3, device="cpu").task == "segment"
+        assert Detector("lofop-pos", num_classes=1, device="cpu").name == "lofop-pos"
+        assert Detector("lofop-detect-s", num_classes=3, device="cpu").name == "lofop-s"
+
+    @staticmethod
+    def test_checkpoints_keep_their_name(tmp_path):
+        path = Detector("lofop-n", num_classes=2, image_size=SIZE, device="cpu").save(
+            tmp_path / "best.pt")
+        assert Detector(path, device="cpu").name == "lofop-n"
 
     @staticmethod
     def test_footer_totals_flops_and_sizes():
@@ -91,12 +117,12 @@ class TestSummary:
         text = det.summary()
         total = det.num_parameters
         flops = count_flops(det.model, SIZE, forward=det.model.predict)
-        assert f"Total params:          {total:,}" in text
-        assert f"Trainable params:      {total:,}" in text
-        assert "Non-trainable params:  0" in text
-        assert f"Estimated GFLOPs:      {flops / 1e9:,.2f}" in text
-        assert f"Model size (FP32):     {total * 4 / 1e6:,.2f} MB" in text
-        assert f"Model size (INT8):     {total / 1e6:,.2f} MB" in text
+        footer = text.splitlines()[-4:]
+        assert footer[0] == f" Total params: {total:,} ({format_bytes(total * 4)})"
+        assert footer[1] == f" Trainable params: {total:,} ({format_bytes(total * 4)})"
+        assert footer[2] == " Non-trainable params: 0 (0.00 B)"
+        assert footer[3] == (f" Compute: {flops / 1e9:,.2f} GFLOPs | Edge Size: "
+                             f"{format_bytes(total * 2)} (FP16) / {format_bytes(total)} (INT8)")
 
     @staticmethod
     def test_frozen_parameters_are_reported():
@@ -104,24 +130,30 @@ class TestSummary:
         for parameter in det.model.backbone.parameters():
             parameter.requires_grad_(False)
         frozen = sum(p.numel() for p in det.model.backbone.parameters())
-        text = det.summary(depth=1)
-        assert f"Non-trainable params:  {frozen:,}" in text
-        backbone_row = next(line for line in text.splitlines() if line.startswith("backbone"))
-        assert backbone_row.rstrip().endswith("no")
-        head_row = next(line for line in text.splitlines() if line.startswith("head"))
-        assert head_row.rstrip().endswith("yes")
+        text = det.summary(depth=1, show_trainable=True)
+        assert f" Non-trainable params: {frozen:,} ({format_bytes(frozen * 4)})" in text
+        assert row(text, "backbone").rstrip(" │").endswith("N")
+        assert row(text, "head").rstrip(" │").endswith("Y")
+
+    @staticmethod
+    def test_ascii_fallback(monkeypatch):
+        det = tiny_detector()
+        assert "┏" not in det.summary(depth=1, ascii=True)
+        monkeypatch.setattr("lofop.core.table.stream_supports_unicode", lambda *a: False)
+        auto = det.summary(depth=1)
+        assert "┏" not in auto and auto.splitlines()[1].startswith("=")
 
     @staticmethod
     def test_depth_controls_rows_and_shapes_follow_input_size():
         det = tiny_detector()
         shallow = det.summary(depth=1)
         deep = det.summary(depth=2)
-        assert "  stem (Sequential)" not in shallow
-        assert "  stem (Sequential)" in deep
-        # Backbone's stride-8 output at a 96x128 input.
+        assert "│   stem (Sequential)" not in shallow
+        assert "│   stem (Sequential)" in deep
+        # Backbone's stride-8 output at a 96x128 input, batch axis as None.
         wide = det.summary(input_size=(96, 128), depth=1)
-        assert "Input: (1, 3, 96, 128)" in wide
-        assert "(1, 32, 12, 16)" in wide
+        assert "input: (1, 3, 96, 128)" in wide
+        assert "(None, 32, 12, 16)" in wide
 
     @staticmethod
     def test_restores_training_mode_and_rejects_bad_depth():
@@ -133,17 +165,15 @@ class TestSummary:
             det.summary(depth=0)
 
     @staticmethod
-    @pytest.mark.parametrize(("variant", "row"), [
+    @pytest.mark.parametrize(("variant", "label"), [
         ("n-seg", "mask_head (StencilHead)"),
         ("n-pose", "keypoint_head (VertexHead)"),
         ("q-n", "head (SlateHead)"),
     ])
-    def test_task_heads_run_in_the_dummy_pass(variant, row):
-        det = Detector(f"lofop-detect-{variant}", num_classes=3, image_size=SIZE, device="cpu")
-        text = det.summary(depth=1)
-        line = next(line for line in text.splitlines() if line.startswith(row))
+    def test_task_heads_run_in_the_dummy_pass(variant, label):
+        det = Detector(f"lofop-{variant}", num_classes=3, image_size=SIZE, device="cpu")
         # Shape column filled in: the head actually executed.
-        assert "(1, " in line
+        assert "(None, " in row(det.summary(depth=1), label)
 
 
 class TestPredictSave:

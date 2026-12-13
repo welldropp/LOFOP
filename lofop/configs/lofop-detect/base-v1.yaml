@@ -1,7 +1,7 @@
 # Shared settings for the v1 (LOFOP 1.2) LOFOP-Detect architecture: RidgeNet /
 # SwiftNet, DeltaFusion and the direct-regression ApexHead with GIoU loss.
 # The *-v1.yaml variants extend this file so checkpoints trained before 1.3
-# keep loading with Detector("lofop-detect-<size>-v1", checkpoint=...).
+# keep loading with LOFOP("lofop-<size>-v1", checkpoint=...).
 num_classes: 80
 
 model:

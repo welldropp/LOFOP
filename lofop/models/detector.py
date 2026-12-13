@@ -77,6 +77,12 @@ class LofopDetect(nn.Module):
             score peak of their 3x3 neighborhood on their pyramid level, so
             inference is pure tensor math with no suppression loop at all.
         soft_nms_sigma: Gaussian decay width for ``nms_mode="soft"``.
+        assigner: The label assigner used in training: a built assigner,
+            or ``None`` for :class:`~lofop.models.assigner.DynamicTopKAssigner`
+            (the v1 default). The v2 configs build
+            ``assigner/TaskAlignedAssigner``. An assigner whose ``assign``
+            returns a third value (a per-location alignment in ``[0, 1]``)
+            has it used as the positives' classification target.
     """
 
     _NMS_MODES = ("greedy", "soft", "free")
@@ -95,6 +101,7 @@ class LofopDetect(nn.Module):
         max_detections: int = 300,
         nms_mode: str = "greedy",
         soft_nms_sigma: float = 0.5,
+        assigner: Any = None,
     ) -> None:
         super().__init__()
         if not isinstance(head, ApexHead):
@@ -111,7 +118,12 @@ class LofopDetect(nn.Module):
         self.backbone = backbone
         self.neck = neck
         self.head = head
-        self.assigner = DynamicTopKAssigner()
+        if assigner is not None and not callable(getattr(assigner, "assign", None)):
+            raise ModelError(
+                "assigner must have an assign() method",
+                context={"got": type(assigner).__name__},
+            )
+        self.assigner = assigner if assigner is not None else DynamicTopKAssigner()
         self.box_weight = box_weight
         self.box_loss = box_loss
         self.dfl_weight = dfl_weight
@@ -192,15 +204,18 @@ class LofopDetect(nn.Module):
             gt_boxes = target["boxes"]
             gt_labels = target["labels"]
             decoded = self.head.decode_boxes(points, box[image_index])
-            assigned, iou_targets = self.assigner.assign(
+            assigned, iou_targets, *rest = self.assigner.assign(
                 points, strides, cls[image_index].detach().sigmoid(), decoded.detach(),
                 gt_boxes, gt_labels,
             )
+            alignment = rest[0] if rest else None
             positive = assigned >= 0
             aux.append({"positive": positive, "assigned": assigned})
             cls_targets = torch.zeros_like(cls[image_index])
             if positive.any():
-                cls_targets[positive, gt_labels[assigned[positive]]] = 1.0
+                cls_targets[positive, gt_labels[assigned[positive]]] = (
+                    1.0 if alignment is None else alignment[positive].to(cls_targets.dtype)
+                )
                 matched = gt_boxes[assigned[positive]]
                 total_box = total_box + box_loss(decoded[positive], matched).sum()
                 if box_logits is not None:

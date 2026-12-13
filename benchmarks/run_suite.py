@@ -32,6 +32,7 @@ import lofop.models  # noqa: E402, F401  (registers model components)
 from lofop.core.config import Config  # noqa: E402
 from lofop.registries import HUB  # noqa: E402
 from lofop.utils import ModelReport, benchmark_model, render_table, write_reports  # noqa: E402
+from lofop.zoo import public_name  # noqa: E402
 
 _CONFIG_DIR = REPO_ROOT / "lofop" / "configs" / "lofop-detect"
 
@@ -42,7 +43,7 @@ def _variants() -> list[Path]:
 
 def _benchmark_one(config_path: Path, size: int) -> ModelReport:
     model = HUB.build(Config.load(config_path).model)
-    return benchmark_model(model, f"lofop-detect-{config_path.stem}", image_size=size)
+    return benchmark_model(model, public_name(config_path.stem), image_size=size)
 
 
 def _benchmark_isolated(config_path: Path, size: int) -> ModelReport:

@@ -225,7 +225,7 @@ pass the file as `checkpoint=`, e.g. `Detector("s-v1", checkpoint="old.pt", num_
 `class_names` attaches human labels and is validated against `num_classes`:
 
 ```python
-det = Detector("n", num_classes=3, class_names=["cat", "dog", "bird"])
+det = Detector("lofop-n", num_classes=3, class_names=["cat", "dog", "bird"])
 hit = det.predict("pets.jpg")[0]
 print([det.class_names[i] for i in hit.labels])     # ['cat', 'dog']
 ```
@@ -244,7 +244,7 @@ print([det.class_names[i] for i in hit.labels])     # ['cat', 'dog']
 | `evaluate(val_data)` | COCO-protocol metrics | 8 |
 | `export(path, format=...)` | ONNX, TensorRT, or any registered exporter | 14 |
 | `save(path)` | write a self-describing checkpoint | 7 |
-| `fuse()` | fold BatchNorm into convolutions for deployment | 14 |
+| `fuse()` | fold BatchNorm and RepConv branches into convolutions for deployment | 14 |
 | `optimize()` | CPU inference optimisation | 14 |
 | `to(device)`, `cuda()`, `cpu()` | move the model; chainable | 3 |
 | `half()`, `float()`, `eval()` | FP16 / FP32 / inference mode; chainable | 3 |
@@ -404,7 +404,7 @@ stays `None` and nothing touches the disk. To draw a result yourself, use
 ### Duplicate removal on dense variants
 
 ```python
-det = Detector("n", num_classes=80, nms_mode="soft")
+det = Detector("lofop-n", num_classes=80, nms_mode="soft")
 det.model.nms_mode = "greedy"          # changeable at runtime
 ```
 
@@ -519,7 +519,9 @@ configuration. Measured parameter counts at 80 classes:
 
 Counts are the inference graph. LF-DETR and the `lofop-q-*` slate heads also train a few
 thousand denoising weights (7,776 for `lf-detr-n`, chapter 11), which `num_parameters`
-includes and export leaves out.
+includes and export leaves out. Likewise the v2 detection, seg and pose models train
+extra RepConv branches in the neck (26,240 weights for `lofop-n`), which `num_parameters`
+counts until `fuse()` and which export merges away.
 
 Every name accepts its short form (`n`, `seg`, `pos`), the `lofop-n-seg` / `lofop-n-pose`
 spellings, and `lf-detr-*` also `lfdetr-n` or `LF-DETR-n` (`lfdetr-seg` for the masks). `lofop.list_models()` returns
@@ -529,7 +531,8 @@ The detection, seg and pose variants use the v2 architecture (RidgeNetV2 or Swif
 DeltaFusionV2, a distribution head trained with CIoU + DFL; see `docs/lofop-detect.md`).
 The LOFOP 1.2 models stay available under `-v1` names (`lofop-n-v1` 1.31M, `lofop-s-v1`
 3.84M, `lofop-ex-v1` 20.12M, `lofop-mb-n-v1`, `lofop-n-seg-v1`, ...) so older checkpoints
-keep loading. Call `det.fuse()` before deployment to fold BatchNorm into the convolutions.
+keep loading. Call `det.fuse()` before deployment to fold BatchNorm into the convolutions
+and merge the neck's RepConv branches (chapter 7).
 
 Measured CPU latency at 640px, batch 1 (p50, fused, 4 threads, this release):
 `lofop-n` 57 ms, `lf-detr-n` 130 ms, `lf-detr-s` 230 ms, `lf-detr-ex` 845 ms. The seg
@@ -596,70 +599,87 @@ loads stays Apache-2.0 and safe for commercial use
 ### Inspecting a model: summary()
 
 ```python
-summary(input_size=None, depth=2) -> str
+summary(input_size=None, depth=2, *, show_trainable=False, ascii=None) -> str
 ```
 
-`summary()` runs one dummy batch through the model on the detector's device and prints a
-Keras-style table: every submodule down to `depth` levels, its class, the shape of each
-output it produced, its parameter count, and whether those parameters train. It returns
-the same text.
+`summary()` runs one dummy batch through the model on the detector's device and prints
+the table in the layout of Keras 3's `model.summary()`: every submodule down to `depth`
+levels with its class, the shape of each output it produced and its parameter count. It
+returns the same text.
 
 ```python
-det = Detector("n-seg", num_classes=3, image_size=128)
+det = Detector("lofop-seg", num_classes=3, image_size=128)
 det.summary(depth=1)
 ```
 
 ```text
-Model: "LofopSegment"
-Input: (1, 3, 128, 128) on cpu
-===============================================================
-Layer (type)              Output Shape      Param #   Trainable
-===============================================================
-backbone (RidgeNet)       (1, 64, 16, 16)   841,456   yes
-                          (1, 128, 8, 8)
-                          (1, 256, 4, 4)
-neck (DeltaFusion)        (1, 64, 16, 16)   267,657   yes
-                          (1, 64, 8, 8)
-                          (1, 64, 4, 4)
-head (ApexHead)           (1, 3, 16, 16)    152,587   yes
-                          (1, 3, 8, 8)
-                          (1, 3, 4, 4)
-                          ... (+6 more)
-mask_head (StencilHead)   (1, 16, 32, 32)   158,240   yes
-                          (1, 16, 16, 16)
-                          (1, 16, 8, 8)
-                          (1, 16, 4, 4)
-===============================================================
-Total params:          1,419,940
-Trainable params:      1,419,940
-Non-trainable params:  0
-Estimated GFLOPs:      0.33
-Model size (FP32):     5.68 MB
-Model size (INT8):     1.42 MB
----------------------------------------------------------------
+Model: "lofop-seg" (segment, input: (1, 3, 128, 128), device: cpu, fused: no)
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━┓
+┃ Layer (type)                    ┃ Output Shape           ┃       Param # ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━┩
+│ backbone (RidgeNetV2)           │ [(None, 64, 16, 16),   │     1,234,560 │
+│                                 │  (None, 128, 8, 8),    │               │
+│                                 │  (None, 256, 4, 4)]    │               │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ neck (DeltaFusionV2)            │ [(None, 64, 16, 16),   │       342,922 │
+│                                 │  (None, 64, 8, 8),     │               │
+│                                 │  (None, 64, 4, 4)]     │               │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ head (ApexHead)                 │ [(None, 3, 16, 16),    │       189,512 │
+│                                 │  (None, 3, 8, 8),      │               │
+│                                 │  (None, 3, 4, 4),      │               │
+│                                 │  ... (+6 more)]        │               │
+├─────────────────────────────────┼────────────────────────┼───────────────┤
+│ mask_head (StencilHead)         │ [(None, 16, 32, 32),   │       158,240 │
+│                                 │  (None, 16, 16, 16),   │               │
+│                                 │  (None, 16, 8, 8),     │               │
+│                                 │  (None, 16, 4, 4)]     │               │
+└─────────────────────────────────┴────────────────────────┴───────────────┘
+ Total params: 1,925,234 (7.34 MB)
+ Trainable params: 1,925,234 (7.34 MB)
+ Non-trainable params: 0 (0.00 B)
+ Compute: 0.42 GFLOPs | Edge Size: 3.67 MB (FP16) / 1.84 MB (INT8)
 ```
 
 How to read it:
 
-- **Output Shape** lists every tensor the module returned, one per line; a module called
-  more than once (a head shared across pyramid levels) lists each call's outputs. After
-  four entries the rest collapse into `... (+N more)`. A `-` means the module never ran
-  as a unit (a `ModuleList` container, for example).
+- **The title** names the model (its variant name, or the file stem for a checkpoint or
+  config), the task, the dummy input, the device and whether `fuse()` has run. `fused: no`
+  means batch-norms and RepConv branches are still separate, as they are for training.
+- **Output Shape** writes the batch axis as `None`, as Keras does. A module that returned
+  several tensors (a feature pyramid), or ran more than once (a head shared across
+  levels), lists them as `[(...), (...)]`, one per line. After four entries the rest
+  collapse into `... (+N more)`. A `-` means the module never ran as a unit (a
+  `ModuleList` container, for example).
 - **Param #** includes the module's children, so nested rows add up to their parent.
   The footer counts each parameter once.
-- **Trainable** is `yes`, `no` (all frozen), `partial`, or `-` for modules without
-  parameters. Freeze a backbone with `requires_grad_(False)` and the table shows it.
-- The dummy pass goes through `predict`, not the bare forward, so segmentation and pose
-  heads appear with their shapes and count towards the FLOPs.
-- **GFLOPs** come from `lofop.utils.count_flops`: 2 &times; multiply-accumulates of every
+- **Total / Trainable / Non-trainable params** carry their memory at the model's
+  current precision, in 1024-based units (after `half()`, 2 bytes per parameter). Freeze
+  a backbone with `requires_grad_(False)` and it moves to the non-trainable line;
+  `show_trainable=True` adds Keras's `Trainable` column (`Y`, `N`, `partial`, or `-`
+  for a layer without parameters).
+- **Compute** comes from `lofop.utils.count_flops`: 2 &times; multiply-accumulates of every
   convolution and linear layer, at `input_size` (default: the detector's `image_size`;
-  pass an int or `(height, width)`). Normalisation and activations are not counted.
-- **Model size** is the weights alone: 4 bytes per parameter at FP32, 1 byte at INT8
-  (quantisation scales and buffers excluded). Use it as an estimate of the file size.
+  pass an int or `(height, width)`). Normalisation and activations are not counted. The
+  dummy pass goes through `predict`, not the bare forward, so segmentation and pose heads
+  appear with their shapes and count towards it.
+- **Edge Size** is the weights alone at 2 bytes (FP16) and 1 byte (INT8) per parameter,
+  quantisation scales and buffers excluded: an estimate of an exported file's size.
+  Call `fuse()` first for the deployed numbers: it folds batch-norms and RepConv branches
+  away (chapter 14).
+
+The borders are Unicode box characters. Where standard output cannot print them (a
+Windows console with a legacy code page, some CI logs) the table switches to `=` and `-`
+lines by itself; `ascii=True` forces that and `ascii=False` forces the boxes.
+
+An exported model summarises the same way, without PyTorch: `LOFOP("model.onnx").summary()`
+lists the graph's inputs and outputs, and its footer counts the stored weights (all
+non-trainable) with the opset, file size and execution providers.
 
 The model's train/eval mode is restored afterwards. For the numbers as data rather than
 text, call `lofop.utils.summarize_model(det.model, 640, forward=det.model.predict)`. It
-returns a `ModelSummary` with a `rows` tuple and the totals as attributes.
+returns a `ModelSummary` with a `rows` tuple and the totals as attributes, and its
+`render(ascii=False, show_trainable=False)` draws the table.
 
 ---
 
@@ -992,13 +1012,70 @@ the architecture: `Detector("lofop-s", num_classes=2, checkpoint="old.pt")`.
 `Detector` reads `best.pt`, `last.pt`, and bare `state_dict` files, preferring EMA
 weights when present because they evaluate higher.
 
+### What the v2 models train with
+
+Two training aids are switched on in every v2 config (`lofop-n/s/m/ex`, `-mb-*`, `-seg`,
+`-pos`). Neither costs anything at inference.
+
+**RepConv in the neck.** `DeltaFusionV2` refines each fused map with a 3&times;3
+convolution and moves down the bottom-up path with stride-2 3&times;3 convolutions. With
+`rep: true` those six layers are `RepConv` blocks: while training, each one adds a
+1&times;1 convolution and (where the shapes match) a batch-norm-only identity branch beside
+the 3&times;3, giving the gradient several paths of different depth. All three branches are
+linear, so `fuse()` merges them into one 3&times;3 convolution that computes the same
+function, to float32 rounding:
+
+```python
+from lofop.models import RepConv
+
+block = RepConv(64, 64)          # 3x3 + 1x1 + identity while training
+block.eval()
+block.fuse()                     # one Conv2d(64, 64, 3) with bias
+```
+
+`det.fuse()` merges every RepConv along with the batch-norm folding, and every export
+merges them on a copy of the model, so an exported `lofop-n` has exactly the operators it
+had before RepConv existed; the test suite checks this. The 1&times;1 input projections stay
+plain, because a 3&times;3 branch there would add real compute. Training holds about 26k
+extra weights for `lofop-n`, which `num_parameters` and `summary()` count until you fuse.
+A checkpoint trained before RepConv still loads: its 3&times;3 weights fill the main branch
+and the new branches start with zero scale, so the model's outputs are unchanged.
+
+**Task-aligned assignment.** For each ground-truth box, `TaskAlignedAssigner` ranks the
+locations inside it by `score ** alpha * iou ** beta` (how sure the location is of the
+right class, times how tight its box already is; `alpha` 1, `beta` 6) and makes the top
+13 positives. A location claimed by two boxes goes to the one it overlaps most, a box
+smaller than a stride gets the location nearest its centre, and ties early in training
+go to the locations nearest the centre. Because the ranking uses both scores, the
+locations that end up confident are the ones whose boxes are tight.
+
+The published method also trains the class score towards the normalised alignment
+(`soft_labels=True`). The v2 configs use hard 0/1 class targets instead
+(`soft_labels: false`): LOFOP's head already has an IoU-quality branch that ties the final
+score to box quality, and on the fixed benchmark soft targets cost about 0.03 mAP@50:95.
+Both are configurable, and the 1.2 assigner remains available:
+
+```yaml
+model:
+  assigner:
+    type: assigner/TaskAlignedAssigner   # or assigner/DynamicTopKAssigner
+    top_k: 13
+    alpha: 1.0
+    beta: 6.0
+    soft_labels: false
+```
+
+The `-v1` models keep `DynamicTopKAssigner` and the plain neck, so they train as in 1.2.
+
 ### A note on expectations
 
 Training from scratch on a small dataset gives weak results &mdash; that is a property of
 training from scratch, not of LOFOP. LOFOP does not yet publish pretrained backbone
 weights, so plan for a substantial dataset and a real training budget, or narrow your
 class count. Measured on the fixed synthetic benchmark (128px shapes, 30 CPU epochs):
-mAP@50 0.92, best F1 0.90.
+mAP@50 0.94, mAP@50:95 0.69 to 0.71, best F1 0.90 to 0.91. Scores of the v2 models run
+higher than in LOFOP 1.3.0 (best F1 sits near confidence 0.8), so raise `conf` above the
+0.25 default if false positives matter more than recall.
 
 ## 8. Evaluation and benchmarking
 
@@ -1096,7 +1173,7 @@ off at its winning location &mdash; no heatmaps, no second-stage crop.
 `num_keypoints` defaults to 17 (the COCO person skeleton) and is configurable:
 
 ```python
-Detector("n-pose", num_classes=1, num_keypoints=5)
+Detector("lofop-pos", num_classes=1, num_keypoints=5)
 ```
 
 Visibility comes back as a probability in `[0, 1]`:
@@ -1505,7 +1582,9 @@ LOFOP("lofop-s").export("model.onnx", nms_free=True)         # LofopError
 ```
 
 Every model exports: dense detection, segmentation and pose, LF-DETR and the
-`lofop-q-*` variants, and the RT-DETR / RF-DETR models of chapter 5.
+`lofop-q-*` variants, and the RT-DETR / RF-DETR models of chapter 5. RepConv branches
+(chapter 7) are merged on a copy before export, so the file has the inference-time graph
+and your model stays trainable.
 
 **Self-describing files.** Every export records its contract next to the weights: ONNX
 in the graph's metadata (`lofop.*` entries), OpenVINO in the IR's runtime info,
@@ -1868,7 +1947,9 @@ head:     {type: head/ApexHead, num_classes: 12}
 ```
 
 The standard component groups: `model`, `backbone`, `neck`, `head`, `loss`, `metric`,
-`optimizer`, `scheduler`, `dataset`, `transform`, `hook`.
+`optimizer`, `scheduler`, `dataset`, `transform`, `hook`, `exporter`, and `assigner` (the
+dense heads' label assigners: `assigner/TaskAlignedAssigner`,
+`assigner/DynamicTopKAssigner`, or your own class with the same `assign()` method).
 
 The built-in models are registrations like any other:
 
@@ -2023,13 +2104,13 @@ lofop dataset download --name coco --splits val --root /data/datasets
 lofop train    --config configs/train/example.yaml
 lofop train    --config configs/train/example.yaml --resume
 
-lofop predict  --model n --checkpoint best.pt --source image.png
+lofop predict  --model lofop-n --checkpoint best.pt --source image.png
 lofop predict  --model lofop-s --source images/ clip.mp4 --conf 0.4 --classes person car \
                --save --save-dir runs/predict --json
 lofop predict  --model model.onnx --source rtsp://cam/stream --vid-stride 3 --show
 lofop predict  --model best.pt --source 0 --show            # webcam 0; q or Esc quits
-lofop evaluate --config n --checkpoint best.pt --format coco --source val.json
-lofop evaluate --config n --checkpoint best.pt --data coco          # hub val split
+lofop evaluate --config lofop-n --checkpoint best.pt --format coco --source val.json
+lofop evaluate --config lofop-n --checkpoint best.pt --data coco          # hub val split
 
 lofop benchmark --config lofop/configs/lofop-detect/n.yaml --results-dir results/
 lofop export    --config lofop/configs/lofop-detect/n.yaml --checkpoint best.pt -o model.onnx
@@ -2109,7 +2190,7 @@ from lofop.mlops import track, list_runs, compare_runs
 
 for lr in (0.01, 0.005):
     with track("runs/registry", name=f"lr-{lr}", meta={"lr": lr}):
-        Detector("s", num_classes=2).train(train_data=train, val_data=val, lr=lr, epochs=50)
+        Detector("lofop-s", num_classes=2).train(train_data=train, val_data=val, lr=lr, epochs=50)
 
 ids = [r["run_id"] for r in list_runs("runs/registry")[:2]]
 print(compare_runs("runs/registry", ids))
@@ -2220,7 +2301,10 @@ Detector.load(path, **kwargs) -> Detector
          -> list[Results] | Iterator[Results]
 .add_callback(event, fn) -> fn
 .names -> dict[int, str]
-.summary(input_size=None, depth=2) -> str
+.summary(input_size=None, depth=2, *, show_trainable=False, ascii=None) -> str
+.name -> str        # "lofop-n", or the checkpoint / config file's stem
+.task -> str        # "detect" | "segment" | "pose"
+.fused -> bool      # nothing left for fuse() to fold
 .preview_batch(data_format="coco", source=None, image_root="", batch_size=4,
                strong_augment=True, output_path="runs/preview/batch_preview.png",
                *, data=None, split="train") -> Path
@@ -2268,7 +2352,8 @@ PreparedDataset.data_spec() -> dict        # the data: mapping train() reads
 
 `RidgeNet`, `RidgeNetV2`, `SwiftNet`, `SwiftNetV2`, `InvertedResidual`, `DeltaFusion`,
 `DeltaFusionV2`, `ApexHead`, `StencilHead`, `VertexHead`, `SlateHead`, `LofopDetect`,
-`LofopSegment`, `LofopPose`, `LofopQuery`, `DynamicTopKAssigner`, `PivotMatcher`,
+`LofopSegment`, `LofopPose`, `LofopQuery`, `DynamicTopKAssigner`, `TaskAlignedAssigner`,
+`PivotMatcher`, `RepConv`, `reparameterize`, `fuse_modules`, `fuse_conv_bn`,
 `sigmoid_focal_loss`, `giou_loss`, `ciou_loss`, `dfl_loss`, `pairwise_iou`; LF-DETR:
 `LumenNet`, `LumenEncoder`, `LumenHead`, `LFDETR`, `LofopDETRSegment` (and in
 `lofop.models.lf_detr`: `LumenBlock`, `Attention`, `DecoderOutputs`, `sine_position_2d`,
@@ -2300,6 +2385,15 @@ PreparedDataset.data_spec() -> dict        # the data: mapping train() reads
 `count_flops`, `module_device`, `summarize_model`, `ModelSummary`, `LayerRow`,
 `benchmark_model`, `ModelReport`, `render_table`, `render_csv`, `render_json`,
 `write_reports`
+
+```python
+summarize_model(model, input_size=640, *, depth=2, forward=None, device=None,
+                name=None, task=None, fused=None) -> ModelSummary
+ModelSummary.render(*, ascii=False, show_trainable=False) -> str
+```
+
+The table renderer itself is torch-free: `lofop.core.table.render_summary_table`,
+`format_bytes`, `stream_supports_unicode`.
 
 ### lofop.deploy
 

@@ -8,7 +8,8 @@ the framework stays importable without it. Importing this package registers
 ``head/SlateHead``, ``model/LofopDetect``, ``model/LofopSegment``,
 ``model/LofopPose``, ``model/LofopQuery`` and the LF-DETR parts
 ``backbone/LumenNet``, ``neck/LumenEncoder``, ``head/LumenHead``,
-``model/LFDETR`` and ``model/LofopDETRSegment``.
+``model/LFDETR`` and ``model/LofopDETRSegment``, and the label assigners
+``assigner/DynamicTopKAssigner`` and ``assigner/TaskAlignedAssigner``.
 Design document: docs/lofop-detect.md.
 """
 
@@ -21,9 +22,16 @@ except ModuleNotFoundError as exc:
         raise
     raise missing_dependency("PyTorch", "models", feature="lofop.models") from exc
 
-from lofop.models.assigner import DynamicTopKAssigner
+from lofop.models.assigner import DynamicTopKAssigner, TaskAlignedAssigner
 from lofop.models.backbone import RidgeNet, RidgeNetV2, structured_widths
-from lofop.models.blocks import FusedMBConv, NeXtBlock, fuse_conv_bn, fuse_modules
+from lofop.models.blocks import (
+    FusedMBConv,
+    NeXtBlock,
+    RepConv,
+    fuse_conv_bn,
+    fuse_modules,
+    reparameterize,
+)
 from lofop.models.detector import LofopDetect
 from lofop.models.head import ApexHead, HeadOutputs
 from lofop.models.lf_detr import LFDETR, LumenEncoder, LumenHead, LumenNet
@@ -68,6 +76,8 @@ __all__ = [
     "NeXtBlock",
     "fuse_conv_bn",
     "fuse_modules",
+    "RepConv",
+    "reparameterize",
     "DeltaFusion",
     "DeltaFusionV2",
     "ApexHead",
@@ -85,6 +95,7 @@ __all__ = [
     "LumenEncoder",
     "LumenHead",
     "DynamicTopKAssigner",
+    "TaskAlignedAssigner",
     "PivotMatcher",
     "sigmoid_focal_loss",
     "giou_loss",
