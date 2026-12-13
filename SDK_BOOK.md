@@ -1048,6 +1048,60 @@ metrics = trainer.fit()
 trainer.resume()        # continue from last.pt
 ```
 
+### Stopping and resuming a run
+
+A run can be stopped from another thread (a GUI, a signal handler) and resumed later
+with nothing lost:
+
+```python
+import threading
+
+det = LOFOP("lofop-s", device="cuda")
+worker = threading.Thread(target=det.train, kwargs=dict(data="coco", epochs=300))
+worker.start()
+...
+det.stop_training()                 # finish this epoch, save last.pt, return
+det.stop_training(immediate=True)   # or: stop after the current optimizer step
+
+det.train(data="coco", epochs=300, resume=True)   # continue from runs/train/last.pt
+```
+
+`last.pt` holds the weights, optimizer, learning-rate schedule, AMP grad scaler, EMA
+weights, early-stopping counters and the position in the epoch. Each epoch's sample
+order is drawn from a seed stored in the checkpoint, so a run stopped mid-epoch resumes
+on exactly the batches it had left: the resumed run ends with the same weights as one
+that never stopped (without augmentation, whose randomness is not replayed). With the
+`Trainer` directly, call `trainer.request_stop(immediate=...)` and `trainer.resume()`.
+The run emits `train.stopped` (`epoch`, `next_batch`, `path`) when it stops early.
+
+### Watching every batch, and training hooks
+
+`train.batch_end` fires after every batch with `epoch`, `batch`, `batches`, `losses`
+(`total`, `cls`, `box`, `quality`, `dfl` as floats), `lr`, `images`, `seconds` and
+`memory_mb` (CUDA memory allocated, `None` on the CPU). Nothing is computed for it unless
+something listens:
+
+```python
+det.add_callback("train.batch_end", lambda e: print(e["batch"], e["losses"]["total"]))
+```
+
+Two hooks let you change a batch without subclassing the trainer:
+
+```python
+def target_hook(images, targets):            # e.g. add a teacher model's detections
+    return targets
+
+def loss_hook(model, images, targets, losses):   # e.g. a distillation term
+    losses["distill"] = my_term(model, images)
+    losses["total"] = losses["total"] + losses["distill"]
+    return losses
+
+det.train(data="coco128", epochs=30, target_hook=target_hook, loss_hook=loss_hook)
+```
+
+The loss hook runs inside the autocast region, so AMP covers its terms; extra keys show
+up in `train.batch_end`.
+
 `DetectionTorchDataset` also produces the task-variant targets:
 
 ```python
