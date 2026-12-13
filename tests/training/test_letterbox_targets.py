@@ -43,7 +43,8 @@ def wide_dataset(tmp_path):
 
 
 class TestTrainingInput:
-    def test_image_is_the_shared_letterbox_kernel_output(self, tmp_path):
+    @staticmethod
+    def test_image_is_the_shared_letterbox_kernel_output(tmp_path):
         dataset, path = wide_dataset(tmp_path)
         image, _ = DetectionTorchDataset(dataset, image_size=SIZE)[0]
         with Image.open(path) as handle:
@@ -52,26 +53,30 @@ class TestTrainingInput:
         assert (meta.scale, meta.pad_left, meta.pad_top) == (0.800000011920929, 0.0, 16.0)
         assert torch.equal(image.flatten(), torch.tensor(expected.tolist()))
 
-    def test_padding_bands_hold_the_pad_value(self, tmp_path):
+    @staticmethod
+    def test_padding_bands_hold_the_pad_value(tmp_path):
         dataset, _ = wide_dataset(tmp_path)
         image, _ = DetectionTorchDataset(dataset, image_size=SIZE)[0]
         pad = torch.tensor(DEFAULT_PAD_VALUE, dtype=torch.float32)
         assert torch.all(image[:, :16, :] == pad)
         assert torch.all(image[:, 48:, :] == pad)
 
-    def test_boxes_move_through_the_letterbox(self, tmp_path):
+    @staticmethod
+    def test_boxes_move_through_the_letterbox(tmp_path):
         dataset, _ = wide_dataset(tmp_path)
         _, target = DetectionTorchDataset(dataset, image_size=SIZE)[0]
         # x * 0.8, y * 0.8 + 16
         assert target["boxes"][0].tolist() == pytest.approx([8.0, 20.0, 40.0, 44.0], abs=1e-5)
 
-    def test_keypoints_move_and_unlabelled_stay_at_origin(self, tmp_path):
+    @staticmethod
+    def test_keypoints_move_and_unlabelled_stay_at_origin(tmp_path):
         dataset, _ = wide_dataset(tmp_path)
         _, target = DetectionTorchDataset(dataset, image_size=SIZE, include_keypoints=True)[0]
         expected = torch.tensor([[16.0, 24.0, 2.0], [32.0, 40.0, 1.0], [0.0, 0.0, 0.0]])
         assert torch.allclose(target["keypoints"][0], expected, atol=1e-5)
 
-    def test_masks_land_inside_the_content_band(self, tmp_path):
+    @staticmethod
+    def test_masks_land_inside_the_content_band(tmp_path):
         dataset, _ = wide_dataset(tmp_path)
         _, target = DetectionTorchDataset(dataset, image_size=SIZE, include_masks=True)[0]
         mask = target["masks"][0]  # 16 x 16, quarter resolution
@@ -84,7 +89,8 @@ class TestTrainingInput:
 
 
 class TestTensorLetterbox:
-    def test_matches_the_kernel_to_float32_rounding(self, tmp_path):
+    @staticmethod
+    def test_matches_the_kernel_to_float32_rounding(tmp_path):
         _, path = wide_dataset(tmp_path)
         with Image.open(path) as handle:
             exact, exact_meta = letterbox_image(handle, SIZE)
@@ -93,18 +99,21 @@ class TestTensorLetterbox:
         assert approx_meta == exact_meta
         assert torch.allclose(approx, exact, atol=1e-5)
 
-    def test_square_input_at_model_size_is_untouched(self):
+    @staticmethod
+    def test_square_input_at_model_size_is_untouched():
         tensor = torch.rand(3, SIZE, SIZE)
         out, meta = letterbox_tensor(tensor, SIZE)
         assert (meta.scale, meta.pad_left, meta.pad_top) == (1.0, 0.0, 0.0)
         assert torch.equal(out, tensor)
 
-    def test_grayscale_tensor_is_broadcast(self):
+    @staticmethod
+    def test_grayscale_tensor_is_broadcast():
         out, _ = letterbox_tensor(torch.rand(1, 32, 32), 32)
         assert out.shape == (3, 32, 32)
         assert torch.equal(out[0], out[1]) and torch.equal(out[1], out[2])
 
-    def test_without_an_exact_kernel_falls_back_to_torch(self, tmp_path, monkeypatch):
+    @staticmethod
+    def test_without_an_exact_kernel_falls_back_to_torch(tmp_path, monkeypatch):
         _, path = wide_dataset(tmp_path)
         monkeypatch.setattr(torch_data, "_exact_kernel_available", lambda: False)
         with Image.open(path) as handle:

@@ -73,18 +73,21 @@ class TestApexHead:
         return [torch.randn(batch, 32, 8, 8), torch.randn(batch, 32, 4, 4),
                 torch.randn(batch, 32, 2, 2)]
 
-    def test_output_shapes(self):
+    @staticmethod
+    def test_output_shapes():
         cls_out, box_out, quality_out = TestApexHead.make()(TestApexHead.features())
         assert cls_out[0].shape == torch.Size([2, 7, 8, 8])
         assert box_out[1].shape == torch.Size([2, 4, 4, 4])
         assert quality_out[2].shape == torch.Size([2, 1, 2, 2])
 
-    def test_box_distances_nonnegative_and_scaled(self):
+    @staticmethod
+    def test_box_distances_nonnegative_and_scaled():
         _, box_out, _ = TestApexHead.make()(TestApexHead.features())
         for level in box_out:
             assert (level >= 0).all()
 
-    def test_level_points_cover_all_locations(self):
+    @staticmethod
+    def test_level_points_cover_all_locations():
         head = TestApexHead.make()
         points, strides = head.level_points(TestApexHead.features())
         assert points.shape == (8 * 8 + 4 * 4 + 2 * 2, 2)
@@ -97,10 +100,12 @@ class TestApexHead:
         distances = torch.tensor([[2.0, 3.0, 4.0, 5.0]])
         assert ApexHead.decode_boxes(points, distances).tolist() == [[8.0, 17.0, 14.0, 25.0]]
 
-    def test_initial_cls_probability_near_one_percent(self):
+    @staticmethod
+    def test_initial_cls_probability_near_one_percent():
         cls_out, _, _ = TestApexHead.make()(TestApexHead.features())
         assert cls_out[0].sigmoid().mean().item() == pytest.approx(0.01, rel=0.5)
 
-    def test_rejects_feature_stride_mismatch(self):
+    @staticmethod
+    def test_rejects_feature_stride_mismatch():
         with pytest.raises(ModelError):
             TestApexHead.make()(TestApexHead.features()[:2])

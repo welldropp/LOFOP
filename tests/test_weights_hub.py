@@ -365,10 +365,12 @@ def test_publish_script_builds_checks_and_uploads(tmp_path, monkeypatch, manifes
         def __init__(self, token=None):
             calls.append(("init", {"token": token}))
 
-        def create_repo(self, repo_id, **kwargs):
+        @staticmethod
+        def create_repo(repo_id, **kwargs):
             calls.append(("create_repo", {"repo_id": repo_id, **kwargs}))
 
-        def upload_file(self, **kwargs):
+        @staticmethod
+        def upload_file(**kwargs):
             calls.append(("upload_file", kwargs))
 
     import huggingface_hub
@@ -433,10 +435,12 @@ def test_release_functions_report_progress(tmp_path, monkeypatch, manifest):
         def __init__(self, token=None):
             pass
 
-        def create_repo(self, repo_id, **kwargs):
+        @staticmethod
+        def create_repo(repo_id, **kwargs):
             pass
 
-        def upload_file(self, **kwargs):
+        @staticmethod
+        def upload_file(**kwargs):
             uploads.append(kwargs["path_in_repo"])
 
     import huggingface_hub
