@@ -17,13 +17,24 @@ modern computer-vision engineering practices while remaining self-contained.
 > CLI, Python SDK, LF-DETR (native NMS-free transformers), RT-DETR / RF-DETR adapters,
 > verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
-> 1,213 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> 1,222 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
 📖 **New here?** Read the [Operator's Manual](MANUAL.md) for installing, training, exporting
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
+
+## What's new in 1.3.1
+
+- **Stop and resume training with nothing lost**: `model.stop_training()` from any thread
+  (after this epoch, or `immediate=True` after this step), then
+  `model.train(..., resume=True)`. Checkpoints keep the learning-rate schedule, AMP scaler,
+  EMA and position, and a resumed run ends with the same weights as an uninterrupted one.
+- **`train.batch_end` event** with per-term losses, learning rate and CUDA memory, for live
+  dashboards.
+- **Training hooks** (`target_hook`, `loss_hook`) for teacher-student distillation without
+  subclassing the trainer.
 
 ## What's new in 1.3.0
 
@@ -461,7 +472,7 @@ docker/          # CPU, CUDA, and ONNX Runtime images
 docs/            # architecture, per-module references, LOFOP-Detect design doc, audits/
 benchmarks/      # reusable performance measurement scripts
 examples/        # end-to-end runnable demos
-tests/           # pytest suite mirroring the package layout (1,213 tests)
+tests/           # pytest suite mirroring the package layout (1,222 tests)
 ```
 
 ## Development

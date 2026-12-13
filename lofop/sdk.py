@@ -121,6 +121,10 @@ class TrainConfig:
         scheduler, amp, workers, patience, grad_accum_steps,
         close_mosaic_epochs, sync_batchnorm, checkpoint_dir: As for
             :class:`~lofop.training.Trainer`.
+        resume: Continue an interrupted run: ``True`` for
+            ``checkpoint_dir/last.pt``, or a checkpoint path. Restores the
+            weights, optimizer, learning-rate schedule, AMP scaler, EMA and
+            position (see :meth:`Detector.stop_training`).
         extra: Further :class:`~lofop.training.Trainer` keyword arguments.
     """
 
@@ -147,6 +151,7 @@ class TrainConfig:
     close_mosaic_epochs: int = 0
     sync_batchnorm: bool = True
     checkpoint_dir: str | Path = "runs/train"
+    resume: bool | str | Path | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     # Keyword aliases accepted by train() and from_kwargs().
@@ -452,6 +457,9 @@ class Detector(LOFOP):
         model = _hub_weights(model, pretrained=pretrained, checkpoint=checkpoint)
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         self.dtype = torch.float32
+        self.trainer = None  # the Trainer of the latest train() call
+        self._training = False
+        self._stop_request: bool | None = None
         self._init_events()
         record: dict | None = None
         state: dict | None = None
@@ -633,10 +641,18 @@ class Detector(LOFOP):
             The final :class:`~lofop.training.DetectionMetrics`, or ``None``
             when no validation data was provided.
         """
+        _refuse_fused_training(self.model)
+        self.trainer = None  # this run's Trainer, once built (stop_training)
+        self._training, self._stop_request = True, None
+        try:
+            return self._train(config, **kwargs)
+        finally:
+            self._training, self._stop_request = False, None
+
+    def _train(self, config: TrainConfig | None, **kwargs: Any):
         from lofop.data import load_dataset
         from lofop.training import DetectionTorchDataset, Trainer
 
-        _refuse_fused_training(self.model)
         if self.dtype != torch.float32:
             logger.warning(
                 "Training runs in float32 (with AMP on GPUs); converting the %s model "
@@ -692,10 +708,31 @@ class Detector(LOFOP):
         trainer_kwargs.setdefault("events", self.events)
         trainer_kwargs.setdefault("checkpoint_extra", {"lofop": self._checkpoint_record()})
         trainer = Trainer(self.model, train_ds, val_ds, **trainer_kwargs)
+        if cfg.resume:
+            trainer.resume(None if cfg.resume is True else cfg.resume)
+        self.trainer = trainer
+        if self._stop_request is not None:
+            trainer.request_stop(immediate=self._stop_request)
         metrics = trainer.fit()
         self.model.load_state_dict(trainer.ema.module.state_dict())
         self.model.to(self.device).eval()
         return metrics
+
+    def stop_training(self, *, immediate: bool = False) -> None:
+        """Stop a :meth:`train` call running on another thread, resumably.
+
+        The run finishes its current epoch (``immediate=True``: its current
+        optimizer step), saves ``last.pt`` with the full training state and
+        returns; ``train(..., resume=True)`` continues it with the same
+        learning-rate schedule, AMP scaler, EMA weights and sample order.
+        Called before ``train`` has built its trainer, the request applies
+        as soon as it has.
+        """
+        if not self._training:
+            return  # nothing to stop
+        self._stop_request = immediate
+        if self.trainer is not None:
+            self.trainer.request_stop(immediate=immediate)
 
     def _adopt_dataset_classes(self, torch_ds: Any, dataset: Dataset) -> None:
         """Check the dataset fits the head; take its names over placeholders."""

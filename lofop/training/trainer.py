@@ -3,9 +3,22 @@
 One `Trainer` owns the loop: AMP autocast, gradient clipping, warmup+cosine
 learning-rate schedule, EMA weights, periodic evaluation with the EMA copy,
 and atomic checkpointing with resume. Lifecycle events are emitted on the
-LOFOP event bus (``train.start``, ``train.epoch_end``, ``eval.end``,
-``checkpoint.saved``, ``train.end``) so trackers and plugins observe training
-without the trainer knowing about them.
+LOFOP event bus (``train.start``, ``train.batch_end``, ``train.epoch_end``,
+``eval.end``, ``checkpoint.saved``, ``train.stopped``, ``train.end``) so
+trackers and plugins observe training without the trainer knowing about them.
+
+Stopping and resuming: :meth:`Trainer.request_stop` (safe to call from another
+thread) ends the run after the current epoch, or at the next optimizer step
+with ``immediate=True``; either way ``last.pt`` holds the model, optimizer,
+learning-rate schedule, AMP scaler, EMA weights and position, and
+:meth:`Trainer.resume` continues from exactly there. Single-process runs draw
+each epoch's sample order from a seed, so a run resumed in the middle of an
+epoch sees the same remaining batches it would have seen.
+
+Hooks: ``target_hook(images, targets)`` may rewrite each batch's targets (for
+example, adding a teacher model's detections) and ``loss_hook(model, images,
+targets, losses)`` may add loss terms (for example, distillation) before the
+backward pass.
 
 Scaling out:
 
@@ -26,13 +39,15 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 import time
+from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
 
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, distributed
+from torch.utils.data import DataLoader, Sampler, distributed
 
 from lofop.core.events import EventBus
 from lofop.core.logging import get_logger
@@ -69,6 +84,39 @@ class _LossModule(nn.Module):
 
     def forward(self, images, targets):
         return self.model.compute_losses(images, targets)
+
+
+TargetHook = Callable[[torch.Tensor, list], list]
+LossHook = Callable[[nn.Module, torch.Tensor, list, dict], dict]
+
+
+class _EpochSampler(Sampler[int]):
+    """Shuffled indices drawn from ``seed + epoch``, optionally skipping a prefix.
+
+    The order of an epoch depends only on the seed and the epoch number, so a
+    run resumed mid-epoch can skip the samples it already trained on and see
+    exactly the rest of that epoch.
+    """
+
+    def __init__(self, size: int, seed: int) -> None:
+        self.size, self.seed = size, seed
+        self.epoch, self.skip = 0, 0
+
+    def set_epoch(self, epoch: int, skip: int = 0) -> None:
+        self.epoch, self.skip = epoch, skip
+
+    def __iter__(self) -> Iterator[int]:
+        generator = torch.Generator()
+        generator.manual_seed(self.seed + self.epoch)
+        order = torch.randperm(self.size, generator=generator)
+        return iter(order[self.skip:].tolist())
+
+    def __len__(self) -> int:
+        return max(self.size - self.skip, 0)
+
+
+class _StopRun(Exception):
+    """Raised inside the epoch loop when an immediate stop was requested."""
 
 
 def setup_distributed(device: str | None = None) -> tuple[bool, int, torch.device | None]:
@@ -174,6 +222,16 @@ class Trainer:
         checkpoint_extra: JSON-like data stored under ``"extra"`` in every
             checkpoint. :class:`lofop.Detector` stores the model's config and
             class names here, so ``LOFOP("best.pt")`` rebuilds the model.
+        target_hook: ``fn(images, targets) -> targets``, called for every
+            batch after it reaches the device (e.g. to add pseudo-labels).
+        loss_hook: ``fn(model, images, targets, losses) -> losses``, called
+            inside autocast after the model's losses; return the dict with any
+            extra terms added to ``"total"`` (e.g. a distillation loss). Extra
+            keys appear in ``train.batch_end``.
+        seed: Seed of the per-epoch sample order (single-process runs);
+            defaults to PyTorch's initial seed, so ``torch.manual_seed``
+            keeps runs reproducible. Saved in checkpoints and restored on
+            resume.
     """
 
     def __init__(
@@ -202,6 +260,9 @@ class Trainer:
         sync_batchnorm: bool = True,
         find_unused_parameters: bool = False,
         checkpoint_extra: dict | None = None,
+        target_hook: TargetHook | None = None,
+        loss_hook: LossHook | None = None,
+        seed: int | None = None,
     ) -> None:
         if grad_accum_steps < 1:
             raise ValueError(f"grad_accum_steps must be >= 1, got {grad_accum_steps}")
@@ -234,12 +295,23 @@ class Trainer:
         self.events = events or EVENTS
         self.train_data = train_data
 
-        sampler = distributed.DistributedSampler(train_data) if self.distributed else None
+        self.batch_size = batch_size
+        self.seed = int(seed if seed is not None else torch.initial_seed() % 2**31)
+        seed = self.seed
+        sampler: Sampler[int] = (
+            distributed.DistributedSampler(train_data, seed=seed) if self.distributed
+            else _EpochSampler(len(train_data), seed)
+        )
         drop_last = len(train_data) > batch_size
         self.train_loader = DataLoader(
-            train_data, batch_size=batch_size, shuffle=sampler is None, sampler=sampler,
+            train_data, batch_size=batch_size, sampler=sampler,
             num_workers=workers, collate_fn=detection_collate, drop_last=drop_last,
         )
+        self.batches_per_epoch = len(self.train_loader)
+        self.target_hook = target_hook
+        self.loss_hook = loss_hook
+        self._stop = threading.Event()
+        self._stop_immediate = False
         self.val_data = val_data
 
         opt_kwargs = {"momentum": 0.9} if optimizer.lower() == "sgd" else {}
@@ -258,6 +330,10 @@ class Trainer:
         self.ema = ModelEMA(self._unwrapped)
         self.checkpoints = CheckpointManager(checkpoint_dir)
         self.start_epoch = 0
+        self.start_batch = 0
+        self.best_value = -math.inf
+        self.epochs_without_gain = 0
+        self.stopped = False
         self.patience = patience
         self.min_delta = min_delta
 
@@ -267,16 +343,53 @@ class Trainer:
         return self.model
 
     def resume(self, path: str | Path | None = None) -> int:
-        """Restore model/EMA/optimizer state; returns the epoch to resume at."""
+        """Restore the full training state; returns the epoch to resume at.
+
+        Restores the model, optimizer, learning-rate schedule, AMP scaler,
+        EMA weights and early-stopping counters (checkpoints written before
+        LOFOP 1.3.1 hold no schedule or scaler; those restart). A checkpoint
+        written by an immediate stop resumes in the middle of its epoch, at
+        the next batch (:attr:`start_batch`).
+        """
         payload = self.checkpoints.load(path)
         self._unwrapped.load_state_dict(payload["model"])
         if "optimizer" in payload:
             self.optimizer.load_state_dict(payload["optimizer"])
         if "ema" in payload:
             self.ema.load_state_dict(payload["ema"])
-        self.start_epoch = int(payload["epoch"]) + 1
-        logger.info("Resumed from epoch %d", self.start_epoch)
+        if "scheduler" in payload:
+            self.scheduler.load_state_dict(payload["scheduler"])
+        if "scaler" in payload and self.amp:
+            self.scaler.load_state_dict(payload["scaler"])
+        state = payload.get("trainer") or {}
+        self.best_value = float(state.get("best_value", -math.inf))
+        self.epochs_without_gain = int(state.get("epochs_without_gain", 0))
+        if "seed" in state and not self.distributed:
+            self.seed = self.train_loader.sampler.seed = int(state["seed"])
+        next_batch = int(state.get("next_batch", 0))
+        if 0 < next_batch < self.batches_per_epoch and not self.distributed:
+            self.start_epoch, self.start_batch = int(payload["epoch"]), next_batch
+            logger.info("Resumed in epoch %d at batch %d", self.start_epoch, next_batch)
+        else:
+            self.start_epoch, self.start_batch = int(payload["epoch"]) + 1, 0
+            logger.info("Resumed from epoch %d", self.start_epoch)
         return self.start_epoch
+
+    def request_stop(self, *, immediate: bool = False) -> None:
+        """Ask the running :meth:`fit` to stop; safe to call from any thread.
+
+        By default the current epoch finishes (with its evaluation and
+        checkpoint). With ``immediate=True`` training stops after the next
+        optimizer step and saves a mid-epoch checkpoint (multi-GPU runs
+        always finish the epoch). :meth:`resume` continues from either.
+        """
+        self._stop_immediate = immediate and not self.distributed
+        self._stop.set()
+
+    @property
+    def stop_requested(self) -> bool:
+        """Whether :meth:`request_stop` was called for this run."""
+        return self._stop.is_set()
 
     def fit(self) -> DetectionMetrics | None:
         """Run the training loop; returns the final evaluation metrics."""
@@ -292,42 +405,69 @@ class Trainer:
 
     def _fit_epochs(self) -> DetectionMetrics | None:
         metrics: DetectionMetrics | None = None
-        best_value = -math.inf
-        epochs_without_gain = 0
         for epoch in range(self.start_epoch, self.epochs):
             if self.distributed:
                 self.train_loader.sampler.set_epoch(epoch)
+            else:
+                skip = self.start_batch if epoch == self.start_epoch else 0
+                self.train_loader.sampler.set_epoch(epoch, skip * self.batch_size)
             self._maybe_close_mosaic(epoch)
-            epoch_loss = self._train_epoch(epoch)
+            try:
+                epoch_loss = self._train_epoch(epoch)
+            except _StopRun as stop:
+                self._save(epoch, metric=None, next_batch=int(stop.args[0]))
+                self.stopped = True
+                self.events.emit("train.stopped", epoch=epoch, next_batch=int(stop.args[0]),
+                                 path=str(self.checkpoints.directory / "last.pt"))
+                return metrics
             metrics = None
             if self.val_data is not None and self._is_main_process:
                 metrics = self.evaluate()
             metric_value = metrics.map50_95 if metrics else -epoch_loss
             if self.distributed:
                 metric_value = self._broadcast(metric_value)
-            if self._is_main_process:
-                path = self.checkpoints.save(
-                    self._unwrapped, epoch=epoch, optimizer=self.optimizer,
-                    ema_state=self.ema.state_dict(), metric=metric_value,
-                    extra=self.checkpoint_extra,
-                )
-                self.events.emit("checkpoint.saved", epoch=epoch, path=str(path))
+            if metric_value > self.best_value + self.min_delta:
+                self.best_value, self.epochs_without_gain = metric_value, 0
+            else:
+                self.epochs_without_gain += 1
+            self._save(epoch, metric=metric_value, next_batch=0)
             self.events.emit(
                 "train.epoch_end", epoch=epoch, loss=epoch_loss,
                 metrics=metrics.__dict__ if metrics else None,
             )
-            if metric_value > best_value + self.min_delta:
-                best_value, epochs_without_gain = metric_value, 0
-            else:
-                epochs_without_gain += 1
-            if self.patience is not None and epochs_without_gain >= self.patience:
+            if self.patience is not None and self.epochs_without_gain >= self.patience:
                 logger.info(
                     "Early stopping at epoch %d: no improvement for %d epochs",
-                    epoch, epochs_without_gain,
+                    epoch, self.epochs_without_gain,
                 )
-                self.events.emit("train.early_stop", epoch=epoch, best=best_value)
+                self.events.emit("train.early_stop", epoch=epoch, best=self.best_value)
+                break
+            if self._stop.is_set() and epoch + 1 < self.epochs:
+                self.stopped = True
+                self.events.emit("train.stopped", epoch=epoch, next_batch=0,
+                                 path=str(self.checkpoints.directory / "last.pt"))
                 break
         return metrics
+
+    def _save(self, epoch: int, *, metric: float | None, next_batch: int) -> None:
+        """Write ``last.pt`` (and ``best.pt`` on improvement) with the full state."""
+        if not self._is_main_process:
+            return
+        state = {
+            "scheduler": self.scheduler.state_dict(),
+            "trainer": {
+                "best_value": self.best_value, "epochs_without_gain": self.epochs_without_gain,
+                "next_batch": next_batch, "seed": self.seed,
+            },
+        }
+        if self.amp:
+            state["scaler"] = self.scaler.state_dict()
+        path = self.checkpoints.save(
+            self._unwrapped, epoch=epoch, optimizer=self.optimizer,
+            ema_state=self.ema.state_dict(), metric=metric,
+            extra=self.checkpoint_extra, state=state,
+        )
+        self.events.emit("checkpoint.saved", epoch=epoch, path=str(path))
 
     def _maybe_close_mosaic(self, epoch: int) -> None:
         """Switch mosaic off for the last ``close_mosaic_epochs`` epochs."""
@@ -349,8 +489,10 @@ class Trainer:
         self._engine.train()
         total, batches = 0.0, 0
         num_batches = len(self.train_loader)
+        offset = self.batches_per_epoch - num_batches  # batches already done (resume)
         accum = self.grad_accum_steps
-        start = time.perf_counter()
+        start = last = time.perf_counter()
+        report = bool(self.events.listeners("train.batch_end"))
         self.optimizer.zero_grad(set_to_none=True)
         for index, (images, targets) in enumerate(self.train_loader):
             images = images.to(self.device, non_blocking=True)
@@ -358,6 +500,8 @@ class Trainer:
                 {key: value.to(self.device) for key, value in target.items()}
                 for target in targets
             ]
+            if self.target_hook is not None:
+                targets = self.target_hook(images, targets)
             group_start = index - index % accum
             group_size = min(accum, num_batches - group_start)
             step_now = index - group_start == group_size - 1
@@ -368,7 +512,10 @@ class Trainer:
             )
             with sync:
                 with torch.autocast(self.device.type, enabled=self.amp):
-                    loss = self._engine(images, targets)["total"]
+                    losses = self._engine(images, targets)
+                    if self.loss_hook is not None:
+                        losses = self.loss_hook(self.model, images, targets, dict(losses))
+                    loss = losses["total"]
                 self.scaler.scale(loss / group_size).backward()
             if step_now:
                 self.scaler.unscale_(self.optimizer)
@@ -380,6 +527,21 @@ class Trainer:
                 self.ema.update(self.model)
             total += float(loss.detach())
             batches += 1
+            if report:
+                now = time.perf_counter()
+                self.events.emit(
+                    "train.batch_end", epoch=epoch, batch=offset + index,
+                    batches=self.batches_per_epoch,
+                    losses={key: float(value.detach()) for key, value in losses.items()},
+                    lr=self.optimizer.param_groups[0]["lr"], images=int(images.shape[0]),
+                    seconds=now - last,
+                    memory_mb=(torch.cuda.memory_allocated(self.device) / 2**20
+                               if self.device.type == "cuda" else None),
+                )
+                last = now
+            if step_now and self._stop_immediate and self._stop.is_set():
+                if index + 1 < num_batches:
+                    raise _StopRun(offset + index + 1)
         mean_loss = total / max(batches, 1)
         if self._is_main_process:
             logger.info(

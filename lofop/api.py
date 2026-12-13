@@ -453,6 +453,10 @@ class ModelEvents(EventBus):
             )
         return failures
 
+    def listeners(self, topic: str) -> list:
+        """This bus's subscribers for ``topic``, then the parent bus's."""
+        return super().listeners(topic) + self.parent.listeners(topic)
+
 
 class OnnxModel(LOFOP):
     """An exported ``.onnx`` LOFOP model, run on the torch-free runtime.

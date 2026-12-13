@@ -6,6 +6,41 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-13
+
+### Added
+- **Stop and resume training without losing anything.** `Trainer.request_stop()`
+  (thread-safe) ends a run after the current epoch, or after the current
+  optimizer step with `immediate=True`, and emits `train.stopped`.
+  `Detector.stop_training()` does the same for a `train()` call running on
+  another thread, and `train(..., resume=True)` (or a checkpoint path)
+  continues it. Checkpoints now also hold the learning-rate schedule, the AMP
+  grad scaler, the early-stopping counters, the sample-order seed and the
+  position inside the epoch. Each epoch's order is drawn from that seed, so a
+  run resumed mid-epoch sees exactly the batches it had left; a resumed run
+  ends with the same weights as an uninterrupted one. Checkpoints from earlier
+  releases still resume (their schedule restarts, as before).
+- **`train.batch_end` event** after every batch: `epoch`, `batch`, `batches`,
+  per-term `losses` (`total`, `cls`, `box`, `quality`, `dfl`), `lr`, `images`,
+  `seconds` and CUDA `memory_mb`. It costs nothing unless something listens.
+- **Training hooks**: `Trainer(target_hook=..., loss_hook=...)`, also through
+  `Detector.train(...)`. The target hook can rewrite a batch's targets (for
+  example, adding a teacher's detections); the loss hook can add terms (for
+  example, distillation) inside the autocast region.
+- `Trainer(seed=...)` and `Detector.trainer` (the latest run's trainer).
+  Tests: `tests/training/test_stop_resume.py`.
+- **Publishing from Python**: `lofop.weights.build_release` (fuse, save,
+  export, check both files reproduce the model, SHA-256), `update_manifest`,
+  `upload_release` and `file_sha256`, with progress callbacks.
+  `scripts/publish_weights.py` now calls them, so applications can publish
+  without the repository's scripts.
+
+### Changed
+- The training order is drawn per epoch from `Trainer(seed=...)`, which
+  defaults to PyTorch's initial seed, so `torch.manual_seed` still makes runs
+  reproducible.
+- `ModelEvents.listeners()` includes the parent bus's subscribers.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added
@@ -765,7 +800,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Python SDK (`Detector`) and the `lofop` CLI.
 - Packaging for PyPI (wheel/sdist) and AUR; CI and release workflows.
 
-[Unreleased]: https://github.com/tedo001/LOFOP/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/tedo001/LOFOP/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/tedo001/LOFOP/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/tedo001/LOFOP/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/tedo001/LOFOP/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/tedo001/LOFOP/compare/v1.1.3...v1.2.1

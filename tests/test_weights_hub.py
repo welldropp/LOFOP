@@ -411,3 +411,38 @@ def test_publish_script_needs_a_variant_name(tmp_path):
     publish = _publish_module()
     with pytest.raises(LofopError, match="--variant"):
         publish.main([str(checkpoint), "--out-dir", str(tmp_path / "o"), "--no-upload"])
+
+
+@needs_torch
+def test_release_functions_report_progress(tmp_path, monkeypatch, manifest):
+    from lofop import LOFOP
+    from lofop.weights import build_release, update_manifest, upload_release
+
+    model = LOFOP("lofop-n", class_names=["a", "b"], image_size=64, device="cpu")
+    steps: list[str] = []
+    release = build_release(model, tmp_path / "out", fuse=False, progress=steps.append)
+    assert release.variant == "lofop-n" and release.fused is False
+    assert [p.name for p in release.files] == ["lofop-n.pt", "lofop-n.onnx"]
+    assert steps[0] == "saving lofop-n.pt" and "checking" in steps[-1]
+    assert update_manifest(release, manifest) == manifest
+    assert json.loads(manifest.read_text())["sha256"] == release.checksums
+
+    uploads: list[str] = []
+
+    class FakeApi:
+        def __init__(self, token=None):
+            pass
+
+        def create_repo(self, repo_id, **kwargs):
+            pass
+
+        def upload_file(self, **kwargs):
+            uploads.append(kwargs["path_in_repo"])
+
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", FakeApi)
+    urls = upload_release(release, "me/weights", progress=steps.append)
+    assert uploads == ["lofop-n.pt", "lofop-n.onnx"]
+    assert urls[0] == "https://huggingface.co/me/weights/blob/main/lofop-n.pt"
+    assert steps[-1] == "uploading lofop-n.onnx"
