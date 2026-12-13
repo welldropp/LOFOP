@@ -13,7 +13,10 @@ Downloads resume after an interruption and are verified with SHA-256: against
 against the hash the hub reports for it. A file the hub does not have yet
 raises :class:`~lofop.core.exceptions.LofopError` that says so.
 
-``scripts/publish_weights.py`` produces and uploads these files.
+Publishing: :func:`build_release` turns a trained checkpoint into the two hub
+files (fused ``<variant>.pt`` and ``<variant>.onnx``, checked against the model)
+and :func:`upload_release` uploads them; ``scripts/publish_weights.py`` is the
+command-line front end.
 """
 
 from __future__ import annotations
@@ -25,7 +28,10 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from lofop.core.exceptions import LofopError
 from lofop.core.logging import get_logger
@@ -33,9 +39,14 @@ from lofop.core.logging import get_logger
 __all__ = [
     "DEFAULT_HUB_REPO",
     "DEFAULT_HUB_URL",
+    "Release",
+    "build_release",
+    "file_sha256",
     "hub_file_url",
     "pretrained_weights",
     "resolve_weights",
+    "update_manifest",
+    "upload_release",
     "weight_checksums",
     "weights_dir",
 ]
@@ -117,7 +128,7 @@ def pretrained_weights(variant: str, suffix: str = ".pt") -> Path:
     target = weights_dir() / filename
     expected = weight_checksums().get(filename)
     if target.is_file():
-        if expected is None or _sha256(target) == expected:
+        if expected is None or file_sha256(target) == expected:
             return target
         logger.warning("%s does not match its released checksum; downloading it again", target)
         target.unlink()
@@ -141,7 +152,7 @@ def _download(filename: str, target: Path, expected: str | None) -> Path:
         ) from exc
     if sha256 is None:
         logger.info("%s sha256 %s (no published checksum to compare)", filename,
-                    _sha256(target))
+                    file_sha256(target))
     return target
 
 
@@ -199,9 +210,137 @@ def _probe(url: str, filename: str, headers: dict[str, str]) -> str | None:
     return etag if _SHA256.match(etag) else None
 
 
-def _sha256(path: Path) -> str:
+def file_sha256(path: str | Path) -> str:
+    """The SHA-256 of a file, as lowercase hex."""
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+
+# -- publishing ----------------------------------------------------------------------
+
+
+@dataclass
+class Release:
+    """The files :func:`build_release` wrote for one variant."""
+
+    variant: str
+    files: list[Path]
+    checksums: dict[str, str] = field(default_factory=dict)
+    fused: bool = True
+
+
+def build_release(
+    checkpoint: Any,
+    out_dir: str | Path,
+    *,
+    variant: str | None = None,
+    image_size: int | None = None,
+    fuse: bool = True,
+    progress: Callable[[str], None] | None = None,
+) -> Release:
+    """Write ``<variant>.pt`` and ``<variant>.onnx`` for the hub, and check them.
+
+    Loads ``checkpoint`` (a path, or an already-loaded :class:`lofop.Detector`),
+    fuses it unless ``fuse=False`` (a fused ``.pt`` is inference-only;
+    unfused, it can be fine-tuned), saves and exports it, reloads both files
+    and checks they reproduce the model's detections on a seeded test image,
+    then records their SHA-256 sums.
+
+    Raises:
+        LofopError: The checkpoint is not a LOFOP PyTorch model, names no
+            known variant (pass ``variant``), or a file does not reproduce
+            the model.
+    """
+    import numpy as np
+
+    from lofop import LOFOP, Detector
+    from lofop.zoo import native_variant, public_name
+
+    say = progress or (lambda message: None)
+    model = checkpoint if isinstance(checkpoint, Detector) else LOFOP(checkpoint)
+    if not isinstance(model, Detector):
+        raise LofopError("Publishing takes a PyTorch .pt checkpoint",
+                         context={"checkpoint": str(checkpoint)})
+    stem = native_variant(variant or model.name)
+    if stem is None:
+        raise LofopError(
+            "Name the published variant with --variant (e.g. lofop-n); the checkpoint "
+            "does not record a known one", context={"recorded": model.name},
+        )
+    name = public_name(stem)
+    if fuse:
+        say("fusing")
+        model.fuse()
+    model.name = name  # the record a downloaded checkpoint reports
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    say(f"saving {name}.pt")
+    pt_path = model.save(out / f"{name}.pt")
+    say(f"exporting {name}.onnx")
+    onnx_path = Path(model.export(out / f"{name}.onnx", image_size=image_size))
+
+    say("checking both files reproduce the model")
+    size = image_size or model.image_size
+    image = (np.random.default_rng(0).random((size, size, 3)) * 255).astype(np.uint8)
+    reference = model.predict(image, conf=0.0)[0]
+    for path in (pt_path, onnx_path):
+        reloaded = LOFOP(path).predict(image, conf=0.0)[0]
+        same = list(reloaded.labels) == list(reference.labels) and np.allclose(
+            np.asarray(reloaded.boxes, dtype=float).reshape(-1, 4),
+            np.asarray(reference.boxes, dtype=float).reshape(-1, 4), atol=1e-2,
+        )
+        if not same:
+            raise LofopError(f"{path.name} does not reproduce the model's detections")
+    files = [pt_path, onnx_path]
+    return Release(name, files, {path.name: file_sha256(path) for path in files}, fuse)
+
+
+def update_manifest(release: Release, manifest: str | Path | None = None,
+                    repo: str | None = None) -> Path:
+    """Record the release's SHA-256 sums in ``configs/weights.json`` (or ``manifest``)."""
+    path = Path(manifest) if manifest is not None else _MANIFEST
+    data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    data["repository"] = repo or data.get("repository") or DEFAULT_HUB_REPO
+    data.setdefault("sha256", {}).update(release.checksums)
+    data["sha256"] = dict(sorted(data["sha256"].items()))
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def upload_release(
+    release: Release,
+    repo: str = DEFAULT_HUB_REPO,
+    *,
+    token: str | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> list[str]:
+    """Upload the release's files to the hub repository; returns their URLs.
+
+    Uses ``huggingface_hub.HfApi`` (``pip install huggingface_hub``); the
+    token comes from ``token``, ``$HF_TOKEN`` or a prior ``hf auth login``.
+    """
+    try:
+        from huggingface_hub import HfApi
+    except ImportError as exc:
+        raise LofopError(
+            "Uploading needs huggingface_hub: pip install huggingface_hub"
+        ) from exc
+    from lofop.version import __version__
+
+    say = progress or (lambda message: None)
+    api = HfApi(token=token)
+    api.create_repo(repo, repo_type="model", exist_ok=True)
+    urls = []
+    for path in release.files:
+        say(f"uploading {path.name}")
+        api.upload_file(
+            path_or_fileobj=str(path), path_in_repo=path.name, repo_id=repo,
+            repo_type="model",
+            commit_message=f"Upload {path.name} ({release.variant}, LOFOP {__version__})",
+        )
+        urls.append(f"https://huggingface.co/{repo}/blob/main/{path.name}")
+    return urls

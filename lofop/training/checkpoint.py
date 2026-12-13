@@ -39,8 +39,12 @@ class CheckpointManager:
         ema_state: dict | None = None,
         metric: float | None = None,
         extra: dict[str, Any] | None = None,
+        state: dict[str, Any] | None = None,
     ) -> Path:
         """Write ``last.pt``; also refresh ``best.pt`` when ``metric`` improves.
+
+        ``state`` adds further top-level entries (the trainer stores its
+        learning-rate schedule, AMP scaler and position there).
 
         Returns:
             Path of the written ``last.pt``.
@@ -58,6 +62,8 @@ class CheckpointManager:
             payload["metric"] = metric
         if extra:
             payload["extra"] = extra
+        if state:
+            payload.update({key: value for key, value in state.items() if value is not None})
 
         last = self._atomic_write(payload, self.directory / "last.pt")
         if metric is not None and metric > self.best_metric:
