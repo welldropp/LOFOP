@@ -25,26 +25,36 @@ model is requested.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Union
 
 from lofop.core.events import EventBus
 from lofop.core.exceptions import EventError, LofopError
-from lofop.deploy.postprocess import Results
+from lofop.deploy.postprocess import Results, write_new_image
 from lofop.runtime.sources import iter_sources
 
 __all__ = ["LOFOP", "ModelEvents", "OnnxModel", "PREDICT_EVENTS"]
 
 # Per-class thresholds: a class name or index mapped to its minimum score.
 ConfSpec = Union[float, Mapping[Union[str, int], float], None]
+# Classes to keep: one class name or index, or several.
+ClassSpec = Union[str, int, Iterable[Union[str, int]], None]
 
 # Events every model emits on its EventBus while predicting (training adds
 # the Trainer's: train.start, train.epoch_end, checkpoint.saved, ...).
 PREDICT_EVENTS = ("predict.start", "predict.result", "predict.end")
 
 _TORCH_ONLY = "needs a PyTorch model; this one runs an exported file on the torch-free runtime"
+_DEVICE_HINT = (
+    "an exported model picks its device when it is opened: "
+    "LOFOP(path, device='cuda') or providers=[...]"
+)
+_PRECISION_HINT = (
+    "an exported model's precision is fixed at export: "
+    "export it with half=True (TensorRT, OpenVINO) for FP16"
+)
 
 
 class LOFOP:
@@ -94,6 +104,9 @@ class LOFOP:
         stream: bool = False,
         save: bool = False,
         save_dir: str | Path = "runs/predict",
+        show: bool = False,
+        classes: ClassSpec = None,
+        vid_stride: int = 1,
         show_labels: bool = True,
         show_conf: bool = True,
     ) -> list[Results] | Iterator[Results]:
@@ -117,17 +130,34 @@ class LOFOP:
                 ``save_dir``; the path is set as ``result.save_path``. Files
                 are named after the source and never overwrite existing ones.
             save_dir: Output directory, created when missing.
+            show: Draw each result in a live OpenCV window; press ``q`` or
+                ``Esc`` (or close the window) to stop -- the results so far
+                are returned. Needs OpenCV's GUI build
+                (``pip install opencv-python``) and a display.
+            classes: Keep only these classes: a class name or index, or a
+                list of them (``classes=["person", "car"]``, ``classes=0``).
+            vid_stride: Run on every n-th frame of video files, streams and
+                cameras (images are never skipped).
             show_labels: Put class names in drawn captions.
             show_conf: Put scores in drawn captions.
 
         Returns:
             A list with one :class:`~lofop.deploy.postprocess.Results` per
             image -- or, with ``stream=True``, a generator of them.
+
+        A real-time loop over a camera::
+
+            for result in model.predict(0, stream=True, show=True, classes="person"):
+                print(len(result), result.speed)
         """
         base, per_class, default = self._resolve_conf(conf, score_threshold)
+        keep = self._resolve_classes(classes)
+        if int(vid_stride) < 1:
+            raise LofopError("vid_stride must be at least 1", context={"got": vid_stride})
         results = self._stream(
             source, base, per_class, default,
             save_dir=Path(save_dir) if save else None,
+            show=show, keep=keep, vid_stride=int(vid_stride),
             show_labels=show_labels, show_conf=show_conf,
         )
         return results if stream else list(results)
@@ -142,28 +172,42 @@ class LOFOP:
         default: float,
         *,
         save_dir: Path | None,
+        show: bool = False,
+        keep: frozenset[int] | None = None,
+        vid_stride: int = 1,
         show_labels: bool,
         show_conf: bool,
     ) -> Iterator[Results]:
         if save_dir is not None:
             save_dir.mkdir(parents=True, exist_ok=True)
+        viewer = _open_viewer() if show else None
         self.events.emit("predict.start", model=self)
         count = 0
-        for index, (image, name) in enumerate(iter_sources(source)):
-            result = self._infer(image, base)
-            if name is not None and result.source is None:
-                result = replace(result, source=name)
-            if per_class:
-                result = result.filter_by_class(per_class, default)
-            if save_dir is not None:
-                path = _save_rendered(
-                    result, image, name, index, save_dir,
-                    show_labels=show_labels, show_conf=show_conf,
-                )
-                result = replace(result, save_path=path)
-            self.events.emit("predict.result", result=result, index=index)
-            count += 1
-            yield result
+        try:
+            for index, (image, name) in enumerate(iter_sources(source, vid_stride=vid_stride)):
+                result = self._infer(image, base)
+                if name is not None and result.source is None:
+                    result = replace(result, source=name)
+                if per_class:
+                    result = result.filter_by_class(per_class, default)
+                if keep is not None:
+                    result = _keep_classes(result, keep)
+                if save_dir is not None:
+                    path = _save_rendered(
+                        result, image, name, index, save_dir,
+                        show_labels=show_labels, show_conf=show_conf,
+                    )
+                    result = replace(result, save_path=path)
+                carry_on = viewer is None or viewer.show(_render(
+                    result, image, show_labels=show_labels, show_conf=show_conf))
+                self.events.emit("predict.result", result=result, index=index)
+                count += 1
+                yield result
+                if not carry_on:
+                    break
+        finally:
+            if viewer is not None:
+                viewer.close()
         self.events.emit("predict.end", count=count)
 
     def _resolve_conf(
@@ -189,16 +233,25 @@ class LOFOP:
         # so this equals decoding each class at its own threshold.
         return min(default, *per_class.values()), per_class, default
 
-    def _class_index(self, key: str | int) -> int:
+    def _class_index(self, key: str | int, argument: str = "conf") -> int:
         names = list(self.class_names or [])
         if isinstance(key, int) and not isinstance(key, bool):
             return key
         if key in names:
             return names.index(key)
         raise LofopError(
-            f"Unknown class {key!r} in conf",
+            f"Unknown class {key!r} in {argument}",
             context={"classes": names or "this model has no class names; use indices"},
         )
+
+    def _resolve_classes(self, classes: ClassSpec) -> frozenset[int] | None:
+        """The class indices ``classes`` names, or ``None`` to keep every class."""
+        if classes is None:
+            return None
+        items = [classes] if isinstance(classes, (str, int)) else list(classes)
+        if not items:
+            raise LofopError("classes is empty: name at least one class, or pass None")
+        return frozenset(self._class_index(item, "classes") for item in items)
 
     def track(
         self,
@@ -213,6 +266,9 @@ class LOFOP:
         confirm_after: int = 3,
         class_aware: bool = True,
         tracker: Any = None,
+        show: bool = False,
+        classes: ClassSpec = None,
+        vid_stride: int = 1,
     ) -> Iterator[Results]:
         """Detect and track objects across a sequence of frames.
 
@@ -239,6 +295,11 @@ class LOFOP:
             class_aware: Forbid associations across different classes.
             tracker: Optional preconfigured tracker; when given, the tuning
                 arguments above are ignored.
+            show: Draw each tracked frame in a live OpenCV window; ``q`` or
+                ``Esc`` stops (see :meth:`predict`).
+            classes: Track only these classes (names or indices).
+            vid_stride: Track every n-th frame. Motion between kept frames
+                is larger, so raise ``max_cost`` for big strides.
 
         Yields:
             One :class:`~lofop.deploy.postprocess.Results` per frame with
@@ -257,18 +318,30 @@ class LOFOP:
             confirm_after=confirm_after,
             class_aware=class_aware,
         )
+        options = {"stream": True, "classes": classes, "vid_stride": vid_stride}
         if isinstance(conf, Mapping):
-            frames = self.predict(source, conf=conf, score_threshold=score_threshold, stream=True)
+            frames = self.predict(source, conf=conf, score_threshold=score_threshold, **options)
         else:
             threshold = conf if conf is not None else score_threshold
-            frames = self.predict(source, score_threshold=threshold, stream=True)
-        for result in frames:
-            tracks = engine.update(result.boxes, result.scores, result.labels)
-            yield replace(
-                tracks_to_detections(tracks),
-                class_names=result.class_names, orig_shape=result.orig_shape,
-                speed=result.speed, orig_img=result.orig_img, source=result.source,
-            )
+            frames = self.predict(source, score_threshold=threshold, **options)
+        viewer = _open_viewer() if show else None
+        try:
+            for result in frames:
+                tracks = engine.update(result.boxes, result.scores, result.labels)
+                tracked = replace(
+                    tracks_to_detections(tracks),
+                    class_names=result.class_names, orig_shape=result.orig_shape,
+                    speed=result.speed, orig_img=result.orig_img, source=result.source,
+                )
+                carry_on = viewer is None or viewer.show(
+                    _render(tracked, None, show_labels=True, show_conf=True))
+                yield tracked
+                if not carry_on:
+                    break
+        finally:
+            if viewer is not None:
+                viewer.close()
+            frames.close()
 
     # -- events --------------------------------------------------------------------
 
@@ -315,6 +388,39 @@ class LOFOP:
     def summary(self, *args: Any, **kwargs: Any) -> str:
         """Print and return a summary of the model."""
         raise NotImplementedError
+
+    # -- device and precision (PyTorch models) ----------------------------------------
+    #
+    # Each returns ``self`` so calls chain: ``LOFOP("lofop-s").cuda().half().eval()``.
+    # PyTorch models override them; an exported model explains what to do instead.
+
+    def to(self, device: Any) -> LOFOP:
+        """Move the model to ``device`` (``"cpu"``, ``"cuda"``, ``"cuda:1"``, ...)."""
+        raise LofopError(f"to() {_TORCH_ONLY}; {_DEVICE_HINT}", context={"device": str(device)})
+
+    def cuda(self, index: int | None = None) -> LOFOP:
+        """Move the model to a CUDA GPU (``index`` picks one; default: the current)."""
+        raise LofopError(f"cuda() {_TORCH_ONLY}; {_DEVICE_HINT}")
+
+    def cpu(self) -> LOFOP:
+        """Move the model to the CPU."""
+        raise LofopError(f"cpu() {_TORCH_ONLY}; {_DEVICE_HINT}")
+
+    def half(self) -> LOFOP:
+        """Run in FP16: half the memory, and faster on GPUs with FP16 units."""
+        raise LofopError(f"half() {_TORCH_ONLY}; {_PRECISION_HINT}")
+
+    def float(self) -> LOFOP:
+        """Run in FP32 (the default precision)."""
+        raise LofopError(f"float() {_TORCH_ONLY}; {_PRECISION_HINT}")
+
+    def eval(self) -> LOFOP:
+        """Put the model in inference mode (BatchNorm statistics frozen, no dropout).
+
+        Models are already in inference mode after loading, training and
+        export; this is for chaining and for models you modified by hand.
+        """
+        raise LofopError(f"eval() {_TORCH_ONLY}; exported models always run in inference mode")
 
 
 class ModelEvents(EventBus):
@@ -484,6 +590,26 @@ def _check_threshold(name: str, value: float) -> None:
         raise LofopError(f"{name} must be in [0, 1]", context={"got": value})
 
 
+def _open_viewer() -> Any:
+    from lofop.runtime.display import Viewer
+
+    return Viewer("LOFOP")
+
+
+def _keep_classes(result: Results, keep: frozenset[int]) -> Results:
+    """``result`` restricted to detections whose label is in ``keep``."""
+    indices = [i for i, label in enumerate(result.labels) if int(label) in keep]
+    return result if len(indices) == len(result) else result.select(indices)
+
+
+def _render(result: Results, image: Any, *, show_labels: bool, show_conf: bool) -> Any:
+    """``result`` drawn on its own image (or on ``image`` when it holds none)."""
+    return result.plot(
+        image if result.orig_img is None else None,
+        show_labels=show_labels, show_conf=show_conf,
+    )
+
+
 def _save_rendered(
     result: Results,
     image: Any,
@@ -495,33 +621,11 @@ def _save_rendered(
     show_conf: bool,
 ) -> Path:
     """Draw ``result`` on its image and write it without overwriting anything."""
-    rendered = result.plot(
-        image if result.orig_img is None else None,
-        show_labels=show_labels, show_conf=show_conf,
-    )
+    rendered = _render(result, image, show_labels=show_labels, show_conf=show_conf)
     label = name or getattr(image, "filename", "") or ""
     stem = Path(label).stem if label else f"image_{index}"
     suffix = ".jpg" if Path(str(label)).suffix.lower() in (".jpg", ".jpeg") else ".png"
     return write_new_image(rendered, directory, stem, suffix)
-
-
-def write_new_image(image: Any, directory: Path, stem: str, suffix: str) -> Path:
-    """Save under ``directory`` as ``stem``/``stem_<n>`` -- never replacing a file.
-
-    The exclusive-create open makes the no-overwrite rule hold even when
-    several processes write into the same directory.
-    """
-    fmt = "JPEG" if suffix == ".jpg" else "PNG"
-    for attempt in range(100_000):
-        path = directory / (f"{stem}{suffix}" if attempt == 0 else f"{stem}_{attempt}{suffix}")
-        try:
-            with path.open("xb") as handle:
-                image.save(handle, format=fmt, **({"quality": 95} if fmt == "JPEG" else {}))
-        except FileExistsError:
-            continue
-        return path
-    raise LofopError("No free file name for the rendered prediction",
-                     context={"directory": str(directory), "stem": stem})
 
 
 def _onnx_parameters(path: Path) -> tuple[int | None, int | None]:

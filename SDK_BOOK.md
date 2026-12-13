@@ -2,7 +2,7 @@
 
 **A complete guide to the LOFOP Python SDK, from your first detection to extending the framework.**
 
-LOFOP 1.2.2 &middot; Python 3.10+ &middot; Apache-2.0
+LOFOP 1.3.0 &middot; Python 3.10+ &middot; Apache-2.0
 
 ---
 
@@ -94,7 +94,7 @@ keep working.
 Verify:
 
 ```bash
-lofop version      # 1.2.2
+lofop version      # 1.3.0
 lofop doctor       # environment + which ops backend is active
 ```
 
@@ -246,13 +246,45 @@ print([det.class_names[i] for i in hit.labels])     # ['cat', 'dog']
 | `save(path)` | write a self-describing checkpoint | 7 |
 | `fuse()` | fold BatchNorm into convolutions for deployment | 14 |
 | `optimize()` | CPU inference optimisation | 14 |
+| `to(device)`, `cuda()`, `cpu()` | move the model; chainable | 3 |
+| `half()`, `float()`, `eval()` | FP16 / FP32 / inference mode; chainable | 3 |
 | `num_parameters` | parameter count (property) | 5 |
+
+### Device and precision
+
+PyTorch models move and change precision with chainable methods, each returning the
+model:
+
+```python
+model = LOFOP("lofop-s").cuda().half().eval()   # GPU, FP16, inference mode
+model.to("cuda:1")                              # any torch device string
+model.cpu().float()                             # back to CPU, FP32
+```
+
+Inputs follow the model's device and precision automatically, and results always come
+back as float32. A few things to know:
+
+- `half()` rounds the weights to FP16. `float()` converts them back but cannot restore
+  the lost precision, so results come back close to the original, not identical.
+  Reload the checkpoint for exact FP32 weights.
+- `train()` converts a half model back to FP32 (and logs it), since training runs in
+  FP32 with AMP on GPUs.
+- `export()` always reads FP32 weights. Pass `half=True` to export for FP16 targets
+  (TensorRT, OpenVINO).
+- `cuda()` without a usable GPU raises `LofopError` naming the problem.
+
+An exported model (`LOFOP("model.onnx")`) has its device and precision fixed when it is
+opened or exported, so these methods raise a `LofopError` that says what to do instead:
+`LOFOP("model.onnx", device="cuda")`, or export with `half=True`. RT-DETR supports all of
+them. RF-DETR supports `to` / `cuda` / `cpu` / `eval`, but `rfdetr` manages its own
+precision, so its `half()` points you to `export(half=True)`.
 
 ### predict in detail
 
 ```python
 predict(source, *, conf=None, score_threshold=None, stream=False, save=False,
-        save_dir="runs/predict", show_labels=True, show_conf=True)
+        save_dir="runs/predict", show=False, classes=None, vid_stride=1,
+        show_labels=True, show_conf=True)
     -> list[Results]            # or a generator of Results with stream=True
 ```
 
@@ -263,8 +295,9 @@ det.predict("a.jpg")                            # one path
 det.predict(["a.jpg", "b.jpg", "c.jpg"])        # several
 det.predict("photos/")                          # a folder (images and videos, sorted)
 det.predict("photos/*.png")                     # a glob pattern
-det.predict("clip.mp4")                         # a video, frame by frame (needs OpenCV)
-det.predict("rtsp://camera/stream")             # a stream (needs OpenCV)
+det.predict("clip.mp4")                         # a video, frame by frame
+det.predict("rtsp://camera/stream")             # an RTSP / HTTP(S) stream
+det.predict(0)                                  # webcam 0 (also the string "0")
 det.predict(Image.open("a.jpg"))                # PIL
 det.predict(frame)                              # HWC uint8 RGB numpy array
 det.predict(torch.rand(3, 640, 640))            # CHW tensor in [0, 1]
@@ -272,8 +305,32 @@ det.predict(torch.rand(8, 3, 640, 640))         # a batch: 8 results
 det.predict(frame_generator())                  # any iterable of the above
 ```
 
-Video decoding uses OpenCV when it is installed (`pip install opencv-python-headless`);
-without it LOFOP says so. Frames you decode yourself always work.
+Videos, streams and cameras are decoded with OpenCV, which `pip install lofop` installs
+(`opencv-python-headless`). Frames you decode yourself always work.
+
+#### Real-time: show, classes, vid_stride
+
+```python
+# A live webcam loop: people only, every 2nd frame, drawn in a window.
+for result in model.predict(0, stream=True, show=True, classes="person", vid_stride=2):
+    print(len(result), f"{result.speed['inference_ms']:.1f} ms")
+```
+
+- `classes` keeps only the classes you name: one class name or index, or a list
+  (`classes=["person", "car"]`, `classes=[0, 2]`). An unknown name raises `LofopError`
+  listing the model's classes. It combines with `conf` (the per-class thresholds apply
+  first).
+- `vid_stride=n` runs on every n-th frame of videos, streams and cameras. Frame names
+  keep their original index (`clip_0`, `clip_3`, ...). Skipped frames are grabbed but
+  not decoded, so a stride also saves the decode cost. Images and folders of images are
+  never skipped.
+- `show=True` draws each result in an OpenCV window. Press `q` or `Esc`, or close the
+  window, to stop: the stream ends and the results so far are returned. A live window
+  needs OpenCV's GUI build and a display. LOFOP's default `opencv-python-headless` has
+  no windows, so `show=True` raises a `LofopError` saying to install `opencv-python`.
+  On servers, use `save=True` instead.
+
+`track()` takes the same three options.
 
 #### Streaming
 
@@ -289,6 +346,13 @@ for result in model.predict("traffic.mp4", stream=True):
 `model.predict(source)`.
 
 #### Confidence thresholds
+
+Every LOFOP path -- PyTorch, `lofop.runtime` and the C++ SDK -- defaults to a
+confidence threshold of **0.25** and keeps a detection whose score is **at or above** it
+(`>=`), so a model returns the same boxes before and after export. `evaluate` (and
+validation during `train`) scores at 0.05 instead (`lofop.training.EVAL_SCORE_THRESHOLD`),
+because mAP needs the low-confidence detections the inference default hides; the model's
+own threshold is restored afterwards.
 
 `conf` sets the threshold for one call; the model's own threshold is restored afterwards
 even if the call raises. A float applies to every class; a mapping sets per-class
@@ -390,6 +454,8 @@ class Results:
 | `result.to_supervision()` | `supervision.Detections` (chapter 13), with class names |
 | `result.plot(image=None, show_labels=True, show_conf=True)` | annotated PIL image |
 | `result.save(path)` | writes `plot()` to `path` |
+| `result.show(**plot_kwargs)` | opens `plot()` in the system image viewer; returns it |
+| `result.save_crop(save_dir="runs/crops", file_name=None)` | one image per detection, by class; returns the paths |
 | `result.select(indices)`, `.filter_by_class(thresholds, default)` | filtered copies |
 
 ```python
@@ -401,6 +467,19 @@ print(result.speed)                       # {'preprocess_ms': 3.1, 'inference_ms
 result.save("annotated/photo.jpg")        # boxes, masks and keypoints drawn
 payload = result.to_json(indent=2)        # for an API response
 ```
+
+`save_crop` writes each detection's box region to `save_dir/<class name>/<file_name>.jpg`.
+`file_name` defaults to the source's stem. Boxes are clipped to the image, boxes with no
+pixels left are skipped, and, like every LOFOP writer, it never overwrites a file
+(`photo_1.jpg`, ...):
+
+```python
+for result in model.predict("shelf.jpg"):
+    paths = result.save_crop("crops/")    # crops/bottle/shelf.jpg, crops/can/shelf.jpg, ...
+```
+
+`show()` uses Pillow's viewer, so it works with the default headless OpenCV. For a live
+window over a video or camera, use `predict(source, show=True)`.
 
 `boxes`, `scores` and `labels` stay plain Python lists, so results serialize, compare and
 travel between processes with no numpy or torch on the host. When you want arrays, use
@@ -1454,12 +1533,16 @@ detections = det.predict(image)
 
 The same runtime exists as a C++ library for hosts with no Python at all. It
 links the same `lofop/csrc` kernels, so preprocessing and post-processing are
-bit-identical to the Python path. It reads `lofop.output_format` from the graph, so an
+bit-identical to the Python path. Like `lofop.runtime` it is zero-config: it reads the
+`lofop.class_names` and `lofop.image_size` the exporter stores (names for every
+detection, the input size of a dynamic-shape graph) and `lofop.output_format`, so an
 LF-DETR export decodes without NMS automatically; `Options::decoding`
 (`Decoding::Auto`, `Nms`, `NmsFree`; `decoding` in the C ABI) overrides that. For
-segmentation and pose graphs the C++ SDK returns the boxes only, and it does not read
-the stretch-preprocessed RT-DETR / RF-DETR exports. See
-[`docs/cpp-sdk.md`](docs/cpp-sdk.md).
+segmentation and pose graphs the C++ SDK returns the boxes only. It checks the
+preprocessing, box format and score kind the exporter stores, and refuses at load time,
+with a `lofop::Error` naming the reason, a graph it cannot decode, such as the
+stretch-preprocessed `cxcywh` RT-DETR / RF-DETR exports. Serve those with
+`lofop.runtime`. See [`docs/cpp-sdk.md`](docs/cpp-sdk.md).
 
 ### Which path should you use
 
@@ -1761,7 +1844,11 @@ lofop dataset show     --format coco --source instances.json -o vis/ --limit 10
 lofop train    --config configs/train/example.yaml
 lofop train    --config configs/train/example.yaml --resume
 
-lofop predict  --config n --checkpoint best.pt --source image.png
+lofop predict  --model n --checkpoint best.pt --source image.png
+lofop predict  --model lofop-s --source images/ clip.mp4 --conf 0.4 --classes person car \
+               --save --save-dir runs/predict --json
+lofop predict  --model model.onnx --source rtsp://cam/stream --vid-stride 3 --show
+lofop predict  --model best.pt --source 0 --show            # webcam 0; q or Esc quits
 lofop evaluate --config n --checkpoint best.pt --format coco --source val.json
 
 lofop benchmark --config lofop/configs/lofop-detect/n.yaml --results-dir results/
@@ -1771,6 +1858,16 @@ lofop export    --config lofop/configs/lofop-detect/lf-detr-s.yaml --checkpoint 
 
 lofop runs list --root runs/registry
 ```
+
+`lofop predict` takes anything `LOFOP()` opens as `--model` (a variant name, a config
+YAML, a `.pt` checkpoint or an exported `.onnx`) and anything `predict()` reads as
+`--source`: images, folders, videos, a webcam index or an RTSP/HTTP stream, several at
+once. Results print as they arrive, so a camera or stream runs until `q`/`Esc` (with
+`--show`) or Ctrl+C. The other options map one-to-one onto `predict()`: `--conf`,
+`--classes` (names or indices), `--vid-stride`, `--save`, `--save-dir` and `--show`. Add
+`--json` for one JSON document, or `-o file.json` to write it. `--checkpoint` and
+`--num-classes` apply to PyTorch models only. With an `.onnx` model they are refused, and
+the command runs without PyTorch installed.
 
 The dataset commands need no PyTorch, so they run on an edge box or in CI.
 
@@ -1932,7 +2029,8 @@ Detector(model="lofop-s", *, num_classes=None, checkpoint=None, class_names=None
 Detector.load(path, **kwargs) -> Detector
 
 .predict(source, *, conf=None, score_threshold=None, stream=False, save=False,
-         save_dir="runs/predict", show_labels=True, show_conf=True)
+         save_dir="runs/predict", show=False, classes=None, vid_stride=1,
+         show_labels=True, show_conf=True)
          -> list[Results] | Iterator[Results]
 .add_callback(event, fn) -> fn
 .names -> dict[int, str]
@@ -1941,7 +2039,9 @@ Detector.load(path, **kwargs) -> Detector
                strong_augment=True, output_path="runs/preview/batch_preview.png") -> Path
 .track(source, *, conf=None, score_threshold=0.1, strong_threshold=0.5,
        weak_threshold=0.1, max_cost=0.8, grace_frames=30, confirm_after=3,
-       class_aware=True, tracker=None) -> Iterator[Results]
+       class_aware=True, tracker=None, show=False, classes=None, vid_stride=1)
+       -> Iterator[Results]
+.to(device) / .cuda(index=None) / .cpu() / .half() / .float() / .eval() -> Detector
 .train(config: TrainConfig | None = None, /, **kwargs)   # TrainConfig fields or aliases
 .evaluate(val_data, *, batch_size=8) -> DetectionMetrics
 .export(path=None, *, format=None, half=None, int8=None, dynamic=None,
@@ -2054,8 +2154,9 @@ Stated plainly, so you can plan around it:
   exporters are tested against stand-ins in CI, not on device. RT-DETR exports are
   verified on randomly initialised models only (the test machine cannot download the
   pretrained weights).
-- **The C++ SDK reads boxes only** from segmentation and pose graphs, and does not
-  decode the stretch-preprocessed RT-DETR / RF-DETR exports. It does decode LF-DETR.
+- **The C++ SDK reads boxes only** from segmentation and pose graphs, and refuses the
+  stretch-preprocessed RT-DETR / RF-DETR exports at load time with a clear error. It
+  does decode LF-DETR.
 - **Pose flip augmentation disabled**, pending left/right keypoint pair mapping.
 - **`strong_augment` unsupported** for segmentation and pose.
 - **CUDA ops tier and the DDP training path** are implemented and guarded but have not

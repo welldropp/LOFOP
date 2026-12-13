@@ -13,14 +13,56 @@ modern computer-vision engineering practices while remaining self-contained.
 > Core engine, data subsystem (with visualization), three-tier native ops (Python /
 > C++ / optional CUDA), the LOFOP-Detect family (detection + segmentation + pose
 > variants), training engine (schedulers, early stopping, strong augmentation), full
-> CLI, Python SDK, and verified ONNX (fixed + dynamic shapes) / TensorRT export.
-> 642 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> CLI, Python SDK, LF-DETR (native NMS-free transformers), RT-DETR / RF-DETR adapters,
+> verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
+> a torch-free Python runtime and a C++17 SDK that return the same detections.
+> 1,016 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
 📖 **New here?** Read the [Operator's Manual](MANUAL.md) for installing, training, exporting
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
+
+## Unreleased (since 1.3.0)
+
+- **Real-time inference**: `predict(source, show=True, classes=["person"], vid_stride=2)`
+  on images, folders, videos, webcams (`0`) and RTSP streams; `track()` takes the same
+  options. Also `Results.show()` and `Results.save_crop()`.
+- **Torch-style device and precision**: `LOFOP("lofop-s").cuda().half().eval()`, plus
+  `to()`, `cpu()` and `float()`.
+- **`lofop predict`** takes any model (a variant name, `.pt` or `.onnx`) and any source,
+  with `--conf`, `--classes`, `--vid-stride`, `--save`, `--save-dir` and `--show`.
+- **The C++ SDK refuses graphs it cannot decode** (RT-DETR / RF-DETR) with a clear error,
+  rather than returning no boxes.
+- The quality benchmark scores at the evaluation threshold again.
+
+## What's new in 1.3.0
+
+- **LF-DETR** (`lf-detr-n`, `-s`, `-ex`): LOFOP's own NMS-free transformer family
+  (LumenNet backbone, LumenEncoder neck, LumenHead decoder with encoder-side query
+  selection). Its ONNX graph carries `output_format: query`, so the PyTorch model, the
+  torch-free runtime and the C++ SDK all decode it with **no NMS** and agree on the result.
+- **One `LOFOP(...)` entry point** for variant names, configs, `.pt` checkpoints and
+  exported `.onnx` files. Task-aware names (`lofop-n/s/m/ex`, `lofop-seg`, `lofop-pos`),
+  with the earlier `lofop-detect-*` names still accepted.
+- **More export targets**: OpenVINO, LiteRT/TFLite and TorchScript join ONNX and
+  TensorRT, for detection, segmentation and pose. Segmentation and pose ONNX graphs
+  decode in the torch-free runtime too.
+- **RT-DETR and RF-DETR adapters** (Apache-2.0, via `transformers` and `rfdetr`). The
+  non-Apache `rfdetr[plus]` weights are refused with a `ModelError`.
+- **One confidence rule everywhere**: every path (PyTorch, `lofop.runtime`, C++, the
+  native and CUDA kernels) now defaults to **0.25** and keeps a score **at or above**
+  the threshold (`>=`). The PyTorch dense models used 0.05 before, so they returned more
+  boxes than their own exports. Evaluation still scores at 0.05 (`EVAL_SCORE_THRESHOLD`),
+  so reported mAP is unchanged.
+- **Zero-config C++ SDK**: it reads the `class_names` and `image_size` an export stores,
+  so detections carry their names and dynamic-shape graphs run at their trained size
+  with no side files (`lofop_detector_class_name` in the C ABI).
+- **Faster query-model training**: the rectangular assignment solver matches 3 objects to
+  300 queries in under a millisecond, down from about 0.3 s.
+- Python 3.10-3.13 in CI. One version, `1.3.0`, across the package, the C++ SDK and the
+  docs. Full list: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What works today
 
@@ -75,15 +117,19 @@ your first detection through tracking, NMS-free models, deployment and extending
 - **Experiment tracking (MLOps)** — `with lofop.mlops.track("runs/registry"):` records every
   training run (settings, environment, per-epoch history, best/final metrics) as plain JSON
   through the event bus; inspect with `lofop runs list / show / compare`. Torch-free.
-- **ONNX + TensorRT export** — `lofop export` writes a numerically verified ONNX graph (network +
-  box decoding; `--dynamic` for variable input sizes, verified at two resolutions), or a
-  TensorRT engine (`--format tensorrt --fp16`) via that same ONNX;
+- **Export: ONNX, TensorRT, OpenVINO, LiteRT, TorchScript** — `lofop export` writes a
+  numerically verified ONNX graph (network + box decoding; `--dynamic` for variable input
+  sizes, verified at two resolutions), a TensorRT engine (`--format tensorrt --fp16`) via that
+  same ONNX, or an OpenVINO / LiteRT (`tflite`) / TorchScript model. Every export records its
+  class names, image size, task and output format, so runtimes need no side files;
   `postprocess_dense` finishes inference torch-free with the C++ NMS, so serving hosts need only a
   runtime + the LOFOP core. Details: [`docs/deploy.md`](docs/deploy.md).
 - **C++ SDK + torch-free Python runtime** — the same detector runs from either language on one
   exported model: `lofop::Detector model("model.onnx")` in C++ (no Python in the artifact) and
   `from lofop.runtime import Detector` in Python (no torch). Both bind the *same* kernels
-  (letterbox, dense decode, class-aware NMS), so they cannot drift; a C ABI
+  (letterbox, dense decode, class-aware NMS), so they cannot drift. Both read the class names,
+  input size and output format (dense or NMS-free) from the model, and both default to a 0.25
+  confidence threshold kept with `>=`. A C ABI
   (`lofop/lofop_c.h`) carries the same pipeline to Go/Rust/C#/Java. Details:
   [`docs/cpp-sdk.md`](docs/cpp-sdk.md).
 - **Deployment scaffolding** — CPU / CUDA / ONNX Runtime Docker images ([`docker/`](docker/README.md)).
@@ -155,7 +201,8 @@ lofop dataset show     --format coco --source instances.json -o vis/ --limit 10
 ```bash
 python examples/train_shapes.py --epochs 30 --workdir runs/shapes
 lofop benchmark --config lofop/configs/lofop-detect/n.yaml --config lofop/configs/lofop-detect/s.yaml -o table.md
-lofop predict  --config n --checkpoint runs/shapes/checkpoints/best.pt --source image.png
+lofop predict  --model n --checkpoint runs/shapes/checkpoints/best.pt --source image.png
+lofop predict  --model model.onnx --source clip.mp4 --classes person --vid-stride 2 --save
 lofop evaluate --config n --checkpoint runs/shapes/checkpoints/best.pt --format coco --source val.json
 lofop export --config lofop/configs/lofop-detect/n.yaml --checkpoint runs/shapes/checkpoints/best.pt -o model.onnx
 lofop export --config lofop/configs/lofop-detect/n.yaml --format tensorrt --fp16 -o model.engine   # NVIDIA GPU
@@ -198,14 +245,19 @@ for frame in det.track(frame_paths):
 ```cpp
 #include <lofop/lofop.hpp>                       // no Python, no PyTorch
 lofop::Detector model("model.onnx");
-for (const auto& hit : model.predict("image.ppm")) std::cout << hit.confidence;
+for (const auto& hit : model.predict("image.ppm"))   // names come from the model
+    std::cout << hit.name << ' ' << hit.confidence << '\n';
 ```
 
 ```python
 from lofop.runtime import Detector               # no PyTorch
 model = Detector("model.onnx")
-results = model.predict("image.jpg")
+for hit in model.predict("image.jpg"):
+    print(hit.name, hit.confidence, hit.box)
 ```
+
+Every path defaults to a confidence threshold of **0.25** and keeps a score equal to it.
+Change it per call with `conf=` (Python) or `options.score_threshold` (C++).
 
 Lower-level control remains fully public — registries, `Config`, `Trainer`, and the deploy
 functions are the same objects the SDK uses:
@@ -234,16 +286,19 @@ class MyNet: ...
 lofop/
   core/          # registry, config, events, plugins, logging, exceptions (torch-free)
   data/          # canonical dataset model, COCO/YOLO/VOC adapters, validator, statistics
-  models/        # LOFOP-Detect: RidgeNet, DeltaFusion, ApexHead, losses, assigner
+  models/        # LOFOP-Detect, LF-DETR (lf_detr.py), query models, RT-/RF-DETR adapters
   training/      # trainer, EMA, checkpoints, torch data bridge, COCO-protocol evaluator
-  deploy/        # ONNX + TensorRT export, torch-free post-processing
+  deploy/        # ONNX/TensorRT/OpenVINO/LiteRT/TorchScript export, torch-free post-processing
   ops/ + csrc/   # native C++/CUDA IoU, NMS, Soft-NMS, decode + assignment solver
   tracking/      # Kalman motion model, IoU association, LofopTracker (opt-in extra)
   utils/         # model benchmarking (metric table, FLOPs, FPS)
+  api.py         # LOFOP(...): one entry point for names, configs, .pt and .onnx
   sdk.py         # high-level Python SDK: the Detector class (docs/sdk.md)
+  zoo.py         # model names, aliases, list_models() and the license guardrail
+  mlops/         # experiment registry (lofop runs list / show / compare)
   runtime/       # torch-free ONNX inference: Detector, Detection, Image
   csrc/          # C++ kernels: box ops + shared letterbox preprocessing
-  configs/       # packaged model family definitions (n, s, ex)
+  configs/       # packaged model family definitions (LOFOP-Detect, query, LF-DETR)
   cli.py         # `lofop` command: dataset / train / benchmark / export
 cpp/             # C++ inference SDK (CMake): headers, C ABI, tests, example
 configs/         # training config examples
@@ -251,14 +306,16 @@ docker/          # CPU, CUDA, and ONNX Runtime images
 docs/            # architecture, per-module references, LOFOP-Detect design doc
 benchmarks/      # reusable performance measurement scripts
 examples/        # end-to-end runnable demos
-tests/           # pytest suite mirroring the package layout (642 tests)
+tests/           # pytest suite mirroring the package layout (1,016 tests)
 ```
 
 ## Development
 
 ```bash
 python -m pytest                                   # run the test suite
-ruff check lofop tests benchmarks examples         # lint
+ruff check lofop tests benchmarks examples scripts # lint
+python scripts/check_version_sync.py               # one version everywhere
+cmake -S cpp -B build && cmake --build build && ctest --test-dir build   # C++ SDK
 python benchmarks/bench_core.py -o report.md       # core engine micro-benchmarks
 python benchmarks/bench_ops.py                     # C++ vs Python ops speedups
 python benchmarks/bench_detect.py                  # detector params + latency

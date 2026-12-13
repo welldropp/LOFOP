@@ -90,7 +90,7 @@ class LofopDetect(nn.Module):
         box_weight: float = 2.0,
         box_loss: str = "giou",
         dfl_weight: float = 0.5,
-        score_threshold: float = 0.05,
+        score_threshold: float = 0.25,
         nms_iou: float = 0.6,
         max_detections: int = 300,
         nms_mode: str = "greedy",
@@ -311,7 +311,7 @@ class LofopDetect(nn.Module):
         results = []
         for image_index in range(images.shape[0]):
             scores, labels = scores_all[image_index].max(dim=1)
-            keep_mask = scores > self.score_threshold
+            keep_mask = scores >= self.score_threshold
             if peaks is not None:
                 keep_mask &= peaks[image_index]
             if not keep_mask.any():

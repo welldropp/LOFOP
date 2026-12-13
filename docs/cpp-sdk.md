@@ -88,8 +88,8 @@ owns one slot. Their graphs have the same `boxes` / `scores` layout as dense
 graphs (one row per slot instead of per location; LF-DETR adds a third,
 `query_index`, which the SDK ignores) and carry `lofop.output_format = "query"`
 in the ONNX metadata. The ONNX Runtime engine reads that entry, and the
-detector then takes each slot's best class, keeps scores above the threshold
-and sorts them -- a stable sort, so equal scores keep slot order -- with **no
+detector then takes each slot's best class, keeps scores at or above the
+threshold and sorts them -- a stable sort, so equal scores keep slot order -- with **no
 NMS**. `Options::decoding` overrides the metadata:
 
 ```cpp
@@ -154,9 +154,39 @@ Segmentation and pose variants now export to ONNX too (extra `coefficients` /
 runtime (`LOFOP("seg.onnx")`) assembles their masks and keypoints; the C++ SDK
 reads the leading `boxes`/`scores` outputs of any of these graphs and returns
 detections only. LF-DETR graphs decode in full (see *NMS-free models* above).
-The RT-DETR / RF-DETR exports use a different preprocessing (plain resize,
-mean/std) that the C++ SDK does not implement; serve those with the Python
-runtime.
+The RT-DETR / RF-DETR exports use a different contract (plain resize with
+mean/std, `cxcywh` boxes in normalised units, and logits for RF-DETR) that the
+C++ SDK does not implement. Serve those with the Python runtime.
+
+### The model-contract check
+
+The ONNX Runtime engine refuses at load time a graph whose stored contract it
+cannot decode, rather than returning wrong boxes. It reads four metadata
+entries and accepts a model only when each one is absent or matches what the
+SDK implements:
+
+| Metadata | Accepted | Refused (example) |
+|---|---|---|
+| `lofop.preprocess` `resize` | `letterbox` | `stretch` (RT-DETR, RF-DETR) |
+| `lofop.box_format` | `xyxy` | `cxcywh` |
+| `lofop.box_units` | `pixels` | `normalized` |
+| `lofop.score_kind` | `probabilities` | `logits` (RF-DETR) |
+
+A refused model throws `lofop::Error` (in the C ABI, `lofop_detector_create`
+returns NULL and `lofop_last_error()` holds the message), for example:
+
+```text
+Cannot run 'rtdetr-l.onnx' with the LOFOP C++ SDK: it expects 'stretch'
+preprocessing, but the C++ SDK letterboxes every input. Use lofop.runtime.Detector or LOFOP("rtdetr-l.onnx") in Python, which read
+this model's full contract.
+```
+
+Every native LOFOP export (dense and LF-DETR) passes. A graph exported before
+these entries existed states none of them, and is accepted as before. The check
+is `lofop::parse_model_contract` and `lofop::unsupported_contract`
+(`cpp/src/metadata.cpp`). It is unit-tested in `cpp/tests/test_lofop.cpp` and
+end-to-end in `tests/test_cross_path_parity.py`, which rewrites a real export's
+metadata to each refused contract.
 
 ## API
 
@@ -184,14 +214,36 @@ lofop::Options options;
 options.score_threshold = 0.5f;      // default 0.25
 options.nms_iou         = 0.6f;
 options.max_detections  = 300;
-options.image_size      = 0;         // 0 = read it from the graph
+options.image_size      = 0;         // 0 = from the model (see below)
 options.pad_value       = 0.447f;    // letterbox fill
 options.soft_nms        = false;     // true = Soft-NMS score decay
 options.decoding        = lofop::Decoding::Auto;  // NMS or NMS-free, from the model
-options.class_names     = {"cat", "dog"};
+options.class_names     = {"cat", "dog"};   // empty = the model's own names
 ```
 
 The defaults match `lofop.runtime.Detector`, so neither side restates them.
+A detection is kept when its score is **at or above** `score_threshold`
+(`>=`), the rule every LOFOP path uses (PyTorch, `lofop.runtime`, the native
+and CUDA kernels).
+
+### Zero-config: names and input size from the model
+
+`Detector::export` (Python) stores `lofop.class_names` and `lofop.image_size`
+in the ONNX graph's metadata. The ONNX Runtime engine reads both, so a C++
+host needs no side files:
+
+- **Class names.** With `Options::class_names` empty, `Detection::name` comes
+  from the model's names; an explicit list still wins.
+  `detector.class_names()` returns the names in effect, and a label with no
+  name falls back to `"class_<label>"`.
+- **Input size.** With `Options::image_size = 0`: the graph's fixed input
+  side, else `lofop.image_size` (dynamic-shape exports), else 640 -- the same
+  precedence as `lofop.runtime.Detector`.
+
+The JSON values are read by `lofop::parse_json_string_list` and
+`lofop::parse_json_positive_int` (`cpp/src/metadata.cpp`), which need no JSON
+library and decode `\uXXXX` escapes (surrogate pairs included) to UTF-8. A
+custom `Engine` supplies names by overriding `class_names()`.
 
 ### `lofop::Detection`
 
@@ -211,6 +263,8 @@ class MyEngine : public lofop::Engine {
     std::string backend() const override;
     // Optional: "query" for NMS-free models; "dense" (the default) otherwise.
     std::string output_format() const override;
+    // Optional: the model's class names, index = label (default: none).
+    std::vector<std::string> class_names() const override;
 };
 
 lofop::Detector detector(std::make_unique<MyEngine>(), options);
@@ -235,7 +289,8 @@ if (det == NULL) { fprintf(stderr, "%s\n", lofop_last_error()); return 1; }
 const lofop_detection* hits = NULL;
 int32_t n = lofop_detector_predict_path(det, "image.ppm", &hits);
 for (int32_t i = 0; i < n; ++i) {
-    printf("%d %.3f [%.1f %.1f %.1f %.1f]\n", hits[i].label, hits[i].confidence,
+    const char* name = lofop_detector_class_name(det, hits[i].label);  /* model's name */
+    printf("%s %.3f [%.1f %.1f %.1f %.1f]\n", name ? name : "?", hits[i].confidence,
            hits[i].x1, hits[i].y1, hits[i].x2, hits[i].y2);
 }
 lofop_detector_free(det);

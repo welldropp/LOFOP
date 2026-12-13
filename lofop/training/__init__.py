@@ -12,7 +12,12 @@ except ModuleNotFoundError as exc:
 
 from lofop.training.checkpoint import CheckpointManager
 from lofop.training.ema import ModelEMA
-from lofop.training.evaluator import DetectionMetrics, evaluate_detections
+from lofop.training.evaluator import (
+    EVAL_SCORE_THRESHOLD,
+    DetectionMetrics,
+    evaluate_detections,
+    evaluation_threshold,
+)
 from lofop.training.hooks import TensorBoardHook, attach_tensorboard
 from lofop.training.schedulers import build_scheduler
 from lofop.training.torch_data import (
@@ -24,6 +29,8 @@ from lofop.training.torch_data import (
 from lofop.training.trainer import Trainer, warmup_cosine_lr
 
 __all__ = [
+    "EVAL_SCORE_THRESHOLD",
+    "evaluation_threshold",
     "Trainer",
     "warmup_cosine_lr",
     "build_scheduler",

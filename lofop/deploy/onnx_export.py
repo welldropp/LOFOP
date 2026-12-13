@@ -173,7 +173,7 @@ class QueryExportWrapper(ExportModule):
 
     The same two tensors, in the same layout, as a dense LOFOP graph -- only
     the contract differs: ``output_format`` is ``query``, so a runtime takes
-    each slot's best class, keeps scores above the threshold and sorts them,
+    each slot's best class, keeps scores at or above the threshold and sorts them,
     with **no suppression**. Training gave each object one slot, so there is
     nothing to suppress.
     """

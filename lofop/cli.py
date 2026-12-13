@@ -14,7 +14,9 @@ Current commands::
     lofop dataset show     --format coco --source ann.json -o vis/ [--limit 10]
     lofop train            --config configs/train_shapes.yaml
     lofop benchmark        --config lofop/configs/lofop-detect/n.yaml [...] [-o table.md]
-    lofop predict          --config s --checkpoint best.pt --source a.jpg b.jpg
+    lofop predict          --model best.pt --source photos/ clip.mp4 0 rtsp://cam/live
+                           [--conf 0.4] [--classes person car] [--vid-stride 2]
+                           [--save] [--save-dir runs/predict] [--show] [--json]
     lofop evaluate         --config s --checkpoint best.pt --format coco --source val.json
     lofop export           --config lofop/configs/lofop-detect/s.yaml -o model.onnx
     lofop doctor
@@ -31,6 +33,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from lofop.core.exceptions import LofopError
 from lofop.core.logging import configure_logging
@@ -98,15 +101,39 @@ def build_parser() -> argparse.ArgumentParser:
         help="write results.md, results.csv, and results.json to this directory",
     )
 
-    predict = commands.add_parser("predict", help="run detection on one or more images")
-    predict.add_argument("--config", required=True, help="model config YAML or variant name")
-    predict.add_argument("--checkpoint", default=None, help="weights (best.pt/last.pt) to load")
-    predict.add_argument("--num-classes", type=int, default=80, help="number of object classes")
-    predict.add_argument("--source", nargs="+", required=True, help="image path(s) to run on")
-    predict.add_argument("--size", type=int, default=640, help="inference resolution")
-    predict.add_argument(
-        "--score-threshold", type=float, default=None, help="confidence cut for this run",
+    predict = commands.add_parser(
+        "predict", help="detect objects in images, folders, videos, cameras or streams",
     )
+    predict.add_argument(
+        "--model", "--config", dest="model", required=True,
+        help="variant name (lofop-s, lf-detr-n, rtdetr-l, ...), config YAML, "
+             ".pt checkpoint, or exported .onnx file (runs torch-free)",
+    )
+    predict.add_argument("--checkpoint", default=None,
+                         help="weights to load into a variant or config")
+    predict.add_argument("--num-classes", type=int, default=None,
+                         help="classes of an untrained variant (default 80)")
+    predict.add_argument(
+        "--source", nargs="+", required=True,
+        help="images, folders, globs, videos, a camera index (0) or rtsp:// / http(s):// URLs",
+    )
+    predict.add_argument("--size", type=int, default=None,
+                         help="inference resolution (default: the model's)")
+    predict.add_argument("--device", default=None, help="cpu, cuda, cuda:1, ...")
+    predict.add_argument(
+        "--conf", "--score-threshold", dest="conf", type=float, default=None,
+        help="confidence threshold (default 0.25)",
+    )
+    predict.add_argument("--classes", nargs="+", default=None,
+                         help="keep only these classes (names or indices)")
+    predict.add_argument("--vid-stride", type=int, default=1,
+                         help="run on every n-th video/stream frame")
+    predict.add_argument("--save", action="store_true",
+                         help="write annotated images under --save-dir")
+    predict.add_argument("--save-dir", type=Path, default=Path("runs/predict"),
+                         help="where --save writes (default runs/predict)")
+    predict.add_argument("--show", action="store_true",
+                         help="live window; q or Esc stops (needs opencv-python with GUI)")
     predict.add_argument("--json", action="store_true", help="print JSON instead of text")
     predict.add_argument("-o", "--output", type=Path, default=None, help="write JSON results here")
 
@@ -319,31 +346,53 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_predict(args: argparse.Namespace) -> int:
-    from lofop import Detector
+def _predict_model(args: argparse.Namespace) -> Any:
+    """Open ``--model`` with the options that apply to it."""
+    from lofop import LOFOP
 
-    detector = Detector(
-        args.config, num_classes=args.num_classes, checkpoint=args.checkpoint,
-        image_size=args.size,
+    exported = Path(str(args.model)).suffix.lower() == ".onnx"
+    if exported and (args.checkpoint or args.num_classes):
+        raise LofopError("--checkpoint and --num-classes do not apply to an exported "
+                         ".onnx model; it carries its own weights and classes")
+    options: dict[str, Any] = {"device": args.device, "image_size": args.size}
+    if not exported:
+        options.update(checkpoint=args.checkpoint, num_classes=args.num_classes)
+    return LOFOP(args.model, **{key: value for key, value in options.items() if value})
+
+
+def _cmd_predict(args: argparse.Namespace) -> int:
+    model = _predict_model(args)
+    classes = None if args.classes is None else [
+        int(item) if item.isdigit() else item for item in args.classes
+    ]
+    results = model.predict(
+        args.source, conf=args.conf, classes=classes, vid_stride=args.vid_stride,
+        save=args.save, save_dir=args.save_dir, show=args.show, stream=True,
     )
-    results = detector.predict(args.source, score_threshold=args.score_threshold)
     payload = []
-    for path, detections in zip(args.source, results):
-        payload.append({
-            "image": str(path),
-            "boxes": detections.boxes,
-            "scores": detections.scores,
-            "labels": detections.labels,
-        })
+    try:
+        for index, result in enumerate(results):
+            item = {
+                "image": result.source or str(index),
+                "boxes": result.boxes,
+                "scores": result.scores,
+                "labels": result.labels,
+                "names": result.names,
+            }
+            if result.save_path is not None:
+                item["saved"] = str(result.save_path)
+            payload.append(item)
+            if not args.json:  # stream text as it is produced (cameras never end)
+                print(f"{item['image']}: {len(result)} detection(s)")
+                for box, score, name in zip(result.boxes, result.scores, result.names):
+                    coords = ", ".join(f"{value:.1f}" for value in box)
+                    print(f"  {name} ({score:.3f}) [{coords}]")
+    except KeyboardInterrupt:
+        print("Stopped.", file=sys.stderr)
+    if args.save and payload:
+        print(f"Annotated images written to {args.save_dir}", file=sys.stderr)
     if args.json:
         print(json.dumps(payload, indent=2))
-    else:
-        for item in payload:
-            print(f"{item['image']}: {len(item['boxes'])} detection(s)")
-            for box, score, label in zip(item["boxes"], item["scores"], item["labels"]):
-                name = detector.class_names[label]
-                coords = ", ".join(f"{value:.1f}" for value in box)
-                print(f"  {name} ({score:.3f}) [{coords}]")
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(payload, indent=2), encoding="utf-8")

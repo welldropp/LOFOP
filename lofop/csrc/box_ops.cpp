@@ -105,7 +105,8 @@ int32_t lofop_nms(const float* boxes, const float* scores, int32_t n, float iou_
 // Soft-NMS. Instead of hard-dropping boxes that overlap a kept box, decay
 // their scores -- linear (method 0): s *= 1 - iou when iou > iou_threshold;
 // gaussian (method 1): s *= exp(-iou^2 / sigma). Boxes whose decayed score
-// falls below `score_threshold` are discarded. Writes kept indices into
+// falls below `score_threshold` are discarded (a score equal to it is kept,
+// like every LOFOP threshold). Writes kept indices into
 // `keep_out` and their final scores into `scores_out` (both sized >= n, kept
 // in selection order, score-descending); returns how many were kept.
 int32_t lofop_soft_nms(const float* boxes, const float* scores, int32_t n, float iou_threshold,
@@ -122,9 +123,12 @@ int32_t lofop_soft_nms(const float* boxes, const float* scores, int32_t n, float
         int32_t best = -1;
         float best_score = score_threshold;
         for (int32_t i = 0; i < n; ++i) {
-            if (!done[static_cast<size_t>(i)] && live_scores[static_cast<size_t>(i)] > best_score) {
+            const float live = live_scores[static_cast<size_t>(i)];
+            // First box with the highest live score, among those >= threshold.
+            if (!done[static_cast<size_t>(i)] && live >= score_threshold &&
+                (best < 0 || live > best_score)) {
                 best = i;
-                best_score = live_scores[static_cast<size_t>(i)];
+                best_score = live;
             }
         }
         if (best < 0) {
@@ -161,7 +165,8 @@ int32_t lofop_soft_nms(const float* boxes, const float* scores, int32_t n, float
 }
 
 // Dense decode: per candidate row of an (n, num_classes) score matrix, find
-// the best class; emit the candidate when that score clears `threshold`.
+// the best class; emit the candidate when that score is >= `threshold` (the
+// boundary rule every LOFOP path shares: a score equal to the threshold passes).
 // Writes candidate row indices, class ids, and scores into the out arrays
 // (sized >= n); returns how many candidates were emitted. This replaces the
 // O(n * c) Python loop in torch-free deployment post-processing.
@@ -178,7 +183,7 @@ int32_t lofop_decode_dense(const float* scores, int32_t n, int32_t num_classes, 
                 best_score = row[c];
             }
         }
-        if (best_score > threshold) {
+        if (best_score >= threshold) {
             index_out[count] = i;
             label_out[count] = best;
             score_out[count] = best_score;

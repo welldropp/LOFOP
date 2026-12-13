@@ -34,7 +34,7 @@
 namespace lofop {
 
 // Version of the SDK, kept in step with the Python package.
-constexpr const char* kVersion = "1.2.2";
+constexpr const char* kVersion = "1.3.0";
 
 // Thrown for every failure this SDK reports: missing files, unreadable
 // images, malformed models, inference errors.
@@ -101,8 +101,8 @@ struct Options {
     float score_threshold = 0.25f;
     float nms_iou = 0.6f;
     int max_detections = 300;
-    // Model input side length. 0 means "read it from the graph", which works
-    // for fixed-shape exports; dynamic-shape models need it set.
+    // Model input side length. 0 means "from the model": the graph's fixed
+    // input shape, else its lofop.image_size metadata, else 640.
     int image_size = 0;
     // Padding fill for letterboxing, in [0, 1].
     float pad_value = 0.447f;
@@ -111,6 +111,8 @@ struct Options {
     float soft_sigma = 0.5f;
     // NMS or NMS-free decoding; Auto reads the model's metadata.
     Decoding decoding = Decoding::Auto;
+    // Label names, index = class. Empty means "from the model": the names an
+    // exported LOFOP model stores in its lofop.class_names metadata.
     std::vector<std::string> class_names;
 };
 
@@ -144,7 +146,41 @@ public:
     // (NMS-free). The ONNX Runtime engine reads it from the graph's
     // lofop.output_format metadata; other engines default to dense.
     virtual std::string output_format() const { return "dense"; }
+
+    // Class names the model carries, index = label. The ONNX Runtime engine
+    // reads the lofop.class_names metadata the Python exporter stores; empty
+    // when the model has none (labels are then named "class_<index>").
+    virtual std::vector<std::string> class_names() const { return {}; }
 };
+
+// Readers for the JSON-encoded values in a graph's lofop.* metadata.
+// A JSON list of strings, e.g. ["person", "car"]; empty when malformed.
+std::vector<std::string> parse_json_string_list(const std::string& json);
+// A positive JSON integer, e.g. 640; 0 when it is anything else.
+int parse_json_positive_int(const std::string& json);
+// A JSON string, e.g. "xyxy" (with the quotes); empty when it is anything else.
+std::string parse_json_string(const std::string& json);
+// The string value of `key` in a JSON object; empty when absent or not a string.
+std::string parse_json_object_string(const std::string& json, const std::string& key);
+
+// The parts of an export's lofop.* metadata that decide whether this SDK can
+// decode it. Empty fields mean the model did not state them.
+struct ModelContract {
+    std::string resize;      // lofop.preprocess["resize"]: "letterbox" or "stretch"
+    std::string box_format;  // lofop.box_format: "xyxy" or "cxcywh"
+    std::string box_units;   // lofop.box_units: "pixels" or "normalized"
+    std::string score_kind;  // lofop.score_kind: "probabilities" or "logits"
+};
+
+// Build a ModelContract from the raw (JSON-encoded) metadata values.
+ModelContract parse_model_contract(const std::string& preprocess, const std::string& box_format,
+                                   const std::string& box_units, const std::string& score_kind);
+
+// Why the C++ SDK cannot decode a model with this contract, or empty when it
+// can. It runs LOFOP's own graphs: letterboxed input, xyxy boxes in input
+// pixels, probabilities. RT-DETR / RF-DETR exports (stretched input,
+// normalized cxcywh boxes) belong to lofop.runtime or LOFOP("model.onnx").
+std::string unsupported_contract(const ModelContract& contract);
 
 // Build an ONNX Runtime engine for a model file.
 // Throws Error when the SDK was built without LOFOP_WITH_ONNXRUNTIME.
@@ -168,8 +204,11 @@ public:
     // Convenience overload that loads the file first.
     std::vector<Detection> predict(const std::string& image_path) const;
 
-    // Name for a class index, falling back to "class_<index>".
+    // Name for a class index: Options::class_names, else the model's own
+    // names, else "class_<index>".
     std::string class_name(int label) const;
+    // The names in effect: Options::class_names, else the model's.
+    const std::vector<std::string>& class_names() const;
 
     int input_size() const { return engine_->input_size(); }
     std::string backend() const { return engine_->backend(); }
@@ -181,6 +220,7 @@ public:
 private:
     std::unique_ptr<Engine> engine_;
     Options options_;
+    std::vector<std::string> model_class_names_;
 };
 
 }  // namespace lofop
