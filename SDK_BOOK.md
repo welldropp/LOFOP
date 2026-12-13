@@ -532,7 +532,8 @@ DeltaFusionV2, a distribution head trained with CIoU + DFL; see `docs/lofop-dete
 The LOFOP 1.2 models stay available under `-v1` names (`lofop-n-v1` 1.31M, `lofop-s-v1`
 3.84M, `lofop-ex-v1` 20.12M, `lofop-mb-n-v1`, `lofop-n-seg-v1`, ...) so older checkpoints
 keep loading. Call `det.fuse()` before deployment to fold BatchNorm into the convolutions
-and merge the neck's RepConv branches (chapter 7).
+and merge the neck's RepConv branches (chapter 7). A fused model is for inference: it saves
+and reloads as fused, but `train()` refuses it, so keep the unfused checkpoint for training.
 
 Measured CPU latency at 640px, batch 1 (p50, fused, 4 threads, this release):
 `lofop-n` 57 ms, `lf-detr-n` 130 ms, `lf-detr-s` 230 ms, `lf-detr-ex` 845 ms. The seg
@@ -965,8 +966,7 @@ detector's `image_size`, the shared letterbox, and the task's targets. It then d
 random batch and tiles the images into a grid, with the ground-truth boxes and class names
 drawn on. Segmentation variants also show their instance masks and pose variants their
 labelled keypoints. `strong_augment=True` (the default here) previews mosaic and colour
-jitter. Like `train()`, segmentation and pose models accept only the default recipe, so
-pass `strong_augment=False` for them. `source` may also be an already-loaded `Dataset`.
+jitter, for every task: the masks and keypoints move with their objects. `source` may also be an already-loaded `Dataset`.
 `batch_size` is capped at the dataset size, and the grid is the smallest square that
 fits. The file at `output_path` is replaced if it exists, and its directory is created.
 
@@ -1188,9 +1188,13 @@ Pose models export too: the graph adds a `keypoints` output, `(x, y, visibility)
 location, and the ONNX runtime returns `Results.keypoints` in original-image pixels,
 matching PyTorch to 3e-5 px in the parity test.
 
-**Known limit:** horizontal-flip augmentation is disabled for pose training, because
-flipping requires swapping left/right keypoint pairs and that mapping is not implemented
-yet. Pose runs therefore see less augmentation than detection runs.
+**Flipping pose data.** A horizontal flip must also swap left and right keypoints, or a
+mirrored left wrist would be taught as a left wrist. LOFOP reads the keypoint names from
+the dataset (COCO `categories[].keypoints`, e.g. `left_eye` / `right_eye`) and swaps each
+`left` name with its `right` counterpart. Pose datasets without keypoint names, or with a
+sided name that has no counterpart, are not flipped. `DetectionTorchDataset(...,
+flip_index=[...])` sets the order explicitly. `strong_augment=True` works for
+segmentation and pose too: mosaic moves masks and keypoints with their objects.
 
 ## 11. NMS-free detection: LF-DETR
 
@@ -1630,6 +1634,12 @@ ONNX export is **numerically verified** against the torch model at export time, 
 dynamic exports are verified at two resolutions. An export that would silently diverge
 fails instead (pass `verify=False` to keep the file without the check). TorchScript
 exports are verified the same way.
+
+From opset 18 (the default) the ONNX graph comes from PyTorch's `torch.export`-based
+exporter: a smaller graph, and no deprecation warning on every export. If that exporter
+fails or its graph does not verify, LOFOP falls back to the legacy TorchScript-based
+exporter and logs the reason. Opsets below 18 use the legacy exporter, and
+`det.export("model.onnx", exporter="legacy")` asks for it explicitly.
 
 LF-DETR needs one refinement. Its query selection is a top-k over proposal scores, and
 in an untrained (or weakly trained) model the 300th and 301st proposals can sit within
@@ -2459,8 +2469,8 @@ Stated plainly, so you can plan around it:
   CI checks resume, retries, extraction and conversion, but the COCO, VOC and
   Objects365 URLs have not been fetched from CI. `mirror=` points at another host if
   one moves.
-- **Pose flip augmentation disabled**, pending left/right keypoint pair mapping.
-- **`strong_augment` unsupported** for segmentation and pose.
+- **Pose flip needs keypoint names** (or an explicit `flip_index`); unnamed keypoints are
+  not flipped.
 - **CUDA ops tier and the DDP training path** are implemented and guarded but have not
   been exercised on real GPU hardware.
 

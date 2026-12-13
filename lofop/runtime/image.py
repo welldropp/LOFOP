@@ -65,17 +65,18 @@ class Image:
     def load(cls, path: str | Path) -> Image:
         """Decode an image file (any format Pillow reads) into RGB.
 
+        The EXIF orientation tag is applied, so the image is the one viewers show.
+
         Raises:
             DataError: If the file cannot be opened or decoded.
         """
         try:
-            from PIL import Image as PILImage
+            from lofop.data.orientation import open_image
         except ImportError as exc:  # pragma: no cover - Pillow is a core dep
             raise DataError("Pillow is required to load image files") from exc
         try:
-            with PILImage.open(path) as handle:
-                rgb = handle.convert("RGB")
-                return cls(rgb.width, rgb.height, 3, rgb.tobytes())
+            rgb = open_image(path)  # EXIF orientation applied, as viewers show it
+            return cls(rgb.width, rgb.height, 3, rgb.tobytes())
         except OSError as exc:
             raise DataError(
                 f"Cannot load image: {exc}", context={"path": str(path)}

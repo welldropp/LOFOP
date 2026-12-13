@@ -16,6 +16,12 @@ def _optimizer(lr=1.0):
     return torch.optim.SGD([param], lr=lr)
 
 
+def _advance(opt, sched):
+    # The order training uses: an optimizer step, then the schedule.
+    opt.step()
+    sched.step()
+
+
 class TestSchedulers:
     @staticmethod
     def test_all_registered():
@@ -30,7 +36,7 @@ class TestSchedulers:
         got = []
         for _ in range(10):
             got.append(opt.param_groups[0]["lr"])
-            sched.step()
+            _advance(opt, sched)
         expected = [
             warmup_cosine_lr(step, warmup_steps=2, total_steps=10) for step in range(10)
         ]
@@ -41,15 +47,15 @@ class TestSchedulers:
         opt = _optimizer()
         sched = build_scheduler("warmup_linear", opt, warmup_steps=4, total_steps=20)
         first = opt.param_groups[0]["lr"]
-        sched.step()
+        _advance(opt, sched)
         assert opt.param_groups[0]["lr"] > first  # still warming up
 
     @staticmethod
     def test_constant_holds_peak_after_warmup():
         opt = _optimizer(lr=0.5)
         sched = build_scheduler("constant", opt, warmup_steps=1, total_steps=10)
-        sched.step()  # past warmup
-        sched.step()
+        _advance(opt, sched)  # past warmup
+        _advance(opt, sched)
         assert opt.param_groups[0]["lr"] == pytest.approx(0.5)
 
     @staticmethod
@@ -59,7 +65,7 @@ class TestSchedulers:
             "step", opt, warmup_steps=0, total_steps=10, gamma=0.1, milestones=[0.5],
         )
         for _ in range(5):
-            sched.step()
+            _advance(opt, sched)
         assert opt.param_groups[0]["lr"] == pytest.approx(0.1)
 
 

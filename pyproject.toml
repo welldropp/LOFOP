@@ -116,6 +116,11 @@ lofop = ["csrc/*.cpp", "csrc/*.cu", "configs/lofop-detect/*.yaml", "configs/data
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# Calling a scheduler before its optimizer skips the first learning rate;
+# make that misuse fail the suite instead of printing a warning.
+filterwarnings = [
+    "error:Detected call of `lr_scheduler.step\\(\\)` before `optimizer.step\\(\\)`:UserWarning",
+]
 
 [tool.coverage.run]
 source = ["lofop"]

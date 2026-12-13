@@ -16,7 +16,7 @@ modern computer-vision engineering practices while remaining self-contained.
 > CLI, Python SDK, LF-DETR (native NMS-free transformers), RT-DETR / RF-DETR adapters,
 > verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
-> 1,148 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> 1,190 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
@@ -34,6 +34,13 @@ your first detection through tracking, NMS-free models, deployment and extending
   single 3x3 conv by `model.fuse()` and by every export, so deployed speed is unchanged.
 - **Task-aligned label assignment** (`TaskAlignedAssigner`) is the default for the v2
   models; older checkpoints still load.
+- **ONNX export through `torch.export`**: smaller graphs, no deprecation warnings, and dynamic
+  batch / height / width for every model, with a verified fallback to the legacy exporter.
+- **Phone photos come out the right way up**: EXIF orientation is applied wherever LOFOP
+  opens an image.
+- **Mosaic for segmentation and pose**, and pose flips that swap left and right keypoints.
+- **Fused models save and reload**, and `train()` refuses a fused model instead of
+  training it without batch-norms.
 - **Datasets by name**: `model.train(data="coco128")` just works, and
   `lofop dataset download --name coco` (also `voc`, `objects365`) downloads with
   resume, extracts and converts to COCO JSON in `~/.cache/lofop/datasets`.
@@ -430,7 +437,7 @@ docker/          # CPU, CUDA, and ONNX Runtime images
 docs/            # architecture, per-module references, LOFOP-Detect design doc
 benchmarks/      # reusable performance measurement scripts
 examples/        # end-to-end runnable demos
-tests/           # pytest suite mirroring the package layout (1,148 tests)
+tests/           # pytest suite mirroring the package layout (1,190 tests)
 ```
 
 ## Development
