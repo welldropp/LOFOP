@@ -9,7 +9,7 @@
 original detector: **LOFOP-Detect**. It is an independent design and implementation that follows
 modern computer-vision engineering practices while remaining self-contained.
 
-> **Status:** **1.3.0** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
+> **Status:** **1.3.1** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
 > Pretrained weights are in training and will appear on the Hugging Face Hub, no upgrade needed.
 > Core engine, data subsystem (with visualization), three-tier native ops (Python /
 > C++ / optional CUDA), the LOFOP-Detect family (detection + segmentation + pose
