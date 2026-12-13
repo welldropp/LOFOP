@@ -6,65 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Fixed
-- **Fused models could not be reloaded or safely retrained** (audit A31).
-  `LOFOP("lofop-n").fuse().save("m.pt")` wrote weights without batch-norm or
-  RepConv branch keys, and `LOFOP("m.pt")` failed with a raw `RuntimeError`.
-  Checkpoints now record `fused`, and loading fuses the rebuilt model first;
-  fused checkpoints written before this are recognised by their keys.
-  `train()` on a fused model raises a `LofopError` (the `Trainer` a
-  `ValueError`) instead of silently training without batch-norms. A
-  checkpoint that fits no architecture raises `ModelError`. New helper
-  `lofop.models.blocks.has_folded`. Tests: `tests/sdk/test_fused_checkpoints.py`.
-- **EXIF orientation was ignored** (audit A12). A phone photo tagged "rotate
-  90°" was predicted sideways. `lofop.runtime.Image.load`, `predict()`,
-  plots, crops, the YOLO reader and dataset previews now apply the tag. For
-  training images, the annotation's recorded width x height decides, so
-  datasets labelled on the stored pixels keep working. New torch-free module
-  `lofop.data.orientation` (`open_image`, `open_sample_image`,
-  `oriented_size`). The C++ SDK reads PPM / PGM (no EXIF); `stb_image` builds
-  ignore the tag as before. Tests: `tests/data/test_orientation.py`.
-- **Scheduler tests stepped the scheduler before the optimizer** (audit A14),
-  which PyTorch warns skips the first learning rate. The tests now step in
-  training order, and pytest turns that warning into an error.
-
-- **The quality benchmark scored detections at the deployment threshold**
-  (audit A29). `benchmarks/quality_benchmark.py` collected predictions at
-  0.25 after 1.3.0 raised the default, so its mAP was not comparable with
-  `evaluate()`. `_collect_predictions` now runs under
-  `lofop.training.evaluation_threshold` (0.05), restoring the model's
-  threshold afterwards. Regression test: `tests/utils/test_quality_benchmark.py`.
-- **The C++ SDK silently mis-decoded RT-DETR / RF-DETR exports** (audit A30):
-  it returned no detections with exit code 0. The ONNX Runtime engine now
-  reads `lofop.preprocess`, `lofop.box_format`, `lofop.box_units` and
-  `lofop.score_kind` at load time and throws `lofop::Error` (NULL plus
-  `lofop_last_error()` in the C ABI) for any contract it cannot decode:
-  stretch preprocessing, `cxcywh` boxes, normalised units or logits. The
-  message names the reason and points to `lofop.runtime`. Graphs that state
-  none of these entries load as before. New: `lofop::ModelContract`,
-  `lofop::parse_model_contract`, `lofop::unsupported_contract`,
-  `lofop::parse_json_object_string`. Tested in `cpp/tests/test_lofop.cpp`
-  and end-to-end in `tests/test_cross_path_parity.py`.
-
-- **Mask assembly was far too slow at full resolution.** `assemble_masks`
-  and the query decoder in `lofop.deploy.postprocess` resampled prototypes
-  with one three-operand `einsum`, which NumPy evaluates in
-  O(K·Y·X·h·w): 300 masks at 640x480 took minutes. A two-step matmul
-  (`_resample`, float64) gives the same masks (max difference 9e-13) in
-  0.3 s. This affected the dense `-seg` runtime as well.
-- **`configs/train/coco.yaml` could not train**: COCO keeps train and val
-  images in separate folders, but the recipe had one `image_root`. It now
-  reads `dataset: coco`, and training configs accept per-split
-  `train_image_root` / `val_image_root`.
-- **A token for a download followed the redirect to storage.** `download_file`
-  (`lofop.data.hub`) kept the `Authorization` header when a server redirected
-  to another host, as model hubs do for every large file: the token leaked to
-  the storage host, which can also reject the request. The header now stays
-  on the original host.
-- **ONNX export left a stray `<name>.onnx.data` file.** The `torch.export`
-  exporter (new in this release) wrote weights to a side file, then LOFOP
-  rewrote the graph with its metadata inline, leaving an unused copy of the
-  weights next to it. The graph is now written self-contained.
+## [1.3.0] - 2026-12-13
 
 ### Added
 - **Pretrained weights hub.** New torch-free module `lofop.weights`:
@@ -201,54 +143,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inference speed are unchanged.
 - `StencilHead(dense_coefficients=False)` and `StencilHead.prototypes()`;
   `lofop.deploy.postprocess.slot_order`; `lofop.models.DecoderOutputs`.
-
-### Changed
-- **`LOFOP("lofop-n.pt")` and `LOFOP("lofop-n.onnx")` load hub weights** when
-  no such file exists locally (see Added): they used to build an untrained
-  `lofop-n` with a warning (`.pt`) or route `.onnx` to the PyTorch model. A
-  variant that is not uploaded yet raises `LofopError`; `LOFOP("lofop-n")`
-  still builds an untrained model. `.onnx` names now always open on the
-  torch-free runtime.
-- The audit reports moved from the repository root to `docs/audits/`.
-- **v2 LOFOP-Detect configs** (`lofop-n` ... `lofop-ex`, `-seg`, `-pos`) now
-  train with `neck.rep: true` and `assigner/TaskAlignedAssigner`
-  (`soft_labels: false`). Until `fuse()` the RepConv branches add parameters
-  (`lofop-n`: 1,811,423 while training, 1,785,183 merged); exports and fused
-  models carry none of them. v1 configs keep `DynamicTopKAssigner`.
-  On the fixed benchmark (`benchmarks/quality_benchmark.py`, 30 CPU epochs,
-  paired runs against 1.3.0 at 1 and 4 threads): mAP@50 0.913 / 0.923 ->
-  0.942 / 0.944 and best F1 0.894 / 0.904 -> 0.898 / 0.909; mAP@50:95
-  moved 0.694 -> 0.706 at 1 thread and 0.728 -> 0.687 at 4 threads (1.3.0
-  alone spans 0.694-0.728 across thread counts on this small benchmark, so
-  that metric shows no clear change either way). Scores run higher: the best-F1
-  threshold rises from 0.70 to 0.80-0.85, and at `conf=0.25` there are about
-  2.2 false positives per image instead of 0.7-0.9 (with higher recall).
-  Raise `conf` when precision matters. COCO has not been measured.
-- ONNX export merges RepConv branches on a copy of the model, so the
-  exported graph has the same operators as a plain model and the model you
-  hold stays trainable. `fuse()` merges them in place.
-- `summary()` output changed layout (see Added): the old `Input:` /
-  `Trainable` text lines are gone, and output shapes print `None` for the
-  batch dimension. `Detector.summary()` gains `ascii=`.
-- README, SDK_BOOK, MANUAL and the docs use the current SDK throughout:
-  canonical names (`lofop-s`, `lofop-seg`, ...), `LOFOP(...)` and `data=`.
-  Benchmark tables label models with their canonical names.
-- `write_new_image` moved to `lofop.deploy.postprocess`. `lofop.api` still
-  exports it.
-- `lofop predict`: `--num-classes` and `--size` default to the model's own.
-
-- `lf-detr-*` and `lofop-q-*` configs now train with denoising queries
-  (200 and 100), so their loss dicts gain `dn_cls`, `dn_box` and `dn_giou`.
-  Older checkpoints load unchanged; the denoising weights (7.8k parameters
-  for `lf-detr-n`) are dropped from exports.
-- `coco128` is built from the official COCO annotations and images (the
-  first 128 train2017 images by id), not from a third-party archive.
-- `Detector.evaluate(val_data, batch_size=8, split="val")` accepts a hub
-  name, YAML path or data mapping as well as a `Dataset`.
-
-## [1.3.0] - 2026-12-13
-
-### Added
 - **The C++ SDK reads the model's own class names and input size** (audit
   A24), so C++ inference is as zero-config as `lofop.runtime.Detector`:
   - `Engine::class_names()` (default empty); the ONNX Runtime engine reads
@@ -514,7 +408,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `lofop::kVersion`, so the C++ SDK version cannot drift again.
 - `lofop.ops.class_offset_boxes`, the shared class-separation shift (usable
   to make `soft_nms` class-aware).
+
 ### Changed
+- **`LOFOP("lofop-n.pt")` and `LOFOP("lofop-n.onnx")` load hub weights** when
+  no such file exists locally (see Added): they used to build an untrained
+  `lofop-n` with a warning (`.pt`) or route `.onnx` to the PyTorch model. A
+  variant that is not uploaded yet raises `LofopError`; `LOFOP("lofop-n")`
+  still builds an untrained model. `.onnx` names now always open on the
+  torch-free runtime.
+- The audit reports moved from the repository root to `docs/audits/`.
+- **v2 LOFOP-Detect configs** (`lofop-n` ... `lofop-ex`, `-seg`, `-pos`) now
+  train with `neck.rep: true` and `assigner/TaskAlignedAssigner`
+  (`soft_labels: false`). Until `fuse()` the RepConv branches add parameters
+  (`lofop-n`: 1,811,423 while training, 1,785,183 merged); exports and fused
+  models carry none of them. v1 configs keep `DynamicTopKAssigner`.
+  On the fixed benchmark (`benchmarks/quality_benchmark.py`, 30 CPU epochs,
+  paired runs against 1.3.0 at 1 and 4 threads): mAP@50 0.913 / 0.923 ->
+  0.942 / 0.944 and best F1 0.894 / 0.904 -> 0.898 / 0.909; mAP@50:95
+  moved 0.694 -> 0.706 at 1 thread and 0.728 -> 0.687 at 4 threads (1.3.0
+  alone spans 0.694-0.728 across thread counts on this small benchmark, so
+  that metric shows no clear change either way). Scores run higher: the best-F1
+  threshold rises from 0.70 to 0.80-0.85, and at `conf=0.25` there are about
+  2.2 false positives per image instead of 0.7-0.9 (with higher recall).
+  Raise `conf` when precision matters. COCO has not been measured.
+- ONNX export merges RepConv branches on a copy of the model, so the
+  exported graph has the same operators as a plain model and the model you
+  hold stays trainable. `fuse()` merges them in place.
+- `summary()` output changed layout (see Added): the old `Input:` /
+  `Trainable` text lines are gone, and output shapes print `None` for the
+  batch dimension. `Detector.summary()` gains `ascii=`.
+- README, SDK_BOOK, MANUAL and the docs use the current SDK throughout:
+  canonical names (`lofop-s`, `lofop-seg`, ...), `LOFOP(...)` and `data=`.
+  Benchmark tables label models with their canonical names.
+- `write_new_image` moved to `lofop.deploy.postprocess`. `lofop.api` still
+  exports it.
+- `lofop predict`: `--num-classes` and `--size` default to the model's own.
+
+- `lf-detr-*` and `lofop-q-*` configs now train with denoising queries
+  (200 and 100), so their loss dicts gain `dn_cls`, `dn_box` and `dn_giou`.
+  Older checkpoints load unchanged; the denoising weights (7.8k parameters
+  for `lf-detr-n`) are dropped from exports.
+- `coco128` is built from the official COCO annotations and images (the
+  first 128 train2017 images by id), not from a third-party archive.
+- `Detector.evaluate(val_data, batch_size=8, split="val")` accepts a hub
+  name, YAML path or data mapping as well as a `Dataset`.
 - **One confidence rule everywhere: default 0.25, kept when `score >=
   threshold`** (audits A21, A27).
   - The PyTorch dense detector (`LofopDetect`, and the shipped
@@ -591,6 +528,64 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `list(...)`.
 
 ### Fixed
+- **Fused models could not be reloaded or safely retrained** (audit A31).
+  `LOFOP("lofop-n").fuse().save("m.pt")` wrote weights without batch-norm or
+  RepConv branch keys, and `LOFOP("m.pt")` failed with a raw `RuntimeError`.
+  Checkpoints now record `fused`, and loading fuses the rebuilt model first;
+  fused checkpoints written before this are recognised by their keys.
+  `train()` on a fused model raises a `LofopError` (the `Trainer` a
+  `ValueError`) instead of silently training without batch-norms. A
+  checkpoint that fits no architecture raises `ModelError`. New helper
+  `lofop.models.blocks.has_folded`. Tests: `tests/sdk/test_fused_checkpoints.py`.
+- **EXIF orientation was ignored** (audit A12). A phone photo tagged "rotate
+  90°" was predicted sideways. `lofop.runtime.Image.load`, `predict()`,
+  plots, crops, the YOLO reader and dataset previews now apply the tag. For
+  training images, the annotation's recorded width x height decides, so
+  datasets labelled on the stored pixels keep working. New torch-free module
+  `lofop.data.orientation` (`open_image`, `open_sample_image`,
+  `oriented_size`). The C++ SDK reads PPM / PGM (no EXIF); `stb_image` builds
+  ignore the tag as before. Tests: `tests/data/test_orientation.py`.
+- **Scheduler tests stepped the scheduler before the optimizer** (audit A14),
+  which PyTorch warns skips the first learning rate. The tests now step in
+  training order, and pytest turns that warning into an error.
+
+- **The quality benchmark scored detections at the deployment threshold**
+  (audit A29). `benchmarks/quality_benchmark.py` collected predictions at
+  0.25 after 1.3.0 raised the default, so its mAP was not comparable with
+  `evaluate()`. `_collect_predictions` now runs under
+  `lofop.training.evaluation_threshold` (0.05), restoring the model's
+  threshold afterwards. Regression test: `tests/utils/test_quality_benchmark.py`.
+- **The C++ SDK silently mis-decoded RT-DETR / RF-DETR exports** (audit A30):
+  it returned no detections with exit code 0. The ONNX Runtime engine now
+  reads `lofop.preprocess`, `lofop.box_format`, `lofop.box_units` and
+  `lofop.score_kind` at load time and throws `lofop::Error` (NULL plus
+  `lofop_last_error()` in the C ABI) for any contract it cannot decode:
+  stretch preprocessing, `cxcywh` boxes, normalised units or logits. The
+  message names the reason and points to `lofop.runtime`. Graphs that state
+  none of these entries load as before. New: `lofop::ModelContract`,
+  `lofop::parse_model_contract`, `lofop::unsupported_contract`,
+  `lofop::parse_json_object_string`. Tested in `cpp/tests/test_lofop.cpp`
+  and end-to-end in `tests/test_cross_path_parity.py`.
+
+- **Mask assembly was far too slow at full resolution.** `assemble_masks`
+  and the query decoder in `lofop.deploy.postprocess` resampled prototypes
+  with one three-operand `einsum`, which NumPy evaluates in
+  O(K·Y·X·h·w): 300 masks at 640x480 took minutes. A two-step matmul
+  (`_resample`, float64) gives the same masks (max difference 9e-13) in
+  0.3 s. This affected the dense `-seg` runtime as well.
+- **`configs/train/coco.yaml` could not train**: COCO keeps train and val
+  images in separate folders, but the recipe had one `image_root`. It now
+  reads `dataset: coco`, and training configs accept per-split
+  `train_image_root` / `val_image_root`.
+- **A token for a download followed the redirect to storage.** `download_file`
+  (`lofop.data.hub`) kept the `Authorization` header when a server redirected
+  to another host, as model hubs do for every large file: the token leaked to
+  the storage host, which can also reject the request. The header now stays
+  on the original host.
+- **ONNX export left a stray `<name>.onnx.data` file.** The `torch.export`
+  exporter (new in this release) wrote weights to a side file, then LOFOP
+  rewrote the graph with its metadata inline, leaving an unused copy of the
+  weights next to it. The graph is now written self-contained.
 - DDP training reduced gradients outside the `DistributedDataParallel`
   forward: the trainer called `model.module.compute_losses` directly, which
   bypasses DDP's per-step bookkeeping, so gradient synchronization was not

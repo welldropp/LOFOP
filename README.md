@@ -9,7 +9,8 @@
 original detector: **LOFOP-Detect**. It is an independent design and implementation that follows
 modern computer-vision engineering practices while remaining self-contained.
 
-> **Status:** published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
+> **Status:** **1.3.0** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
+> Pretrained weights are in training and will appear on the Hugging Face Hub, no upgrade needed.
 > Core engine, data subsystem (with visualization), three-tier native ops (Python /
 > C++ / optional CUDA), the LOFOP-Detect family (detection + segmentation + pose
 > variants), training engine (schedulers, early stopping, strong augmentation), full
@@ -24,15 +25,30 @@ modern computer-vision engineering practices while remaining self-contained.
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
 
-## Unreleased (since 1.3.0)
+## What's new in 1.3.0
 
-- **Pretrained weights by name**: `LOFOP("lofop-n.pt")`, `LOFOP("lofop-n.onnx")` and
-  `LOFOP("lofop-n", pretrained=True)` use a local file, else `~/.cache/lofop/weights/`,
-  else download from the Hugging Face Hub repository
-  [`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS), with
-  SHA-256 checks and a clear error for weights not uploaded yet (`$LOFOP_HUB_URL` points
-  at a mirror). `scripts/publish_weights.py` fuses, exports, checks and uploads a trained
-  checkpoint in one command.
+- **LF-DETR** (`lf-detr-n`, `-s`, `-ex`): LOFOP's own NMS-free transformer family
+  (LumenNet backbone, LumenEncoder neck, LumenHead decoder with encoder-side query
+  selection). Its ONNX graph carries `output_format: query`, so the PyTorch model, the
+  torch-free runtime and the C++ SDK all decode it with **no NMS** and agree on the result.
+- **One `LOFOP(...)` entry point** for variant names, configs, `.pt` checkpoints and
+  exported `.onnx` files. Task-aware names (`lofop-n/s/m/ex`, `lofop-seg`, `lofop-pos`),
+  with the earlier `lofop-detect-*` names still accepted.
+- **More export targets**: OpenVINO, LiteRT/TFLite and TorchScript join ONNX and
+  TensorRT, for detection, segmentation and pose. Segmentation and pose ONNX graphs
+  decode in the torch-free runtime too.
+- **RT-DETR and RF-DETR adapters** (Apache-2.0, via `transformers` and `rfdetr`). The
+  non-Apache `rfdetr[plus]` weights are refused with a `ModelError`.
+- **One confidence rule everywhere**: every path (PyTorch, `lofop.runtime`, C++, the
+  native and CUDA kernels) now defaults to **0.25** and keeps a score **at or above**
+  the threshold (`>=`). The PyTorch dense models used 0.05 before, so they returned more
+  boxes than their own exports. Evaluation still scores at 0.05 (`EVAL_SCORE_THRESHOLD`),
+  so reported mAP is unchanged.
+- **Zero-config C++ SDK**: it reads the `class_names` and `image_size` an export stores,
+  so detections carry their names and dynamic-shape graphs run at their trained size
+  with no side files (`lofop_detector_class_name` in the C ABI).
+- **Faster query-model training**: the rectangular assignment solver matches 3 objects to
+  300 queries in under a millisecond, down from about 0.3 s.
 - **Keras-style `model.summary()`**: a boxed `Layer (type) | Output Shape | Param #`
   table under `Model: "lofop-s" (detect, input: (1, 3, 640, 640), device: cpu, fused: no)`,
   with parameter sizes, GFLOPs and FP16 / INT8 edge size in the footer. Plain ASCII on
@@ -73,33 +89,32 @@ your first detection through tracking, NMS-free models, deployment and extending
 - **The C++ SDK refuses graphs it cannot decode** (RT-DETR / RF-DETR) with a clear error,
   rather than returning no boxes.
 - The quality benchmark scores at the evaluation threshold again.
-
-## What's new in 1.3.0
-
-- **LF-DETR** (`lf-detr-n`, `-s`, `-ex`): LOFOP's own NMS-free transformer family
-  (LumenNet backbone, LumenEncoder neck, LumenHead decoder with encoder-side query
-  selection). Its ONNX graph carries `output_format: query`, so the PyTorch model, the
-  torch-free runtime and the C++ SDK all decode it with **no NMS** and agree on the result.
-- **One `LOFOP(...)` entry point** for variant names, configs, `.pt` checkpoints and
-  exported `.onnx` files. Task-aware names (`lofop-n/s/m/ex`, `lofop-seg`, `lofop-pos`),
-  with the earlier `lofop-detect-*` names still accepted.
-- **More export targets**: OpenVINO, LiteRT/TFLite and TorchScript join ONNX and
-  TensorRT, for detection, segmentation and pose. Segmentation and pose ONNX graphs
-  decode in the torch-free runtime too.
-- **RT-DETR and RF-DETR adapters** (Apache-2.0, via `transformers` and `rfdetr`). The
-  non-Apache `rfdetr[plus]` weights are refused with a `ModelError`.
-- **One confidence rule everywhere**: every path (PyTorch, `lofop.runtime`, C++, the
-  native and CUDA kernels) now defaults to **0.25** and keeps a score **at or above**
-  the threshold (`>=`). The PyTorch dense models used 0.05 before, so they returned more
-  boxes than their own exports. Evaluation still scores at 0.05 (`EVAL_SCORE_THRESHOLD`),
-  so reported mAP is unchanged.
-- **Zero-config C++ SDK**: it reads the `class_names` and `image_size` an export stores,
-  so detections carry their names and dynamic-shape graphs run at their trained size
-  with no side files (`lofop_detector_class_name` in the C ABI).
-- **Faster query-model training**: the rectangular assignment solver matches 3 objects to
-  300 queries in under a millisecond, down from about 0.3 s.
+- **Pretrained weights hub**: `LOFOP("lofop-n.pt")` / `.onnx` / `pretrained=True`
+  download from the Hugging Face Hub as weights are published (see below).
 - Python 3.10-3.13 in CI. One version, `1.3.0`, across the package, the C++ SDK and the
   docs. Full list: [`CHANGELOG.md`](CHANGELOG.md).
+
+## Pretrained weights
+
+Published weights live on the Hugging Face Hub in
+[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS). They are being
+trained now; LOFOP 1.3.0 already knows where to find them, so they work as soon as they are
+uploaded, with no new release:
+
+```python
+from lofop import LOFOP
+
+model = LOFOP("lofop-n.pt")                  # PyTorch (fused, inference-only)
+model = LOFOP("lofop-n.onnx")                # torch-free runtime
+model = LOFOP("lofop-n", pretrained=True)    # same as "lofop-n.pt"
+```
+
+The file is taken from the local path if it exists, else the cache `~/.cache/lofop/weights/`,
+else downloaded from the hub with a SHA-256 check. Until a variant is uploaded, these calls
+raise a clear `LofopError`; `LOFOP("lofop-n")` always builds the architecture with untrained
+weights, ready to train. Settings: `LOFOP_HUB_URL` (a mirror), `LOFOP_HUB_REPO`,
+`LOFOP_HUB_REVISION`, `LOFOP_WEIGHTS_DIR`, `HF_TOKEN`. Maintainers publish a trained
+checkpoint with `scripts/publish_weights.py` ([SDK Book, chapter 5](SDK_BOOK.md#5-choosing-a-model)).
 
 ## What works today
 
@@ -474,8 +489,9 @@ vulnerabilities. Bug reports and feature requests use the issue templates.
 
 ## Roadmap
 
-Ordered by expected return: published pretrained checkpoints for LOFOP and LF-DETR
-(GPU training runs on the hub's COCO and Objects365), mask/keypoint evaluation metrics, C++ SDK decoding of masks and
+Ordered by expected return: pretrained checkpoints for LOFOP and LF-DETR on
+[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS) (COCO training in
+progress; 1.3.0 downloads them by name once uploaded), mask/keypoint evaluation metrics, C++ SDK decoding of masks and
 keypoints, then REST serving. The full
 subsystem map with per-phase status lives in [`docs/architecture.md`](docs/architecture.md).
 
