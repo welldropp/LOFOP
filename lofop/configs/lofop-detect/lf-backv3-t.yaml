@@ -1,0 +1,22 @@
+# LF-BACKV3 tiny: Meta's DINOv3 ConvNeXt-Tiny as the backbone (stage 2/3/4
+# outputs, 192 / 384 / 768 channels at strides 8/16/32), the DeltaFusionV2
+# neck and the NMS-free ApexHead. A pure CNN, so it exports and runs on edge
+# runtimes like the rest of the family.
+#
+# Built with DINOv3. pretrained: true downloads Meta's DINOv3 weights from
+# the Hugging Face Hub; they are licensed under the DINOv3 License, not
+# Apache-2.0 (accept it on the model page first). See NOTICE.
+# freeze_backbone: true trains only the neck and head (fast few-shot tuning).
+extends: [base.yaml]
+
+model:
+  backbone:
+    type: backbone/LFBackV3
+    variant: convnext-tiny
+    pretrained: true
+    freeze_backbone: false
+  neck:
+    in_channels: [192, 384, 768]
+    width: 128
+  head:
+    width: 128

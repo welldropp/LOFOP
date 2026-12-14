@@ -8,7 +8,8 @@ the framework stays importable without it. Importing this package registers
 ``head/SlateHead``, ``model/LofopDetect``, ``model/LofopSegment``,
 ``model/LofopPose``, ``model/LofopQuery`` and the LF-DETR parts
 ``backbone/LumenNet``, ``neck/LumenEncoder``, ``head/LumenHead``,
-``model/LFDETR`` and ``model/LofopDETRSegment``, and the label assigners
+``model/LFDETR`` and ``model/LofopDETRSegment``, the DINOv3 backbone
+``backbone/LFBackV3`` (LF-BACKV3), and the label assigners
 ``assigner/DynamicTopKAssigner``, ``assigner/TaskAlignedAssigner`` and
 ``assigner/OneToOneAssigner``.
 Design document: docs/lofop-detect.md.
@@ -35,6 +36,7 @@ from lofop.models.blocks import (
 )
 from lofop.models.detector import LofopDetect
 from lofop.models.head import ApexHead, HeadOutputs, OneToOneBranch
+from lofop.models.lf_backv3 import LFBackV3
 from lofop.models.lf_detr import LFDETR, LumenEncoder, LumenHead, LumenNet
 from lofop.models.lf_detr_seg import LofopDETRSegment
 from lofop.models.losses import (
@@ -96,6 +98,7 @@ __all__ = [
     "DBHead",
     "TextFPN",
     "TextRecognizer",
+    "LFBackV3",
     "LFDETR",
     "LofopDETRSegment",
     "LumenNet",

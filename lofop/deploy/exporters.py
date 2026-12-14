@@ -272,6 +272,8 @@ class TorchScriptExporter(Exporter):
     def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
         import torch
 
+        from lofop.deploy.onnx_export import scaled_difference
+
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         module, full = _contract(model, metadata)
@@ -291,7 +293,7 @@ class TorchScriptExporter(Exporter):
                 expected, actual = module(probe), loaded(probe)
             expected = expected if isinstance(expected, (tuple, list)) else (expected,)
             actual = actual if isinstance(actual, (tuple, list)) else (actual,)
-            diff = max(float((a - b).abs().max()) for a, b in zip(expected, actual))
+            diff = max(float(scaled_difference(a, b)) for a, b in zip(expected, actual))
             if diff > tolerance:
                 raise LofopError("TorchScript outputs diverge from eager outputs",
                                  context={"max_diff": diff, "tolerance": tolerance})
