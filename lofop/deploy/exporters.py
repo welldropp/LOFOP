@@ -70,12 +70,15 @@ class ExportConfig:
         image_size: Input resolution; defaults to the detector's.
         opset: ONNX opset for ONNX-based formats.
         verify: Check the exported model numerically against PyTorch.
-        nms_free: ``True`` requires an NMS-free graph (LF-DETR, ``lofop-q-*``,
-            RT-DETR, RF-DETR): one box per query slot that a runtime only
-            thresholds and sorts, marked ``output_format: query``. ``False``
-            requires a dense graph that needs NMS. ``None`` (default) exports
-            whichever the model is. A request the model cannot meet raises
-            :class:`LofopError` naming the models that can.
+        nms_free: ``True`` requires an NMS-free graph (``lofop-n/s/m/ex``,
+            ``lofop-mb-n/s``, LF-DETR, ``lofop-q-*``, RT-DETR, RF-DETR): one
+            box per slot that a runtime only thresholds and sorts, marked
+            ``output_format: query``. ``False`` requires a dense graph that
+            needs NMS. ``None`` (default) exports whichever the model decodes.
+            The NMS-free CNN detectors have both branches, so either request
+            picks one (``False``: the one-to-many branch, for NMS); a request
+            another model cannot meet raises :class:`LofopError` naming the
+            models that can.
         extra: Format-specific options passed through to the exporter.
     """
 
@@ -359,8 +362,9 @@ def _check_nms_free(requested: bool | None, graph_is_nms_free: bool | None) -> N
         raise LofopError(
             "nms_free=True needs an NMS-free model; this one is dense (its boxes go "
             "through NMS)",
-            context={"nms_free_models": "lf-detr-n/s/ex, lf-detr-seg/-s-seg/-ex-seg, "
-                                        "lofop-q-n/s, lofop-mbq-n, rtdetr-*, rfdetr-*"},
+            context={"nms_free_models": "lofop-n/s/m/ex, lofop-mb-n/s, lf-detr-n/s/ex, "
+                                        "lf-detr-seg/-s-seg/-ex-seg, lofop-q-n/s, "
+                                        "lofop-mbq-n, rtdetr-*, rfdetr-*"},
         )
     raise LofopError(
         "nms_free=False asks for a dense graph, but this model is NMS-free: it has one "

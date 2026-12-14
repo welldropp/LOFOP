@@ -17,13 +17,18 @@ the same ``predict`` / ``track`` / ``export`` API and the same
   checkpoints published for ``transformers``. Pre- and post-processing are
   LOFOP's own torch-free functions, so the PyTorch model and its ONNX export
   produce the same detections.
+* **D-FINE** (``dfine-n|s|m|l|x``) and **DEIMv2** (``deim-n``) load their
+  Apache-2.0 ``transformers`` checkpoints through the same code path as
+  RT-DETR (:class:`DFINEModel`, :class:`DEIMModel`): same training,
+  evaluation, export and torch-free ONNX contract.
 * **RF-DETR** (``rfdetr-nano|small|medium|large``, ``rfdetr-seg-nano|small|
   medium|large``) runs the ``rfdetr`` package; ``export`` uses rfdetr's own
   exporters and adds LOFOP's metadata so the file opens with ``LOFOP(...)``.
 
 **Licence guardrail.** Only Apache-2.0 models are offered. The rfdetr[plus]
 models (``rfdetr-atto``, ``-femto``, ``-pico``, ``-xl``, ``-2xl``) are under
-Roboflow's Platform Model License and are refused with a
+Roboflow's Platform Model License, and the DEIMv2 sizes built on DINOv3
+backbones (``deim-s|m|l|x``) under Meta's DINOv3 License; both are refused with a
 :class:`~lofop.core.exceptions.ModelError`, by name (see :mod:`lofop.zoo`)
 and again by class and by the licence an rfdetr model reports, so no route
 loads one.
@@ -46,8 +51,8 @@ from lofop.deploy.postprocess import Results, as_pil_image, postprocess_query
 from lofop.version import __version__
 from lofop.zoo import EXCLUDED_RFDETR_CLASSES, AdapterSpec, adapter_spec
 
-__all__ = ["DetrModel", "RTDETRModel", "RFDETRModel", "adapter_class", "IMAGENET_MEAN",
-           "IMAGENET_STD"]
+__all__ = ["DetrModel", "RTDETRModel", "DFINEModel", "DEIMModel", "RFDETRModel",
+           "adapter_class", "IMAGENET_MEAN", "IMAGENET_STD"]
 
 logger = get_logger(__name__)
 
@@ -67,7 +72,8 @@ def _require(module: str, package: str, extra: str = "models") -> Any:
 
 def adapter_class(spec: AdapterSpec) -> type[DetrModel]:
     """The LOFOP model class serving ``spec``'s family."""
-    return RTDETRModel if spec.family == "rtdetr" else RFDETRModel
+    return {"rtdetr": RTDETRModel, "dfine": DFINEModel, "deim": DEIMModel}.get(
+        spec.family, RFDETRModel)
 
 
 class DetrModel(LOFOP):
@@ -132,6 +138,7 @@ class DetrModel(LOFOP):
         *,
         epochs: int = 50,
         batch_size: int = 8,
+        batch: int | None = None,
         imgsz: int | None = None,
         lr: float = 1e-4,
         lr_backbone: float = 1e-5,
@@ -152,16 +159,17 @@ class DetrModel(LOFOP):
         """Fine-tune this pretrained DETR on your dataset::
 
             model = LOFOP("rfdetr-small")
-            model.train(data="my_data.yaml", epochs=50, batch_size=8)
+            model.train(data="my_data.yaml", epochs=50, imgsz=640, batch=8)
             model.predict("photo.jpg")            # now detects your classes
 
         ``data`` is anything :meth:`lofop.Detector.train` takes (a dataset-hub
         name, a ``data:`` mapping or YAML in COCO / YOLO / VOC format);
         ``train_data`` / ``val_data`` pass :class:`~lofop.data.Dataset`
         objects instead. When your classes differ from the model's, its class
-        heads are rebuilt for yours (RT-DETR keeps the rows of classes both
-        share). Training runs on CUDA with mixed precision (``amp``); CPU
-        training needs an explicit ``device="cpu"``.
+        heads are rebuilt for yours (the ``transformers`` families keep the
+        rows of classes both share). ``batch`` is an alias of ``batch_size``.
+        Training runs on CUDA with mixed precision (``amp``); CPU training
+        needs an explicit ``device="cpu"``.
 
         Checkpoints go to ``output_dir`` (default ``project/name``): RT-DETR
         writes ``best/`` and ``last/`` folders that reload with
@@ -179,6 +187,8 @@ class DetrModel(LOFOP):
         """
         from lofop.models import adapter_training as training
 
+        if batch is not None:
+            batch_size = int(batch)
         if epochs < 1 or batch_size < 1:
             raise LofopError("epochs and batch_size must be at least 1",
                              context={"epochs": epochs, "batch_size": batch_size})
@@ -209,7 +219,7 @@ class DetrModel(LOFOP):
         self._stop_requested = True
 
     def evaluate(self, data: Any = None, *, split: str = "val", conf: float | None = None,
-                 verbose: bool = True) -> Any:
+                 batch_size: int | None = None, verbose: bool = True) -> Any:
         """Score this model with LOFOP's COCO-protocol evaluator::
 
             metrics = LOFOP("rtdetr-l").evaluate("coco128")
@@ -221,6 +231,8 @@ class DetrModel(LOFOP):
         model scores on any dataset using COCO class names, and the numbers
         compare directly with a native LOFOP model's ``evaluate``. ``conf``
         is the lowest score kept (default 0.05, as for native models).
+        ``batch_size`` is accepted for a uniform signature across model
+        families; adapters score one image at a time.
 
         Returns:
             :class:`~lofop.training.DetectionMetrics`.
@@ -295,9 +307,13 @@ class RTDETRModel(DetrModel):
     """
 
     family = "rtdetr"
+    label = "RT-DETR"
+    model_types: tuple[str, ...] = ("rt_detr", "rt_detr_v2")
+    default_model = "rtdetr-l"
 
-    def __init__(self, model: str = "rtdetr-l", *, hf_model: Any = None,
+    def __init__(self, model: str | None = None, *, hf_model: Any = None,
                  processor: Any = None, **kwargs: Any) -> None:
+        model = model or self.default_model
         super().__init__(model, **kwargs)
         source = str(self.weights or self.spec.source)
         if hf_model is None:
@@ -309,10 +325,11 @@ class RTDETRModel(DetrModel):
                 except Exception:  # processor config is optional; defaults below match
                     processor = None
         model_type = getattr(getattr(hf_model, "config", None), "model_type", None)
-        if model_type not in ("rt_detr", "rt_detr_v2"):
+        if model_type not in self.model_types:
             raise ModelError(
-                "The RT-DETR adapter loads RT-DETR checkpoints only",
-                context={"model_type": model_type, "source": source},
+                f"The {self.label} adapter loads {self.label} checkpoints only",
+                context={"model_type": model_type, "source": source,
+                         "expected": list(self.model_types)},
             )
         self.hf_model = hf_model.to(self.device).eval()
         self.processor = processor
@@ -338,10 +355,11 @@ class RTDETRModel(DetrModel):
         from lofop.models.adapter_training import train_rtdetr
 
         if kwargs:
-            raise LofopError(f"Unknown train() option(s) for RT-DETR: {', '.join(sorted(kwargs))}")
+            raise LofopError(
+                f"Unknown train() option(s) for {self.label}: {', '.join(sorted(kwargs))}")
         if imgsz is not None:
             if int(imgsz) % 32:
-                raise LofopError("imgsz must be a multiple of 32 for RT-DETR",
+                raise LofopError(f"imgsz must be a multiple of 32 for {self.label}",
                                  context={"imgsz": imgsz})
             self.image_size = int(imgsz)
         return train_rtdetr(self, train, val, settings, device)
@@ -363,6 +381,24 @@ class RTDETRModel(DetrModel):
         self.hf_model.eval()
         return self
 
+    def compile(self, **kwargs: Any) -> RTDETRModel:
+        """Compile the transformers model with ``torch.compile``; returns ``self``.
+
+        ``kwargs`` go to ``torch.compile``; the first prediction afterwards
+        compiles. Only prediction runs the compiled model (it shares the
+        weights): training and export keep the ordinary forward, and a model
+        that :meth:`train` rebuilt for new classes predicts uncompiled until
+        compiled again.
+        """
+        torch = _require("torch", "PyTorch")
+        self._compiled = (self.hf_model, torch.compile(self.hf_model, **kwargs))
+        return self
+
+    def _forward(self) -> Any:
+        """The model prediction calls: the compiled one when it is current."""
+        compiled = getattr(self, "_compiled", None)
+        return compiled[1] if compiled and compiled[0] is self.hf_model else self.hf_model
+
     def _probabilities(self, logits: Any) -> Any:
         torch = _require("torch", "PyTorch")
         if self.sigmoid:
@@ -381,7 +417,7 @@ class RTDETRModel(DetrModel):
         batch = pixels.unsqueeze(0).to(self.device, dtype=self.dtype)
         prepared = time.perf_counter()
         with torch.no_grad():
-            output = self.hf_model(pixel_values=batch)
+            output = self._forward()(pixel_values=batch)
             scores = self._probabilities(output.logits)[0].float().cpu().numpy()
             boxes = output.pred_boxes[0].float().cpu().numpy()
         inferred = time.perf_counter()
@@ -426,7 +462,7 @@ class RTDETRModel(DetrModel):
             default_image_size=self.image_size, nms_free_graph=True, **kwargs,
         )
         if cfg.image_size != self.image_size:
-            raise LofopError("RT-DETR exports at the resolution it was trained for",
+            raise LofopError(f"{self.label} exports at the resolution it was trained for",
                              context={"image_size": self.image_size, "got": cfg.image_size})
         module = self.export_module()
         self.hf_model.cpu().float()
@@ -441,11 +477,40 @@ class RTDETRModel(DetrModel):
 
     def summary(self) -> str:
         parameters = sum(p.numel() for p in self.hf_model.parameters())
-        text = (f"{self.name} (RT-DETR, transformers {type(self.hf_model).__name__}): "
+        text = (f"{self.name} ({self.label}, transformers {type(self.hf_model).__name__}): "
                 f"{parameters:,} parameters, {len(self.class_names)} classes, "
                 f"input {self.image_size}x{self.image_size}, licence {self.spec.license}")
         print(text)
         return text
+
+
+class DFINEModel(RTDETRModel):
+    """D-FINE (Apache-2.0) through ``transformers``.
+
+    Returned by ``LOFOP("dfine-n")`` ... ``LOFOP("dfine-x")``. Same
+    arguments, training, evaluation and export as :class:`RTDETRModel`:
+    D-FINE keeps RT-DETR's query outputs and adds fine-grained box
+    refinement inside the decoder.
+    """
+
+    family = "dfine"
+    label = "D-FINE"
+    model_types = ("d_fine",)
+    default_model = "dfine-s"
+
+
+class DEIMModel(RTDETRModel):
+    """DEIMv2 (Apache-2.0, HGNetv2 sizes) through ``transformers``.
+
+    Returned by ``LOFOP("deim-n")``. Same arguments, training, evaluation
+    and export as :class:`RTDETRModel`. The DINOv3-based DEIMv2 sizes are
+    refused by the licence guardrail (see :mod:`lofop.zoo`).
+    """
+
+    family = "deim"
+    label = "DEIMv2"
+    model_types = ("deimv2",)
+    default_model = "deim-n"
 
 
 def _rtdetr_export_module(adapter: RTDETRModel) -> Any:
@@ -616,6 +681,8 @@ class RFDETRModel(DetrModel):
         ``int8`` with ``calibration_data``), ``openvino`` (``half``) and
         ``litert``/``tflite``. An ONNX export gets LOFOP's metadata, so
         ``LOFOP("rfdetr.onnx")`` runs it on the torch-free runtime.
+        ``torchscript`` traces rfdetr's network with LOFOP's exporter and
+        stores the same contract in the archive (``lofop.json``).
         """
         from lofop.deploy.exporters import prepare_export
 
@@ -623,9 +690,17 @@ class RFDETRModel(DetrModel):
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
             default_image_size=self.image_size, nms_free_graph=True, **kwargs,
         )
+        if exporter.format == "torchscript":
+            return exporter.export(
+                _rfdetr_export_module(self, cfg.image_size), target, cfg,
+                class_names=list(self.class_names), image_size=cfg.image_size,
+                max_detections=self._num_select(), version=__version__,
+                lofop_version=__version__, model_name=self.name,
+            )
         if exporter.format not in _RFDETR_FORMATS:
             raise LofopError(
-                f"RF-DETR models export to {', '.join(sorted(_RFDETR_FORMATS))}",
+                "RF-DETR models export to "
+                f"{', '.join(sorted([*_RFDETR_FORMATS, 'torchscript']))}",
                 context={"format": exporter.format},
             )
         fmt = _RFDETR_FORMATS[exporter.format]
@@ -675,6 +750,62 @@ class RFDETRModel(DetrModel):
                 f"licence {self.spec.license}")
         print(text)
         return text
+
+
+def _rfdetr_export_module(adapter: RFDETRModel, image_size: int) -> Any:
+    """rfdetr's network as an ExportModule: ``[0, 1]`` image -> query outputs."""
+    import copy
+
+    import torch
+
+    from lofop.deploy.onnx_export import ExportModule
+
+    context = getattr(adapter.rf_model, "model", None)
+    network = getattr(context, "model", None)
+    if not isinstance(network, torch.nn.Module):
+        raise LofopError("This rfdetr model exposes no network to trace",
+                         context={"model": adapter.name})
+    network = copy.deepcopy(network).cpu().float().eval()
+    if hasattr(network, "export"):
+        network.export()  # rfdetr's export mode: tuple outputs, no auxiliary heads
+    segment = adapter.task == "segment"
+
+    class RFDETRExportModule(ExportModule):
+        """``[0, 1]`` image -> (query boxes cxcywh, class logits[, masks])."""
+
+        output_names = ("dets", "labels", "masks") if segment else ("dets", "labels")
+        tolerance = 1e-3
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.model = network
+            self.register_buffer("mean", torch.tensor(adapter.mean).view(1, 3, 1, 1),
+                                 persistent=False)
+            self.register_buffer("std", torch.tensor(adapter.std).view(1, 3, 1, 1),
+                                 persistent=False)
+
+        def contract(self) -> dict[str, Any]:
+            outputs = {"boxes": "dets", "scores": "labels"}
+            if segment:
+                outputs["masks"] = "masks"
+            return {"task": adapter.task, "output_format": "query", "box_format": "cxcywh",
+                    "score_kind": "logits", "outputs": outputs,
+                    "preprocess": {"resize": "stretch", "mean": list(adapter.mean),
+                                   "std": list(adapter.std)}}
+
+        def example(self, size: int) -> torch.Tensor:
+            return torch.rand(1, 3, image_size, image_size)
+
+        def forward(self, images: torch.Tensor) -> Any:
+            output = self.model((images - self.mean) / self.std)
+            if isinstance(output, dict):
+                ordered = [output["pred_boxes"], output["pred_logits"]]
+                if segment and "pred_masks" in output:
+                    ordered.append(output["pred_masks"])
+                return tuple(ordered)
+            return tuple(output)
+
+    return RFDETRExportModule().eval()
 
 
 def _rfdetr_class_names(rf_model: Any) -> list[str]:

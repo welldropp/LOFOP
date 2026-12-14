@@ -344,6 +344,12 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
 
     Checkpoints saved before LOFOP recorded ``fused`` are recognised by their
     keys: when a plain load fails, the model is fused and the load retried.
+
+    Weights without an NMS-free head's one-to-one branch (a bare
+    ``state_dict`` from LOFOP 1.3, loaded into ``lofop-n``-style
+    architectures that now have the branch) load into everything else; the
+    model then decodes its trained one-to-many branch with NMS
+    (``nms_mode="greedy"``) and a warning says so.
     """
     if fused:
         model.fuse()
@@ -352,6 +358,15 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
         return
     except RuntimeError as exc:
         error = exc
+    if _lacks_one_to_one_branch(model, state):
+        model.load_state_dict(state, strict=False)
+        model.nms_mode = "greedy"
+        logger.warning(
+            "%s has no weights for the NMS-free one-to-one branch (saved by "
+            "LOFOP 1.3 or earlier, or trained with nms_free off); decoding its one-to-many "
+            "branch with NMS. Fine-tune it to train the one-to-one branch.", source,
+        )
+        return
     if not fused and not has_folded(model):
         model.fuse()
         try:
@@ -364,6 +379,22 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
         + str(error).splitlines()[0],
         context={"checkpoint": str(source)},
     ) from error
+
+
+def _lacks_one_to_one_branch(model: Any, state: dict) -> bool:
+    """Whether ``state`` fits ``model`` but for its one-to-one head branch."""
+    head = getattr(model, "head", None)
+    if not getattr(head, "nms_free", False) or not isinstance(state, dict):
+        return False
+    expected = model.state_dict()
+    missing = set(expected) - set(state)
+    if set(state) - set(expected) or not missing:
+        return False
+    if not all(key.startswith("head.one_to_one.") for key in missing):
+        return False
+    return all(
+        getattr(value, "shape", None) == expected[key].shape for key, value in state.items()
+    )
 
 
 def _model_name(model: Any) -> str:
@@ -430,9 +461,13 @@ class Detector(LOFOP):
         pretrained: Load the variant's released weights from the LOFOP hub
             (``LOFOP("lofop-n", pretrained=True)`` is ``LOFOP("lofop-n.pt")``);
             raises :class:`LofopError` when they have not been published.
-        nms_mode: Duplicate-removal strategy: ``"greedy"`` (default),
-            ``"soft"`` (score decay, better in crowds), or ``"free"``
-            (NMS-free peak selection -- no suppression loop at all).
+        nms_mode: Duplicate-removal strategy. The NMS-free variants
+            (``lofop-n/s/m/ex``, ``lofop-mb-n/s``) default to
+            ``"one_to_one"``: their one-to-one head branch's top-scoring
+            locations, with no NMS. ``"greedy"`` (the default of every other
+            CNN variant, and the NMS-free ones' fallback) is class-aware NMS
+            on the one-to-many branch, ``"soft"`` decays scores instead
+            (better in crowds), and ``"free"`` keeps 3x3 score peaks.
 
     Attributes:
         model: The underlying :class:`LofopDetect` torch module -- fully
@@ -882,10 +917,12 @@ class Detector(LOFOP):
         logger.info("Saved a %d-image batch preview to %s", len(tiles), path)
         return path
 
-    def evaluate(self, val_data: Any, *, batch_size: int = 8, split: str = "val"):
+    def evaluate(self, val_data: Any = None, *, batch_size: int = 8, split: str = "val",
+                 data: Any = None):
         """COCO-protocol evaluation on a canonical dataset.
 
-        ``val_data`` is a :class:`~lofop.data.Dataset`, a dataset-hub name
+        ``val_data`` (or ``data=``, the keyword every LOFOP model family
+        takes) is a :class:`~lofop.data.Dataset`, a dataset-hub name
         (``"coco"`` evaluates on its ``val`` split; see ``split``) or a
         ``data:`` mapping / YAML, as for :meth:`train`.
 
@@ -902,6 +939,10 @@ class Detector(LOFOP):
         )
         from lofop.training.torch_data import detection_collate
 
+        if val_data is None:
+            val_data = data
+        if val_data is None:
+            raise LofopError("evaluate() needs data= (a Dataset, hub name or data: YAML)")
         if not isinstance(val_data, Dataset):
             val_data = _load_split(val_data, split)
         loader = DataLoader(
@@ -946,8 +987,11 @@ class Detector(LOFOP):
                 its fields.
             **kwargs: ``image_size``, ``opset``, ``verify`` and ``nms_free``
                 set the config fields (``nms_free=True`` insists on an
-                NMS-free graph: LF-DETR and its ``-seg`` variants,
-                ``lofop-q-*``); ``fp16`` is an alias of ``half``; anything else goes
+                NMS-free graph: ``lofop-n/s/m/ex``, ``lofop-mb-n/s``, LF-DETR
+                and its ``-seg`` variants, ``lofop-q-*``; on the NMS-free CNN
+                detectors ``nms_free=False`` exports the one-to-many branch as
+                a dense graph for NMS instead); ``fp16`` is an alias of
+                ``half``; anything else goes
                 to the exporter (``tolerance``, ``exporter="legacy"`` for
                 PyTorch's older ONNX exporter, ``calibration_inputs``,
                 ``workspace``, ...).
@@ -961,11 +1005,16 @@ class Detector(LOFOP):
             LofopError: For an unknown format, or an option it does not
                 support (the error lists the formats that do).
         """
+        # An NMS-free CNN detector has both branches: it can export either.
+        dual = isinstance(self.model, LofopDetect) and self.model.head.nms_free
         exporter, cfg, target = prepare_export(
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
             default_image_size=self.image_size,
-            nms_free_graph=isinstance(self.model, LofopQuery), **kwargs,
+            nms_free_graph=None if dual else isinstance(self.model, LofopQuery), **kwargs,
         )
+        mode = self.model.nms_mode if dual else None
+        if dual and cfg.nms_free is not None and bool(cfg.nms_free) != self.model.nms_free:
+            self.model.nms_mode = "one_to_one" if cfg.nms_free else "greedy"
         # Export from float32 weights on the CPU whatever this detector runs
         # at; half=True asks the exporter for FP16 where the format has it.
         model = self.model.cpu().float()
@@ -976,6 +1025,8 @@ class Detector(LOFOP):
                 version=__version__, lofop_version=__version__,
             )
         finally:
+            if mode is not None:
+                self.model.nms_mode = mode
             self.model.to(self.device, dtype=self.dtype)
 
     def save(self, path: str | Path) -> Path:
@@ -1037,6 +1088,28 @@ class Detector(LOFOP):
         """Put the model in inference mode; returns ``self`` for chaining."""
         self.model.eval()
         return self
+
+    def compile(self, **kwargs: Any) -> Detector:
+        """Compile the network with ``torch.compile``; returns ``self`` for chaining.
+
+        ``kwargs`` go to ``torch.compile`` (``mode="max-autotune"``,
+        ``backend=...``, ``dynamic=...``). The network's forward -- backbone,
+        neck and head -- is compiled in place; decoding stays eager. The
+        first prediction afterwards compiles (seconds to a minute); later
+        ones at the same input size run the compiled code. Predictions match
+        the uncompiled model to float rounding. Training, :meth:`export` and
+        :meth:`save` use the module's ordinary forward, so compiling never
+        gets in their way::
+
+            model = LOFOP("lofop-s").cuda().half().compile()
+        """
+        self.model.compile(**kwargs)
+        return self
+
+    @property
+    def compiled(self) -> bool:
+        """Whether :meth:`compile` has been called on this detector's network."""
+        return getattr(self.model, "_compiled_call_impl", None) is not None
 
     # -- introspection -------------------------------------------------------
 
@@ -1139,10 +1212,11 @@ class Detector(LOFOP):
 
     def __repr__(self) -> str:
         precision = "" if self.dtype == torch.float32 else f", dtype={str(self.dtype)[6:]}"
+        compiled = ", compiled" if self.compiled else ""
         return (
             f"Detector(classes={self.model.head.num_classes}, "
             f"parameters={self.num_parameters:,}, device={self.device.type}, "
-            f"image_size={self.image_size}{precision})"
+            f"image_size={self.image_size}{precision}{compiled})"
         )
 
 

@@ -51,6 +51,30 @@ optional extras installed by the user, and remain under their own licences:
   rich            MIT                   (extra: rich)
   supervision     MIT                   (extra: supervision)
 
+Optional model libraries and the models they load (lofop/models/adapters.py,
+lofop/models/ocr.py, lofop/ocr.py). LOFOP calls their public APIs only; no
+source code or weights from them are included in this repository:
+
+  transformers           Apache-2.0  RT-DETR / RT-DETRv2 (PekingU checkpoints,
+                                     Apache-2.0), D-FINE (ustc-community
+                                     checkpoints, Apache-2.0), DEIMv2 HGNetv2
+                                     sizes (Intellindust, Apache-2.0), TrOCR
+                                     (microsoft/trocr-*, MIT)
+  rfdetr                 Apache-2.0  RF-DETR Nano/Small/Medium/Large and
+                                     RF-DETR-Seg (Roboflow, Apache-2.0); the
+                                     rfdetr[plus] sizes under Roboflow's
+                                     Platform Model License are refused
+  rapidocr-onnxruntime   Apache-2.0  PP-OCR detection / recognition models
+                                     (RapidOCR; PaddleOCR models, Apache-2.0)
+  python-doctr           Apache-2.0  docTR detection / recognition models
+                                     (Mindee, Apache-2.0)
+
+DEIMv2 sizes built on DINOv3-derived backbones (Meta's DINOv3 License) are
+refused, as are rfdetr[plus] models, so that every model LOFOP(...) loads is
+Apache-2.0 or MIT. The native OCR models (lofop-ocr-n, lofop-ocr-s) implement
+the published Differentiable Binarization text-detection method and CTC
+line recognition from their descriptions; the code is LOFOP's own.
+
 The supervision integration in lofop/tracking/supervision_bridge.py converts
 between LOFOP's own data structures and supervision's, using only that
 library's documented public API. No supervision source code is included.

@@ -214,9 +214,10 @@ honour (`half`/`int8` for ONNX, `dynamic` for TensorRT) raise an error naming th
 that can. Exports store the class names, image size, task and output contract, which
 `LOFOP("model.onnx")` reads back. The exported graph contains network + box decoding;
 finish inference torch-free with `lofop.deploy.postprocess_dense` for dense models or
-`lofop.deploy.postprocess.select_slots` for NMS-free ones (LF-DETR, `lf-detr-seg`,
-`lofop-q-*`). `nms_free=True` fails with a `LofopError` for a dense model; see
-[docs/deploy.md](deploy.md).
+`lofop.deploy.postprocess.select_slots` for NMS-free ones (the `lofop-n/s/m/ex/mb-n/mb-s`
+detectors, LF-DETR, `lf-detr-seg`, `lofop-q-*`). `nms_free=True` fails with a `LofopError`
+for a model that needs NMS (segmentation, pose, `-v1`); `nms_free=False` exports an NMS-free
+CNN detector's one-to-many branch as a dense graph. See [docs/deploy.md](deploy.md).
 
 ## Weights: `save()` / `checkpoint=`
 

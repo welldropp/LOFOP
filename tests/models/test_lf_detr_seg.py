@@ -217,7 +217,7 @@ class TestExport:
     @staticmethod
     def test_nms_free_requests_the_models_cannot_meet(tmp_path):
         with pytest.raises(LofopError, match="nms_free=True needs an NMS-free model"):
-            LOFOP("lofop-n", image_size=64, device="cpu").export(
+            LOFOP("lofop-n-v1", image_size=64, device="cpu").export(
                 tmp_path / "dense.onnx", nms_free=True)
         with pytest.raises(LofopError, match="this model is NMS-free"):
             LOFOP("lf-detr-seg", image_size=SIZE, device="cpu").export(

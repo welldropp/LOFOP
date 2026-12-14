@@ -65,6 +65,12 @@ class LofopSegment(LofopDetect):
         **kwargs: Any,
     ) -> None:
         super().__init__(backbone, neck, head, **kwargs)
+        if head.nms_free:
+            raise ModelError(
+                "LofopSegment needs a head without the one-to-one branch (nms_free: false): "
+                "its masks are trained on the one-to-many assignment; lf-detr-seg is "
+                "the NMS-free segmentation family",
+            )
         if not isinstance(mask_head, StencilHead):
             got = type(mask_head).__name__
             raise ModelError("LofopSegment requires a StencilHead", context={"got": got})

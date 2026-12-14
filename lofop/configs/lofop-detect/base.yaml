@@ -6,6 +6,13 @@
 # are RepConv blocks (merged into plain 3x3 convolutions by fuse() and export),
 # and positives are chosen by the task-aligned assigner.
 # The 1.2 architecture lives on in base-v1.yaml and the *-v1.yaml variants.
+# NMS-free: the head adds a one-to-one branch trained beside its one-to-many
+# towers (consistent dual assignment). Its assigner is built from the one
+# below: the same metric, one location per box, soft (IoU) class targets; a
+# one_to_one_assigner: entry replaces it. Inference and export run the
+# one-to-one branch only and keep its top-scoring locations -- no NMS.
+# nms_mode: greedy on the model (or LOFOP(..., nms_mode="greedy")) decodes the
+# one-to-many branch with NMS instead.
 num_classes: 80
 
 model:
@@ -34,3 +41,4 @@ model:
     strides: [8, 16, 32]
     num_convs: 2
     reg_max: 16
+    nms_free: true

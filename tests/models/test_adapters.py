@@ -225,9 +225,41 @@ def test_rfdetr_edge_formats_map_to_rfdetr(tmp_path, fmt, rf_format, extra):
         assert options[key] == value
 
 
-def test_rfdetr_torchscript_is_refused(tmp_path):
+def test_rfdetr_torchscript_traces_a_copy_of_the_network(tmp_path):
+    class Network(torch.nn.Module):
+        """rfdetr's network interface: export() mode and query outputs."""
+
+        def __init__(self):
+            super().__init__()
+            self.project = torch.nn.Conv2d(3, 4, 1)
+            self.export_mode = False
+
+        def export(self):
+            self.export_mode = True
+
+        def forward(self, images):
+            pooled = self.project(images).mean(dim=(2, 3))
+            return {"pred_boxes": pooled.sigmoid().unsqueeze(1).repeat(1, 5, 1),
+                    "pred_logits": pooled[:, :2].unsqueeze(1).repeat(1, 5, 1)}
+
+    rf = FakeRF()
+    rf.model = types.SimpleNamespace(model=Network(), device="cpu")
+    model = LOFOP("rfdetr-nano", rf_model=rf, device="cpu")
+    path = model.export(tmp_path / "m.torchscript")
+    extra = {"lofop.json": ""}
+    loaded = torch.jit.load(str(path), _extra_files=extra)
+    contract = json.loads(extra["lofop.json"])
+    assert contract["output_format"] == "query" and contract["score_kind"] == "logits"
+    assert contract["image_size"] == 64 and contract["max_detections"] == 7
+    assert contract["class_names"] == ["person", "car"]
+    boxes, logits = loaded(torch.rand(1, 3, 64, 64))
+    assert boxes.shape == (1, 5, 4) and logits.shape == (1, 5, 2)
+    assert not rf.model.model.export_mode  # export() ran on a copy, not the live model
+
+
+def test_rfdetr_torchscript_needs_a_network(tmp_path):
     model = LOFOP("rfdetr-nano", rf_model=FakeRF(), device="cpu")
-    with pytest.raises(LofopError, match="RF-DETR models export to"):
+    with pytest.raises(LofopError, match="no network to trace"):
         model.export(tmp_path / "m.torchscript")
 
 

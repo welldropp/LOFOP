@@ -4,6 +4,8 @@ num_keypoints: 17
 
 model:
   type: model/LofopPose
+  head:
+    nms_free: false   # one-to-one masks / keypoints are not trained yet
   keypoint_head:
     type: head/VertexHead
     width: 64
