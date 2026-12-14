@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-14
+
 ### Added
 - **LF-BACKV3: DINOv3 foundation backbones.** `LFBackV3` (`backbone/LFBackV3`,
   `lofop/models/lf_backv3.py`) wraps Meta's DINOv3 ConvNeXt and ViT models
@@ -951,7 +953,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Python SDK (`Detector`) and the `lofop` CLI.
 - Packaging for PyPI (wheel/sdist) and AUR; CI and release workflows.
 
-[Unreleased]: https://github.com/tedo001/LOFOP/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/tedo001/LOFOP/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/tedo001/LOFOP/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/tedo001/LOFOP/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/tedo001/LOFOP/compare/v1.2.2...v1.3.0
 [1.2.2]: https://github.com/tedo001/LOFOP/compare/v1.2.1...v1.2.2
