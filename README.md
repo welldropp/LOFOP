@@ -9,14 +9,15 @@
 original detector: **LOFOP-Detect**. It is an independent design and implementation that follows
 modern computer-vision engineering practices while remaining self-contained.
 
-> **Status:** **1.3.1** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
+> **Status:** **1.3.2** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
 > Pretrained weights are in training and will appear on the Hugging Face Hub, no upgrade needed.
 > Core engine, data subsystem (with visualization), three-tier native ops (Python /
 > C++ / optional CUDA), the LOFOP-Detect family (NMS-free detection by consistent dual
 > assignment, plus segmentation and pose variants), training engine (schedulers, early
 > stopping, strong augmentation), full
-> CLI, Python SDK, LF-DETR (native NMS-free transformers), RT-DETR / RF-DETR / D-FINE /
-> DEIMv2 adapters, OCR (native lofop-ocr + PP-OCR / docTR / TrOCR adapters),
+> CLI, Python SDK, LF-DETR (native NMS-free transformers), LF-BACKV3 (DINOv3 foundation
+> backbones), RT-DETR / RF-DETR / D-FINE / DEIMv2 adapters, Grounding DINO open-vocabulary
+> detection, OCR (native lofop-ocr + PP-OCR / docTR / TrOCR adapters),
 > verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
 > 1,430 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
@@ -27,17 +28,39 @@ modern computer-vision engineering practices while remaining self-contained.
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
 
-## What's new (unreleased)
+## What's new in 1.3.2
 
+**New models**
 - **NMS-free CNN detectors by default**: `lofop-n/s/m/ex` and `lofop-mb-n/s` train a
   one-to-one head branch beside the one-to-many one (consistent dual assignment) and
   predict and export with that branch alone — no NMS in PyTorch, the runtime or the C++ SDK.
+  Exports carry `output_format: query`; `nms_mode="greedy"` brings the NMS path back.
 - **LF-BACKV3** (`lf-backv3-t`, `lf-backv3-s`): LOFOP detectors on Meta's DINOv3 foundation
   backbones (ConvNeXt-Tiny, ViT-S/16), with `freeze_backbone` for fast few-shot fine-tuning.
   **Built with DINOv3** — the weights are under Meta's DINOv3 License, not Apache-2.0
   ([licence](#license)).
 - **Open-vocabulary detection** with Grounding DINO (`grounding-dino-tiny`, `-base`,
-  Apache-2.0): `model.predict("site.jpg", text_prompts=["helmet", "safety vest"])`.
+  Apache-2.0): `model.predict("site.jpg", text_prompts=["helmet", "safety vest"])`, also
+  `lofop predict --text-prompts ...`.
+- **OCR**: native `lofop-ocr-n` / `lofop-ocr-s` (trainable, torch-free exports) and the
+  PP-OCR (`rapidocr`, `ppocr-v4`), docTR and TrOCR adapters; `Results.texts` carries the text.
+- **D-FINE and DEIMv2 adapters** (`dfine-n|s|m|l|x`, `deim-n`, Apache-2.0), and
+  `rfdetr-seg-xlarge` / `-2xlarge`.
+
+**One lifecycle for every family**
+- RT-DETR, RF-DETR, D-FINE and DEIMv2 now `train()` and `evaluate()` on your own data, scored
+  by LOFOP's COCO-protocol evaluator (`lofop train --model rtdetr-l ...`).
+- PyTorch is the runtime for every `LOFOP(...)` source except an exported `.onnx` file;
+  `compile()` wraps `torch.compile`.
+- A measured [Model Zoo & Benchmarks](#model-zoo--benchmarks) table.
+
+**Fixes**: scale-aware ONNX export verification, float32 position embeddings so D-FINE / DEIMv2
+exports run on older ONNX Runtime, and `onnxscript` as a dependency for the modern exporter.
+
+**Known limitations**: the native models have no published COCO weights yet (AP is
+*pending*); on our small benchmark the NMS-free branch scores below the same model with NMS
+(0.865 vs 0.959 mAP@50); LF-BACKV3 needs `transformers>=4.56`; Grounding DINO is zero-shot
+only (no `train()` or `export()`).
 
 ## What's new in 1.3.1
 
