@@ -2,7 +2,10 @@
 
 Assembles a registered backbone, neck, and head; computes training losses via
 dynamic label assignment; decodes predictions through the native C++
-class-aware NMS. Everything is config-driven -- see lofop/configs/lofop-detect/.
+class-aware NMS -- or, with an NMS-free head (consistent dual assignment, the
+default of the ``lofop-n/s/m/ex`` and ``lofop-mb-n/s`` configs), takes the
+one-to-one branch's top-scoring locations with no NMS at all.
+Everything is config-driven -- see lofop/configs/lofop-detect/.
 Design: docs/lofop-detect.md.
 """
 
@@ -15,7 +18,7 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
-from lofop.models.assigner import DynamicTopKAssigner
+from lofop.models.assigner import DynamicTopKAssigner, OneToOneAssigner
 from lofop.models.blocks import fuse_modules
 from lofop.models.head import ApexHead
 from lofop.models.losses import ciou_loss, dfl_loss, giou_loss, sigmoid_focal_loss
@@ -70,12 +73,17 @@ class LofopDetect(nn.Module):
         score_threshold: Minimum score for a detection at inference.
         nms_iou: IoU threshold for class-aware NMS.
         max_detections: Detections kept per image after NMS.
-        nms_mode: Duplicate-removal strategy at inference. ``"greedy"``
-            (default) is classic class-aware NMS; ``"soft"`` decays
-            overlapping scores instead of dropping (better in crowds);
-            ``"free"`` is NMS-free -- keep only locations that are the local
-            score peak of their 3x3 neighborhood on their pyramid level, so
-            inference is pure tensor math with no suppression loop at all.
+        nms_mode: Duplicate-removal strategy at inference.
+            ``"one_to_one"`` (the default when the head is NMS-free, i.e.
+            built with ``nms_free=True``) decodes the head's one-to-one
+            branch: each location's best class, the top ``max_detections``
+            scoring at least ``score_threshold``, no suppression at all.
+            The others decode the one-to-many branch (the only branch of a
+            head without ``nms_free``): ``"greedy"`` (the default there) is
+            classic class-aware NMS; ``"soft"`` decays overlapping scores
+            instead of dropping (better in crowds); ``"free"`` keeps only
+            locations that are the local score peak of their 3x3
+            neighborhood on their pyramid level.
         soft_nms_sigma: Gaussian decay width for ``nms_mode="soft"``.
         assigner: The label assigner used in training: a built assigner,
             or ``None`` for :class:`~lofop.models.assigner.DynamicTopKAssigner`
@@ -83,9 +91,19 @@ class LofopDetect(nn.Module):
             ``assigner/TaskAlignedAssigner``. An assigner whose ``assign``
             returns a third value (a per-location alignment in ``[0, 1]``)
             has it used as the positives' classification target.
+        one_to_one_assigner: The assigner of an NMS-free head's one-to-one
+            branch: a built assigner, or ``None`` for
+            :meth:`OneToOneAssigner.consistent_with` the one-to-many
+            ``assigner`` -- the same alignment metric, one location per
+            box, soft (IoU) class targets. Only for heads built with
+            ``nms_free=True``.
+
+    Training an NMS-free head sums both branches' losses: the one-to-many
+    terms under their usual keys (``cls``, ``box``, ``quality``, ``dfl``)
+    and the one-to-one terms under ``o2o_cls``, ``o2o_box``, ...
     """
 
-    _NMS_MODES = ("greedy", "soft", "free")
+    _NMS_MODES = ("greedy", "soft", "free", "one_to_one")
     _BOX_LOSSES = {"giou": giou_loss, "ciou": ciou_loss}
 
     def __init__(
@@ -99,18 +117,15 @@ class LofopDetect(nn.Module):
         score_threshold: float = 0.25,
         nms_iou: float = 0.6,
         max_detections: int = 300,
-        nms_mode: str = "greedy",
+        nms_mode: str | None = None,
         soft_nms_sigma: float = 0.5,
         assigner: Any = None,
+        one_to_one_assigner: Any = None,
     ) -> None:
         super().__init__()
         if not isinstance(head, ApexHead):
             got = type(head).__name__
             raise ModelError("LofopDetect requires an ApexHead", context={"got": got})
-        if nms_mode not in self._NMS_MODES:
-            raise ModelError(
-                "Unknown nms_mode", context={"got": nms_mode, "known": list(self._NMS_MODES)}
-            )
         if box_loss not in self._BOX_LOSSES:
             raise ModelError(
                 "Unknown box_loss", context={"got": box_loss, "known": list(self._BOX_LOSSES)}
@@ -124,23 +139,87 @@ class LofopDetect(nn.Module):
                 context={"got": type(assigner).__name__},
             )
         self.assigner = assigner if assigner is not None else DynamicTopKAssigner()
+        if not head.nms_free and one_to_one_assigner is not None:
+            raise ModelError("one_to_one_assigner needs a head built with nms_free=True")
+        if one_to_one_assigner is not None and not callable(
+            getattr(one_to_one_assigner, "assign", None)
+        ):
+            raise ModelError(
+                "one_to_one_assigner must have an assign() method",
+                context={"got": type(one_to_one_assigner).__name__},
+            )
+        self.one_to_one_assigner = (
+            None if not head.nms_free
+            else one_to_one_assigner if one_to_one_assigner is not None
+            else OneToOneAssigner.consistent_with(self.assigner)
+        )
         self.box_weight = box_weight
         self.box_loss = box_loss
         self.dfl_weight = dfl_weight
         self.score_threshold = score_threshold
         self.nms_iou = nms_iou
         self.max_detections = max_detections
-        self.nms_mode = nms_mode
+        self.nms_mode = nms_mode if nms_mode is not None else (
+            "one_to_one" if head.nms_free else "greedy"
+        )
         self.soft_nms_sigma = soft_nms_sigma
         self._channels_last = False
+
+    @property
+    def nms_mode(self) -> str:
+        """The inference decode; see the class docstring. Settable."""
+        # A module pickled whole before nms_mode became a property stored a
+        # plain attribute.
+        return self.__dict__.get("_nms_mode") or self.__dict__.get("nms_mode", "greedy")
+
+    @nms_mode.setter
+    def nms_mode(self, mode: str) -> None:
+        if mode not in self._NMS_MODES:
+            raise ModelError(
+                "Unknown nms_mode", context={"got": mode, "known": list(self._NMS_MODES)}
+            )
+        if mode == "one_to_one" and not self.head.nms_free:
+            raise ModelError(
+                "nms_mode 'one_to_one' needs an NMS-free head (nms_free=True), "
+                "which has a one-to-one branch to decode",
+                context={"known": ["greedy", "soft", "free"]},
+            )
+        self._nms_mode = mode
+
+    @property
+    def nms_free(self) -> bool:
+        """Whether inference decodes the one-to-one branch, with no NMS."""
+        return self.nms_mode == "one_to_one"
+
+    def inference_parameters(self) -> list[nn.Parameter]:
+        """The parameters inference uses.
+
+        Every parameter, except that an NMS-free head's branch which
+        ``nms_mode`` does not decode is left out: decoding one-to-one, the
+        one-to-many branch only trains (and is not exported); decoding with
+        NMS, the one-to-one branch is unused.
+        """
+        if not self.head.nms_free:
+            return list(self.parameters())
+        unused = "one_to_many" if self.nms_free else "one_to_one"
+        skip = {id(p) for p in self.head.branch_parameters(unused)}
+        return [p for p in self.parameters() if id(p) not in skip]
 
     def _features(self, images: Tensor) -> list[Tensor]:
         """Fused pyramid features ``[P3, P4, P5]`` for a batch of images."""
         return self.neck(self.backbone(images))
 
     def forward(self, images: Tensor) -> tuple[list[Tensor], list[Tensor], list[Tensor]]:
-        """Raw per-level head outputs for a batch of images."""
-        return self.head(self._features(images))
+        """Raw per-level head outputs for a batch of images.
+
+        An NMS-free head returns both branches in training (see
+        :meth:`ApexHead.forward`); in eval mode the branch ``nms_mode``
+        decodes -- the one-to-one branch alone for ``"one_to_one"``.
+        """
+        features = self._features(images)
+        if self.head.nms_free and not self.training:
+            return self.head(features, branch="one_to_one" if self.nms_free else "one_to_many")
+        return self.head(features)
 
     def _flatten(
         self, cls_out: list[Tensor], box_out: list[Tensor], quality_out: list[Tensor]
@@ -166,9 +245,14 @@ class LofopDetect(nn.Module):
         Returns:
             ``{"cls": ..., "box": ..., "quality": ..., "total": ...}`` scalar
             tensors (box/quality are zero when the batch has no objects),
-            plus ``"dfl"`` when the head regresses distributions.
+            plus ``"dfl"`` when the head regresses distributions, plus the
+            one-to-one branch's ``"o2o_*"`` terms for an NMS-free head;
+            ``"total"`` sums them all.
         """
-        outputs = self.forward(images)
+        if self.head.nms_free:  # both branches, whatever the module's mode
+            outputs = self.head(self._features(images), branch="both")
+        else:
+            outputs = self.forward(images)
         losses, _ = self._detection_losses(outputs, images, targets)
         return losses
 
@@ -183,7 +267,33 @@ class LofopDetect(nn.Module):
         The aux list carries, per image, the flattened-location ``positive``
         mask and ``assigned`` ground-truth indices so subclasses (segmentation,
         pose) can supervise their extra branches on the same assignment
-        without re-running the assigner.
+        without re-running the assigner. When ``outputs`` carries an NMS-free
+        head's ``one_to_one`` outputs, that branch's losses -- assigned by
+        :attr:`one_to_one_assigner` -- are added as ``o2o_*`` terms.
+        """
+        losses, aux = self._branch_losses(outputs, images, targets, self.assigner)
+        one_to_one = getattr(outputs, "one_to_one", None)
+        if one_to_one is not None:
+            extra, _ = self._branch_losses(
+                one_to_one, images, targets, self.one_to_one_assigner
+            )
+            total = losses["total"] + extra.pop("total")
+            losses.update({f"o2o_{key}": value for key, value in extra.items()})
+            losses["total"] = total
+        return losses, aux
+
+    def _branch_losses(
+        self,
+        outputs: tuple[list[Tensor], list[Tensor], list[Tensor]],
+        images: Tensor,
+        targets: list[dict[str, Tensor]],
+        assigner: Any,
+        background_quality: float = 0.25,
+    ) -> tuple[dict[str, Tensor], list[dict[str, Tensor]]]:
+        """One head branch's losses, with positives chosen by ``assigner``.
+
+        ``background_quality`` weighs the background quality-calibration term
+        (see below).
         """
         cls_out, box_out, quality_out = outputs
         points, strides = self.head.level_points(cls_out)
@@ -204,7 +314,7 @@ class LofopDetect(nn.Module):
             gt_boxes = target["boxes"]
             gt_labels = target["labels"]
             decoded = self.head.decode_boxes(points, box[image_index])
-            assigned, iou_targets, *rest = self.assigner.assign(
+            assigned, iou_targets, *rest = assigner.assign(
                 points, strides, cls[image_index].detach().sigmoid(), decoded.detach(),
                 gt_boxes, gt_labels,
             )
@@ -249,7 +359,8 @@ class LofopDetect(nn.Module):
                 neg_logits, torch.zeros_like(neg_logits), reduction="none"
             )
             neg_modulation = neg_logits.detach().sigmoid() ** 2
-            total_quality = total_quality + 0.25 * (neg_modulation * neg_bce).sum()
+            total_quality = total_quality + background_quality * (
+                neg_modulation * neg_bce).sum()
             total_cls = total_cls + sigmoid_focal_loss(cls[image_index], cls_targets).sum()
 
         norm = max(total_pos, 1)
@@ -300,7 +411,9 @@ class LofopDetect(nn.Module):
         """
         if self._channels_last:
             images = images.contiguous(memory_format=torch.channels_last)
-        results = self._decode_batch(self.forward(images), images)
+        # Through __call__, so a model compiled with nn.Module.compile()
+        # (Detector.compile) runs its compiled forward here.
+        results = self._decode_batch(self(images), images)
         for result in results:
             result.pop("locations")
         return results
@@ -317,6 +430,11 @@ class LofopDetect(nn.Module):
         use to gather their per-location extras (mask coefficients, keypoint
         offsets); :meth:`predict` strips it from the public output.
         """
+        if self.nms_free:
+            one_to_one = getattr(outputs, "one_to_one", None)
+            return self._decode_one_to_one(
+                one_to_one if one_to_one is not None else outputs, images
+            )
         cls_out, box_out, quality_out = outputs
         points, _ = self.head.level_points(cls_out)
         cls, box, quality = self._flatten(cls_out, box_out, quality_out)
@@ -370,6 +488,36 @@ class LofopDetect(nn.Module):
             results.append({
                 "boxes": boxes[index], "scores": scores[index], "labels": labels[index],
                 "locations": location_index[index],
+            })
+        return results
+
+    def _decode_one_to_one(
+        self,
+        outputs: tuple[list[Tensor], list[Tensor], list[Tensor]],
+        images: Tensor,
+    ) -> list[dict[str, Any]]:
+        """The one-to-one branch's detections: top-k, no suppression of any kind.
+
+        Per location its best class; locations scoring at least
+        ``score_threshold``, highest first, at most ``max_detections``. The
+        sort is stable, so equal scores keep location order -- exactly how
+        ``lofop.runtime`` and the C++ SDK rank an exported graph's slots.
+        """
+        cls_out, box_out, quality_out = outputs
+        points, _ = self.head.level_points(cls_out)
+        cls, box, quality = self._flatten(cls_out, box_out, quality_out)
+        scores_all = (cls.sigmoid() * quality.sigmoid().unsqueeze(-1)).sqrt()
+        results = []
+        for image_index in range(images.shape[0]):
+            scores, labels = scores_all[image_index].max(dim=1)
+            kept = (scores >= self.score_threshold).nonzero(as_tuple=False).squeeze(1)
+            order = scores[kept].sort(descending=True, stable=True).indices
+            if self.max_detections > 0:
+                order = order[: self.max_detections]
+            index = kept[order]
+            results.append({
+                "boxes": self.head.decode_boxes(points[index], box[image_index][index]),
+                "scores": scores[index], "labels": labels[index], "locations": index,
             })
         return results
 

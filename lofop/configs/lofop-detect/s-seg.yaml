@@ -3,6 +3,8 @@ extends: [s.yaml]
 
 model:
   type: model/LofopSegment
+  head:
+    nms_free: false   # one-to-one masks / keypoints are not trained yet
   mask_head:
     type: head/StencilHead
     width: 96

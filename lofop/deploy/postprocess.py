@@ -64,6 +64,10 @@ class Results:
             :meth:`plot` can draw without being handed it again. Excluded
             from comparisons and ``repr``.
         source: The source's file name or stream label, when it had one.
+        texts: Optional K recognized strings, one per box, present when the
+            results came from an OCR model, else ``None``. :meth:`plot`
+            captions each box with its text, and :meth:`to_dict` /
+            :meth:`to_json` add a ``text`` entry per detection.
     """
 
     boxes: Sequence[Sequence[float]]
@@ -78,6 +82,7 @@ class Results:
     speed: Mapping[str, float] = field(default_factory=dict)
     orig_img: Any = field(default=None, repr=False, compare=False)
     source: str | None = None
+    texts: list[str] | None = None
 
     def __len__(self) -> int:
         return len(self.scores)
@@ -127,6 +132,7 @@ class Results:
             masks=_take(self.masks, keep),
             keypoints=_take(self.keypoints, keep),
             tracker_ids=None if self.tracker_ids is None else [self.tracker_ids[i] for i in keep],
+            texts=None if self.texts is None else [self._text(i) for i in keep],
         )
 
     def filter_by_class(self, thresholds: Mapping[int, float], default: float) -> Results:
@@ -160,21 +166,43 @@ class Results:
             }
             if self.tracker_ids is not None:
                 row["tracker_id"] = int(self.tracker_ids[i])
+            if self.texts is not None:
+                row["text"] = self._text(i)
             if self.keypoints is not None:
                 row["keypoints"] = _nested_floats(self.keypoints[i])
             if include_masks and self.masks is not None:
                 row["mask"] = _mask_rows(self.masks[i])
             rows.append(row)
-        return {
+        record = {
             "source": self.source,
             "orig_shape": list(self.orig_shape) if self.orig_shape else None,
             "speed": {key: float(value) for key, value in self.speed.items()},
             "detections": rows,
         }
+        if self.texts is not None:
+            record["text"] = self.text
+        return record
 
     def to_json(self, *, include_masks: bool = False, **json_kwargs: Any) -> str:
         """:meth:`to_dict` as a JSON string; ``json_kwargs`` go to ``json.dumps``."""
+        if self.texts is not None:
+            json_kwargs.setdefault("ensure_ascii", False)  # OCR text stays readable
         return json.dumps(self.to_dict(include_masks=include_masks), **json_kwargs)
+
+    @property
+    def text(self) -> str:
+        """All recognized text in reading order (top-to-bottom, left-to-right
+        by line), one line per text row; ``""`` when there is none."""
+        if not self.texts:
+            return ""
+        keep = [i for i in range(len(self.boxes)) if self._text(i)]
+        lines = _reading_lines([self.boxes[i] for i in keep], [self._text(i) for i in keep])
+        return "\n".join(" ".join(line) for line in lines)
+
+    def _text(self, index: int) -> str:
+        """The text of detection ``index`` (``""`` past the end of ``texts``)."""
+        texts = self.texts or ()
+        return str(texts[index]) if index < len(texts) else ""
 
     def to_supervision(self) -> Any:
         """Convert to a ``supervision.Detections``.
@@ -222,7 +250,7 @@ class Results:
             class_names=[self.class_name(i) for i in range(max(self.labels, default=-1) + 1)],
             show_labels=show_labels, masks=masks, keypoints=self.keypoints,
             # Predicted visibility is a probability; ground truth uses 0/1/2.
-            visibility_threshold=0.5, line_width=line_width,
+            visibility_threshold=0.5, line_width=line_width, captions=self.texts,
         )
 
     def save(self, path: str | Path, **plot_kwargs: Any) -> Path:
@@ -307,6 +335,7 @@ def render_annotations(
     keypoints: Sequence[Sequence[Sequence[float]]] | None = None,
     visibility_threshold: float = 0.0,
     line_width: int | None = None,
+    captions: Sequence[str] | None = None,
 ) -> Any:
     """Draw masks, then boxes and captions, then keypoints onto a copy of ``image``."""
     from lofop.data.visualize import draw_boxes, draw_keypoints, draw_masks
@@ -316,6 +345,7 @@ def render_annotations(
     image = draw_boxes(
         image, boxes, labels=labels, scores=scores, class_names=class_names,
         width=line_width or max(1, round(max(image.size) / 320)), show_labels=show_labels,
+        captions=captions,
     )
     if keypoints is not None and len(keypoints):
         image = draw_keypoints(
@@ -403,6 +433,27 @@ def _nested_floats(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_nested_floats(v) for v in value]
     return float(value)
+
+
+def _reading_lines(boxes: Sequence[Sequence[float]], texts: Sequence[str]) -> list[list[str]]:
+    """``texts`` grouped into lines (boxes whose vertical centres overlap),
+    lines top to bottom and words left to right."""
+    order = sorted(range(len(texts)), key=lambda i: (float(boxes[i][1]), float(boxes[i][0])))
+    lines: list[tuple[float, float, list[int]]] = []  # (top, bottom, members)
+    for i in order:
+        x1, y1, x2, y2 = (float(v) for v in boxes[i])
+        centre = (y1 + y2) / 2
+        for index, (top, bottom, members) in enumerate(lines):
+            if top <= centre <= bottom:
+                members.append(i)
+                lines[index] = (min(top, y1), max(bottom, y2), members)
+                break
+        else:
+            lines.append((y1, y2, [i]))
+    return [
+        [str(texts[i]) for i in sorted(members, key=lambda i: float(boxes[i][0]))]
+        for _, _, members in lines
+    ]
 
 
 def _take(values: Any, keep: list[int]) -> Any:

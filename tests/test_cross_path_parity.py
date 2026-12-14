@@ -12,6 +12,10 @@ mapping, zero-area filtering), so the only remaining difference is the
 network arithmetic itself: PyTorch versus ONNX Runtime kernels, a few float32
 ulps apart. The tolerances below bound exactly that.
 
+Three graphs go through the paths: a dense CNN graph decoded with NMS
+(``nms_mode="greedy"``), the NMS-free CNN graph of ``lofop-n`` (its one-to-one
+branch, ``output_format: query``: top-k, no NMS anywhere) and LF-DETR's.
+
 The C++ leg runs when ``LOFOP_CPP_PARITY_DUMP`` points at the binary built by
 ``cmake -S cpp -B build -DLOFOP_WITH_ONNXRUNTIME=ON ...`` (it is
 ``build/lofop_parity_dump``); otherwise those cases are skipped.
@@ -65,8 +69,9 @@ def make_image(width: int, height: int) -> Image.Image:
 def setup(tmp_path_factory):
     root = tmp_path_factory.mktemp("parity")
     torch.manual_seed(0)
+    # The one-to-many branch with class-aware NMS: the dense graph contract.
     detector = Detector("lofop-detect-n", class_names=CLASS_NAMES, image_size=SIZE,
-                        device="cpu")
+                        device="cpu", nms_mode="greedy")
     detector.model.score_threshold = THRESHOLD
     detector.model.max_detections = MAX_DETECTIONS
     model_path = detector.export(root / "model.onnx")
@@ -260,3 +265,42 @@ def test_lf_detr_cpp_matches_runtime(lf_setup, shape):
     _, runtime, model_path, images = lf_setup
     rows, _ = run_cpp(model_path, images[shape], LF_THRESHOLD)
     assert_same(rows, from_runtime(runtime, images[shape]), box_tol=1e-3, score_tol=1e-6)
+
+
+# -- NMS-free CNN (lofop-n: one-to-one branch, no NMS on any path) -----------------------
+
+
+@pytest.fixture(scope="module")
+def nf_setup(setup, tmp_path_factory):
+    root = tmp_path_factory.mktemp("parity-nms-free")
+    torch.manual_seed(0)
+    detector = Detector("lofop-n", class_names=CLASS_NAMES, image_size=SIZE, device="cpu")
+    with torch.no_grad():  # spread the untrained scores apart, as training does
+        head = detector.model.head.one_to_one
+        head.cls_pred.weight.add_(torch.randn_like(head.cls_pred.weight) * 0.05)
+    detector.model.score_threshold = THRESHOLD
+    detector.model.max_detections = MAX_DETECTIONS
+    model_path = detector.export(root / "lofop-n.onnx")
+    runtime = RuntimeDetector(
+        model_path, score_threshold=THRESHOLD, max_detections=MAX_DETECTIONS,
+    )
+    return detector, runtime, model_path, setup[3]
+
+
+@pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_nms_free_cnn_torch_matches_runtime(nf_setup, shape):
+    detector, runtime, _, images = nf_setup
+    assert detector.model.nms_mode == "one_to_one"
+    assert runtime.output_format == "query" and runtime.metadata["nms_free"] is True
+    assert_same(from_torch(detector, images[shape]), from_runtime(runtime, images[shape]),
+                box_tol=BOX_TOLERANCE, score_tol=SCORE_TOLERANCE)
+
+
+@pytest.mark.skipif(not CPP_DUMP, reason="set LOFOP_CPP_PARITY_DUMP to the C++ dump binary")
+@pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_nms_free_cnn_cpp_matches_runtime(nf_setup, shape):
+    # Decoding::Auto reads output_format "query" and runs no NMS.
+    detector, runtime, model_path, images = nf_setup
+    rows = from_cpp(model_path, images[shape])
+    assert_same(rows, from_runtime(runtime, images[shape]), box_tol=1e-3, score_tol=1e-6)
+    assert_same(rows, from_torch(detector, images[shape]), box_tol=1e-3, score_tol=1e-6)

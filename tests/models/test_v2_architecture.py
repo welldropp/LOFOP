@@ -34,7 +34,7 @@ from lofop.models.blocks import SPPF as SPPFBlock  # noqa: E402
 from lofop.models.blocks import ConvNormAct, WeightedFuse  # noqa: E402
 
 VARIANTS = ["mb-n", "mb-s", "n", "s", "m", "ex"]
-# Parameter targets at 80 classes, with the measured values pinned to +-10%.
+# Parameter targets at 80 classes (what inference runs), pinned to +-10%.
 TARGETS = {"mb-n": 0.9e6, "mb-s": 3.4e6, "n": 1.8e6, "s": 5.0e6, "m": 11.0e6, "ex": 22.0e6}
 NECK_WIDTH = {"mb-n": 64, "mb-s": 96, "n": 64, "s": 96, "m": 128, "ex": 160}
 
@@ -80,8 +80,13 @@ class TestVariants:
     @staticmethod
     @pytest.mark.parametrize("variant", VARIANTS)
     def test_parameter_budget(variant):
+        # The budget is the deployed model's: these variants are NMS-free, and
+        # their one-to-many head branch only trains (one more head's worth).
         det = Detector(variant, num_classes=80, device="cpu")
-        assert abs(det.num_parameters - TARGETS[variant]) <= 0.1 * TARGETS[variant]
+        inference = sum(p.numel() for p in det.model.inference_parameters())
+        assert abs(inference - TARGETS[variant]) <= 0.1 * TARGETS[variant]
+        branch = sum(p.numel() for p in det.model.head.one_to_one.parameters())
+        assert det.num_parameters == inference + branch
 
     @staticmethod
     @pytest.mark.parametrize("variant", VARIANTS)
@@ -333,9 +338,12 @@ class TestLosses:
             {"boxes": torch.zeros((0, 4)), "labels": torch.zeros((0,), dtype=torch.long)},
         ]
         losses = model.compute_losses(torch.rand(2, 3, 64, 64), targets)
-        assert set(losses) == {"cls", "box", "quality", "dfl", "total"}
+        # The NMS-free head adds its one-to-one branch's terms (o2o_*).
+        terms = {"cls", "box", "quality", "dfl"}
+        assert set(losses) == terms | {f"o2o_{t}" for t in terms} | {"total"}
         assert all(torch.isfinite(v) for v in losses.values())
         assert float(losses["dfl"]) > 0 and float(losses["box"]) > 0
+        assert float(losses["o2o_dfl"]) > 0 and float(losses["o2o_box"]) > 0
         losses["total"].backward()
         grad = model.head.box_pred.weight.grad
         assert grad is not None and torch.isfinite(grad).all() and grad.abs().sum() > 0

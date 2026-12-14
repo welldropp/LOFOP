@@ -16,9 +16,12 @@ Four principles shape the detector, each chosen for a concrete engineering reaso
    dense detectors. The head has an explicit quality branch trained to predict IoU, and inference
    scores are the geometric mean of classification and quality, so confident boxes are also
    well-localized.
-3. **Dense head + NMS, not query matching.** LOFOP keeps a dense prediction head and finishes with
-   non-maximum suppression rather than a fixed set of learned queries. Recall is unbounded and the
-   export graph stays simple and portable (see the head decision below).
+3. **Dense head, not query matching.** LOFOP keeps a dense prediction head rather than a fixed set
+   of learned queries, so recall is not tied to a query budget and the export graph stays simple and
+   portable (see the head decision below). The CNN detectors drop non-maximum suppression without
+   queries: a second, one-to-one branch of the same dense head learns to fire once per object
+   (consistent dual assignment, section 2.7), so inference is a top-k over locations. NMS stays
+   available on the one-to-many branch.
 4. **Prediction-aware training strategy.** Strong augmentation, EMA weights, cosine learning-rate
    decay, and dynamic label assignment carry much of the accuracy; these live in the training
    engine, not baked into the model.
@@ -31,8 +34,10 @@ image (B,3,H,W)
   -> DeltaFusionV2 neck                 P3 (H/8)   P4 (H/16)   P5 (H/32)
        [SPPF + attention on C5, learnable normalized fusion weights]
   -> ApexHead (decoupled, DFL)          per-level: class logits, ltrb distance
-                                        distributions, quality logit
-  -> decode + C++ batched NMS (inference)  /  DynamicTopKAssigner + losses (training)
+     one-to-many + one-to-one branches  distributions, quality logit
+  -> inference: one-to-one branch, decode + top-k, no NMS
+                (nms_mode "greedy": one-to-many branch, decode + C++ batched NMS)
+     training:  TaskAlignedAssigner (one-to-many) + OneToOneAssigner (one-to-one), losses summed
 ```
 
 Every block is a registry entry (`backbone/RidgeNetV2`, `neck/DeltaFusionV2`, `head/ApexHead`,
@@ -45,7 +50,8 @@ so checkpoints trained on 1.2 still load. Those checkpoints hold weights only, s
 architecture: `Detector("n-v1", checkpoint="best.pt", num_classes=N)`. Checkpoints written by
 LOFOP 1.3 also record their config and class names, and `LOFOP("best.pt")` rebuilds them
 directly. Sections 2.1-2.5 describe the
-v1 components; section 2.6 describes what v2 changes.
+v1 components; section 2.6 describes what v2 changes; section 2.7 describes the one-to-one branch
+that makes the CNN detectors NMS-free.
 
 ### 2.1 Backbone: RidgeNet
 
@@ -103,6 +109,10 @@ plagues dense heads.
 scenes are the known weakness.
 **Performance notes:** towers are shared across levels (parameter- and cache-friendly); decode
 cost is dominated by NMS, which is exactly the op moved to C++.
+
+This section describes the head's one-to-many branch, which NMS decodes. The `n`/`s`/`m`/`ex`/`mb-*`
+configs add a one-to-one branch and decode it with no NMS (section 2.7); the segmentation, pose
+and `-v1` models, and `nms_mode="greedy"`, decode as described here.
 
 ### 2.4 Label assignment: DynamicTopKAssigner
 
@@ -241,25 +251,150 @@ The fused model gives the same detections as the unfused one (tests check relati
 faster graph. ONNX export merges `RepConv` branches on a copy even without `.fuse()`, so the
 exported graph never carries training-only branches. Group norms in the head are not folded.
 
+### 2.7 NMS-free inference: consistent dual assignment
+
+**What:** the CNN detectors (`n`, `s`, `m`, `ex`, `mb-n`, `mb-s`; `head: {nms_free: true}` in
+`base.yaml`) give `ApexHead` a second set of towers and prediction convolutions, the
+*one-to-one branch* (`OneToOneBranch`), of exactly the shape of the head's own towers, which
+become the *one-to-many branch*. Training runs both on the same pyramid features:
+
+- **one-to-many**: supervised as before by `TaskAlignedAssigner` (13 positives per box). Its dense
+  gradients are the only ones that reach the neck and backbone.
+- **one-to-one**: supervised by `OneToOneAssigner`, which gives each ground-truth box exactly one
+  location. It ranks locations by the *same* alignment metric `score^alpha * IoU^beta`, with the
+  same `alpha`, `beta` and centre radius (`OneToOneAssigner.consistent_with(assigner)`), computed
+  from the one-to-one branch's own predictions. It keeps each box's 8 best candidates and solves
+  the assignment as a bipartite matching, so no location serves two boxes. When every box's
+  favourite location is distinct, that is already the optimum and the solver is skipped. The
+  positive's class target is its box's IoU (`soft_labels=True`), even though the one-to-many
+  branch trains with hard targets.
+
+`compute_losses` sums both: the one-to-many terms keep their names and the one-to-one terms
+appear as `o2o_cls`, `o2o_box`, `o2o_quality` (and `o2o_dfl`), all inside `total`.
+
+Inference and export run **only the one-to-one branch**. Detections are its top-scoring
+locations: per location its best class, scores `>= score_threshold`, sorted stably from the
+highest, at most `max_detections`. There is no NMS and no IoU threshold. The ONNX graph is the
+backbone, neck and one-to-one branch with the decode and that top-k, and its contract says
+`output_format: query`, `nms_free: true`, so `lofop.runtime` and the C++ SDK
+(`Decoding::Auto`) take its slots as final, with no NMS either. The three paths agree
+detection for detection (`tests/test_cross_path_parity.py`).
+
+**Why consistent:** with a different matching cost the two branches would disagree about which
+location is best: the one-to-many supervision would make one location the most confident and the
+one-to-one supervision would train another, against the grain of the features both read. With
+one metric, a location that ranks first for a box ranks first in both branches' terms; the
+one-to-one branch learns to fire there and stay quiet on the neighbours, which carry the
+duplicates NMS would otherwise remove.
+**Why detached features:** the one-to-one branch learns on `feature.detach()`, so its sparse
+supervision (one positive per box) never reaches the backbone or neck. Measured: letting it
+through left mAP@50 unchanged and cost 2.2 points of mAP@50:95 on the one-to-one branch (table
+below).
+**Why its own towers:** giving the one-to-one branch only its own prediction convolutions on the
+one-to-many towers' (detached) features was tried: the shared features are trained to make 13
+neighbouring locations agree, so the one-to-one branch cannot tell its location from theirs
+(8 to 13 points of mAP@50 lower, two to four times the duplicates).
+**Why its own ranking:** ranking the one-to-one candidates with the one-to-many branch's predictions
+instead of its own was tried too. The one-to-many branch scores its 13 positives almost alike, so
+its favourite jumps between neighbours from step to step; the one-to-one branch learned to fire on
+all of them (1,236 duplicates). Ranked by its own predictions, the choice reinforces itself and
+stays put.
+**Why soft targets:** with a single positive per box, a class target equal to the box's IoU is what
+makes the best-localized location the confident one. Hard targets measured 1.5 points of
+mAP@50 lower with 65% more duplicates; one run each, so the mAP difference is within noise and
+the duplicate count is the clearer signal.
+**Why bipartite:** a box's favourite location can be contested in crowded scenes; greedy
+resolution can leave a box without a location it could have had. When two boxes want the
+same location, the exact solver (`lofop.ops.optimal_assignment`) matches all boxes to their 8
+best candidates each, which keeps it small (about 18 ms for 80 boxes on CPU).
+
+**Advantages:** no NMS, no IoU threshold and a fixed post-processing cost at inference; the
+exported graph needs no NMS operator and every runtime decodes it the same way; crowded
+same-class scenes are not thinned by an IoU threshold.
+**Disadvantages:** training costs one more head forward/backward and a second assignment per
+image; the one-to-one branch learns from one positive per box, so it needs a longer schedule
+than the one-to-many branch before it catches up (measured below).
+**Cost:** the branch adds the head's tower and prediction weights while training (`n` +0.23M,
+`s` +0.46M, `m` +0.76M, `ex` +1.60M, `mb-n` +0.23M, `mb-s` +0.46M). Inference uses one branch,
+so the deployed graph has the same parameter count as before; `LofopDetect.inference_parameters()`
+lists the parameters the chosen decode uses.
+
+**Measured** on the fixed benchmark protocol: synthetic shapes, 128 train / 32 val images at
+128px, `n.yaml`, CPU, mAP from 0.05 confidence; duplicates are same-class pairs with IoU > 0.6
+at confidence >= 0.25 over the 32 val images. Each row trains `n` once for 30 epochs (seed 0)
+and scores the one-to-one branch with no NMS. The first row is the shipped design; each other
+row changes what it names.
+
+| One-to-one branch | mAP@50 | mAP@50:95 | Duplicates |
+|---|---:|---:|---:|
+| **own towers, detached features, own ranking, soft targets (shipped)** | **0.865** | **0.675** | **26** |
+| hard targets | 0.850 | 0.669 | 43 |
+| hard targets, 90 epochs | 0.834 | 0.677 | 14 |
+| hard targets, features not detached | 0.850 | 0.647 | 22 |
+| hard targets, towers shared with the one-to-many branch | 0.774 | 0.594 | 90 |
+| towers shared with the one-to-many branch | 0.734 | 0.578 | 96 |
+| hard targets, ranked by the one-to-many branch's predictions | 0.549 | 0.456 | 1,236 |
+| ranked by the one-to-many branch's predictions | 0.542 | 0.442 | 875 |
+| hard targets, background quality weight 1.0 (instead of 0.25) | 0.765 | 0.605 | 38 |
+| score = class probability alone (instead of sqrt(class * quality)) | 0.858 | 0.669 | 60 |
+
+Across these runs the one-to-many branch, which none of the changes touch, scored 0.93 to 0.97
+mAP@50, so differences of a point or two are run-to-run noise; the large gaps are not.
+
+The same shipped model decoded other ways:
+
+| Decode | mAP@50 | mAP@50:95 | Best F1 |
+|---|---:|---:|---:|
+| one-to-one branch, no NMS (`nms_mode="one_to_one"`, the default) | 0.865 | 0.675 | 0.810 |
+| one-to-one branch + greedy NMS | 0.931 | 0.695 | 0.868 |
+| one-to-many branch + greedy NMS (`nms_mode="greedy"`) | 0.959 | 0.726 | 0.902 |
+
+**Reading the numbers honestly.** On this short protocol the NMS-free branch is 9 points of
+mAP@50 and 5 points of mAP@50:95 behind the one-to-many branch with NMS, and it still emits
+about 0.8 duplicate pairs per image at confidence 0.25. The second branch does not hurt the
+one-to-many branch: 0.959 / 0.726, against 0.968 / 0.714 for the single-branch head in an
+earlier run of the protocol. One positive per object is a slow teacher: three times the epochs cut the
+duplicates from 43 to 14, while mAP@50 did not rise because 128 training images overfit by then
+(the one-to-many branch fell to 0.931 as well). Published results for consistent dual assignment
+train for hundreds of epochs on COCO-scale data, where the one-to-one branch closes most of the
+gap; LOFOP has not run that experiment yet, so no COCO claim is made here. For a short run or a
+small dataset, decode with `nms_mode="greedy"`.
+
+**Fallback:** the one-to-many branch is still trained, so NMS stays one setting away:
+`nms_mode="greedy"` (or `"soft"`, `"free"`) on the model or `LOFOP(..., nms_mode=...)`
+decodes it with NMS, and `export(..., nms_free=False)` writes the dense graph with the NMS
+contract. `nms_mode="one_to_one"` on a head without the branch raises.
+
+**Older weights:** a checkpoint saved before the branch existed (every key present except
+`head.one_to_one.*`) loads with a warning and `nms_mode="greedy"`, decoding exactly as before.
+`ApexHead(nms_free=False)` stays the constructor default, so the `-v1` configs and every head
+built without `nms_free: true` are unchanged.
+
+**Segmentation and pose** keep the single-branch head and NMS (`nms_free: false` in their
+configs, and `LofopSegment` / `LofopPose` refuse `nms_free: true`): their masks and keypoints
+are trained on the one-to-many assignment. `lf-detr-seg` is the NMS-free segmentation family.
+
 ## 3. Model family and config
 
 Sizes are pure config -- same code, different widths/depths. Parameter counts measured at 80
 classes:
 
-| Variant | Backbone | Widths / depths | Neck / head width | Params |
-|---|---|---|---|---|
-| `lofop-mb-n` | SwiftNetV2 | 24/48/96/192, 1/3/3/1 | 64 | 0.91M |
-| `lofop-mb-s` | SwiftNetV2 | 32/64/128/256, 2/4/4/2 | 96 | 3.46M |
-| `lofop-n` | RidgeNetV2 | base 32, 1/2/3/1 | 64 | 1.79M |
-| `lofop-s` | RidgeNetV2 | base 48, 1/2/3/2 | 96 | 5.12M |
-| `lofop-m` | RidgeNetV2 | base 64, 2/3/6/2 | 128 | 11.00M |
-| `lofop-ex` | RidgeNetV2 | base 80, 2/3/7/3 | 160 (3 head convs) | 21.69M |
+| Variant | Backbone | Widths / depths | Neck / head width | Params | + training-only branch |
+|---|---|---|---|---|---|
+| `lofop-mb-n` | SwiftNetV2 | 24/48/96/192, 1/3/3/1 | 64 | 0.91M | 0.23M |
+| `lofop-mb-s` | SwiftNetV2 | 32/64/128/256, 2/4/4/2 | 96 | 3.46M | 0.46M |
+| `lofop-n` | RidgeNetV2 | base 32, 1/2/3/1 | 64 | 1.79M | 0.23M |
+| `lofop-s` | RidgeNetV2 | base 48, 1/2/3/2 | 96 | 5.12M | 0.46M |
+| `lofop-m` | RidgeNetV2 | base 64, 2/3/6/2 | 128 | 11.00M | 0.76M |
+| `lofop-ex` | RidgeNetV2 | base 80, 2/3/7/3 | 160 (3 head convs) | 21.69M | 1.60M |
 
 The LOFOP 1.2 (v1) family stays available: `n-v1` 1.31M, `s-v1` 3.84M, `ex-v1` 20.12M,
 `mb-n-v1` 0.89M, `mb-s-v1` 3.39M.
 
 Exact counts per class-count via `benchmarks/bench_detect.py`. Counts are the deployed (fused) graph; while
-training, the v2 neck's RepConv branches add a little (26,240 weights for `lofop-n`).
+training, the v2 neck's RepConv branches add a little (26,240 weights for `lofop-n`), and the
+NMS-free head holds both branches (section 2.7): the last column is the branch inference leaves
+out, the one-to-many towers when decoding one-to-one and the one-to-one branch with NMS.
 
 Configs live in `lofop/configs/lofop-detect/` and build through the registry:
 `HUB.build(cfg.model)` returns a ready `LofopDetect`.
@@ -308,5 +443,6 @@ claims are made -- the protocol is documented so results are reproducible, not a
 
 ## 7. Improvement backlog
 
-Ordered by expected return: denoising-style auxiliary supervision adapted to dense heads, backbone pretraining, quality-aware
+Ordered by expected return: a COCO-scale measurement of the NMS-free one-to-one branch against
+the one-to-many branch with NMS (section 2.7), denoising-style auxiliary supervision adapted to dense heads, backbone pretraining, quality-aware
 NMS (Soft-NMS variant in the C++ kernel), INT8-calibration-friendly activation clipping.

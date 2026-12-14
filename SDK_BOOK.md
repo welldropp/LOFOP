@@ -195,7 +195,7 @@ Detector(
     image_size=None,            # square inference resolution (640, or the checkpoint's)
     device=None,                # "cpu" / "cuda"; auto-selects CUDA when available
     num_keypoints=None,         # pose variants only
-    nms_mode=None,              # "greedy" | "soft" | "free"; dense variants only
+    nms_mode=None,              # "one_to_one" | "greedy" | "soft" | "free"; CNN variants
     pretrained=False,           # True: download the variant's published weights
 )
 ```
@@ -249,17 +249,21 @@ print([det.class_names[i] for i in hit.labels])     # ['cat', 'dog']
 | `optimize()` | CPU inference optimisation | 14 |
 | `to(device)`, `cuda()`, `cpu()` | move the model; chainable | 3 |
 | `half()`, `float()`, `eval()` | FP16 / FP32 / inference mode; chainable | 3 |
+| `compile(**kwargs)` | `torch.compile` the network for faster repeated inference; chainable | 3 |
 | `num_parameters` | parameter count (property) | 5 |
 
 ### Device and precision
 
-PyTorch models move and change precision with chainable methods, each returning the
-model:
+PyTorch is the default runtime: a variant name, a config YAML, a `.pt` checkpoint or a
+built model module all open as PyTorch models, and only an exported `.onnx` file opens on
+the torch-free runtime. PyTorch models move, change precision and compile with chainable
+methods, each returning the model:
 
 ```python
 model = LOFOP("lofop-s").cuda().half().eval()   # GPU, FP16, inference mode
 model.to("cuda:1")                              # any torch device string
 model.cpu().float()                             # back to CPU, FP32
+model.compile()                                 # torch.compile; kwargs go to torch.compile
 ```
 
 Inputs follow the model's device and precision automatically, and results always come
@@ -273,12 +277,19 @@ back as float32. A few things to know:
 - `export()` always reads FP32 weights. Pass `half=True` to export for FP16 targets
   (TensorRT, OpenVINO).
 - `cuda()` without a usable GPU raises `LofopError` naming the problem.
+- `compile()` compiles the network's forward (backbone, neck, head) in place; decoding
+  stays eager. The first prediction afterwards compiles (seconds to a minute), later ones
+  at the same input size run the compiled code, and predictions match the uncompiled
+  model to float rounding. `train()`, `export()` and `save()` use the ordinary forward,
+  so compiling never gets in their way. `model.compiled` says whether it was called.
 
 An exported model (`LOFOP("model.onnx")`) has its device and precision fixed when it is
 opened or exported, so these methods raise a `LofopError` that says what to do instead:
 `LOFOP("model.onnx", device="cuda")`, or export with `half=True`. RT-DETR supports all of
-them. RF-DETR supports `to` / `cuda` / `cpu` / `eval`, but `rfdetr` manages its own
-precision, so its `half()` points you to `export(half=True)`.
+them, and `compile()` (D-FINE and DEIMv2 too: prediction runs the compiled model,
+training and export the ordinary one). RF-DETR supports `to` / `cuda` / `cpu` / `eval`,
+but `rfdetr` manages its own precision and inference, so its `half()` points you to
+`export(half=True)` and its `compile()` raises.
 
 ### predict in detail
 
@@ -402,21 +413,36 @@ path written is set as `save_path` on each returned `Results`; without `save=Tru
 stays `None` and nothing touches the disk. To draw a result yourself, use
 `result.plot()` or `result.save(path)` (chapter 4).
 
-### Duplicate removal on dense variants
+### Duplicate removal: NMS-free by default
+
+The CNN detectors `lofop-n`, `-s`, `-m`, `-ex`, `lofop-mb-n` and `-mb-s` are **NMS-free**:
+their head carries a second, *one-to-one* branch trained beside the usual *one-to-many*
+one (consistent dual assignment, chapter 7 and `docs/lofop-detect.md` section 2.7). At
+inference only the one-to-one branch runs, and the detections are simply its top-scoring
+locations: each location's best class, those at or above the confidence threshold, highest
+first, at most `max_detections`. There is no NMS and no IoU threshold, in PyTorch, in
+`lofop.runtime` and in the C++ SDK alike.
+
+The one-to-many branch is still there, so NMS stays available as a fallback:
 
 ```python
+det = Detector("lofop-n", num_classes=80)            # nms_mode "one_to_one": no NMS
 det = Detector("lofop-n", num_classes=80, nms_mode="soft")
 det.model.nms_mode = "greedy"          # changeable at runtime
+det.model.nms_free                     # False now: NMS on the one-to-many branch
 ```
 
 | Mode | Behaviour | Use when |
 |---|---|---|
-| `greedy` *(default)* | classic class-aware NMS | general use |
+| `one_to_one` *(default of the six variants above)* | top-k of the one-to-one branch; no NMS | general use, exports with no NMS step |
+| `greedy` *(default of seg / pose / `-v1`)* | classic class-aware NMS on the one-to-many branch | the fallback; a short training run |
 | `soft` | decays overlapping scores instead of dropping them | crowded scenes, touching objects |
 | `free` | keeps only 3&times;3 local score peaks; no suppression loop | latency matters |
 
 Measured on `n` at 640px with 8,400 candidates: greedy 52.4 ms, soft 53.5 ms, free
-49.2 ms per image on CPU.
+49.2 ms per image on CPU; `one_to_one` skips the suppression step entirely.
+Segmentation, pose and the `-v1` models keep the single-branch head and NMS
+(`one_to_one` raises for them); `lf-detr-seg` is the NMS-free segmentation family.
 
 `nms_mode` does not apply to LF-DETR and the query variants of chapter 11 &mdash; they
 never run suppression at all &mdash; and passing it raises a clear error.
@@ -443,6 +469,7 @@ class Results:
     speed: dict = {}              # preprocess_ms, inference_ms, postprocess_ms
     orig_img: Any = None          # the source image, for plot()
     source: str = None            # file name or "<video>_<frame>"
+    texts: list[str] = None       # K recognized strings      -- OCR models
 ```
 
 | Helper | Returns |
@@ -458,6 +485,7 @@ class Results:
 | `result.show(**plot_kwargs)` | opens `plot()` in the system image viewer; returns it |
 | `result.save_crop(save_dir="runs/crops", file_name=None)` | one image per detection, by class; returns the paths |
 | `result.select(indices)`, `.filter_by_class(thresholds, default)` | filtered copies |
+| `result.text` | OCR: the recognized lines in reading order, joined by newlines |
 
 ```python
 result = model.predict("photo.jpg")[0]
@@ -489,19 +517,25 @@ produced them fills them in, so code written against plain detection keeps worki
 every variant. `plot()` draws on the image the result came from; for results built by
 hand, pass the image: `result.plot(image)`.
 
+OCR models fill `texts`, one string per box. `to_dict()` adds a `"text"` to each
+detection and the joined `"text"` at the top level, `to_json()` keeps non-ASCII
+characters as they are, and `plot()` writes each string in place of the class name.
+
 ## 5. Choosing a model
 
-Two native families, LOFOP (dense heads) and LF-DETR (transformer, NMS-free), all pure
-configuration. Measured parameter counts at 80 classes:
+Two native families, LOFOP (CNN, dense heads) and LF-DETR (transformer), all pure
+configuration. The six LOFOP detectors and LF-DETR are **NMS-free**; segmentation and pose
+use NMS. Measured parameter counts at 80 classes (the parameters inference uses; the
+NMS-free CNN detectors train a second head branch, chapter 7):
 
 | Name | Class | Params | Task | Notes |
 |---|---|---:|---|---|
-| `lofop-mb-n` | LofopDetect | 0.91M | detection | SwiftNetV2 backbone, smallest |
-| `lofop-mb-s` | LofopDetect | 3.46M | detection | SwiftNetV2 backbone |
-| `lofop-n` | LofopDetect | 1.79M | detection | edge-first |
-| `lofop-s` | LofopDetect | 5.12M | detection | reference variant, the default |
-| `lofop-m` | LofopDetect | 11.00M | detection | balanced GPU variant |
-| `lofop-ex` | LofopDetect | 21.69M | detection | highest accuracy |
+| `lofop-mb-n` | LofopDetect | 0.91M | detection | **NMS-free**, SwiftNetV2 backbone, smallest |
+| `lofop-mb-s` | LofopDetect | 3.46M | detection | **NMS-free**, SwiftNetV2 backbone |
+| `lofop-n` | LofopDetect | 1.79M | detection | **NMS-free**, edge-first |
+| `lofop-s` | LofopDetect | 5.12M | detection | **NMS-free**, reference variant, the default |
+| `lofop-m` | LofopDetect | 11.00M | detection | **NMS-free**, balanced GPU variant |
+| `lofop-ex` | LofopDetect | 21.69M | detection | **NMS-free**, highest accuracy |
 | `lofop-seg` | LofopSegment | 1.94M | + masks | prototype mask branch |
 | `lofop-s-seg` | LofopSegment | 5.47M | + masks | |
 | `lofop-ex-seg` | LofopSegment | 22.64M | + masks | |
@@ -612,17 +646,19 @@ with `huggingface_hub.HfApi` (`pip install huggingface_hub`; token from `--token
 `lofop/configs/weights.json`, so the next release pins them. `--unfused` publishes a `.pt`
 that can be fine-tuned; `--no-upload` stops after the checks.
 
-### Third-party DETR models: RT-DETR and RF-DETR
+### Third-party DETR models: RT-DETR, RF-DETR, D-FINE, DEIMv2
 
-`LOFOP(...)` also drives two Apache-2.0 transformer families through their own
-libraries, behind the same `predict` / `track` / `export` interface and the same
-`Results`:
+`LOFOP(...)` also drives four Apache-2.0 transformer families through their own
+libraries, behind the same `train` / `evaluate` / `predict` / `track` / `export`
+interface and the same `Results`:
 
 | Family | Names | Library | Weights |
 |---|---|---|---|
 | RT-DETR | `rtdetr-l`, `rtdetr-x`, `rtdetr-v2-s`, `rtdetr-v2-m`, `rtdetr-v2-l` (also `rtdetr-r18/r34/r50/r101`, `rtdetr-v2-x`) | `transformers` | Hugging Face Hub (`PekingU/...`) |
 | RF-DETR | `rfdetr-nano`, `rfdetr-small`, `rfdetr-medium`, `rfdetr-large` | `rfdetr` | Roboflow's release |
-| RF-DETR seg | `rfdetr-seg-nano`, `rfdetr-seg-small`, `rfdetr-seg-medium`, `rfdetr-seg-large` | `rfdetr` | Roboflow's release |
+| RF-DETR seg | `rfdetr-seg-nano`, `-small`, `-medium`, `-large`, `-xlarge`, `-2xlarge` | `rfdetr` | Roboflow's release |
+| D-FINE | `dfine-n`, `dfine-s`, `dfine-m`, `dfine-l`, `dfine-x` | `transformers` | Hugging Face Hub (`ustc-community/dfine-*-coco`) |
+| DEIMv2 | `deim-n` (HGNetv2 backbone) | `transformers` | Hugging Face Hub (`Intellindust/...`) |
 
 ```python
 model = LOFOP("rtdetr-l")                    # COCO-pretrained, downloaded on first use
@@ -637,16 +673,37 @@ LOFOP("rfdetr-nano").export("rf.xml", format="openvino")
 ```
 
 `rtdetr-l` and `rtdetr-x` map to the ResNet-50 and ResNet-101 checkpoints, the
-`transformers` releases closest to the paper's L and X sizes. Both families come
-pretrained on COCO; `train()` and `evaluate()` raise a clear error for them (fine-tune
-with the upstream library), and `fuse()` is a no-op.
+`transformers` releases closest to the paper's L and X sizes. Every family comes
+pretrained on COCO and fine-tunes on your data with the same call as a native model;
+`evaluate()` scores with LOFOP's COCO-protocol evaluator, matching classes by name, and
+`fuse()` is a no-op:
+
+```python
+model = LOFOP("dfine-s")
+model.train(data="my_data.yaml", epochs=50, imgsz=640, batch=8)   # CUDA + mixed precision
+metrics = model.evaluate(data="my_data.yaml", batch_size=8)
+print(metrics.map50_95, metrics.map50)                            # AP^val, AP_50^val
+model.export(format="torchscript")      # or onnx, tensorrt, openvino, litert
+LOFOP("dfine-s", weights="runs/detr/<run>/best")                  # reload the fine-tuned model
+```
+
+D-FINE and DEIMv2 share RT-DETR's code path (`DFINEModel`, `DEIMModel`): the same
+training loop, class-head retargeting that keeps the rows of classes the model already
+knew, and an ONNX export that runs torch-free. RF-DETR trains with rfdetr's own trainer
+(`pip install "lofop[detr-train]"`); its ONNX, TensorRT, OpenVINO and LiteRT exports use
+rfdetr's exporters and its TorchScript export LOFOP's. Training runs on CUDA; CPU
+training needs an explicit `device="cpu"`.
 
 **The licence guardrail.** `rfdetr[plus]` models &mdash; `rfdetr-atto`, `rfdetr-femto`,
 `rfdetr-pico`, `rfdetr-xl`, `rfdetr-2xl` &mdash; are distributed under Roboflow's
 Platform Model License, not Apache-2.0. LOFOP refuses them with a `ModelError` that
 says why, *before* importing any model library, and refuses any RF-DETR class whose
-own configuration reports a non-Apache licence. Everything `LOFOP(...)` loads stays
-Apache-2.0 and safe for commercial use.
+own configuration reports a non-Apache licence. The DEIMv2 sizes built on
+DINOv3-derived backbones (`deim-s`, `deim-m`, `deim-l`, `deim-x`) are refused the same
+way: those weights fall under Meta's DINOv3 License. YOLOv9 is not offered at all: its
+original code and weights are GPL-3.0, and no MIT-licensed package with verifiable
+provenance exists. Everything `LOFOP(...)` loads stays Apache-2.0 (or MIT, for TrOCR)
+and safe for commercial use.
 
 ```python
 >>> LOFOP("rfdetr-xl")
@@ -654,6 +711,123 @@ ModelError: 'rfdetr-xl' is an rfdetr[plus] model, distributed under Roboflow's P
 Model License rather than Apache-2.0. LOFOP excludes it so that everything LOFOP(...)
 loads stays Apache-2.0 and safe for commercial use
 ```
+
+### Reading text: OCR models
+
+OCR models find text lines and read them; each result's `texts` holds the strings
+(chapter 4). They share the lifecycle of every other family:
+
+| Name | What it is | Needs | train | export |
+|---|---|---|---|---|
+| `lofop-ocr-n`, `lofop-ocr-s` | native: DB text detector + CTC line recognizer on SwiftNetV2 / RidgeNetV2 (1.20M / 3.49M) | nothing extra | yes | onnx, tensorrt, openvino, litert, torchscript |
+| `rapidocr` (= `ppocr-v3`), `ppocr-v4` | PP-OCR via RapidOCR, Apache-2.0, **torch-free** | `lofop[ocr]` | no (PaddlePaddle) | onnx, openvino |
+| `doctr-mobile`, `doctr-resnet50` | docTR, Apache-2.0 | `lofop[ocr]` | no (docTR's scripts) | onnx, openvino |
+| `trocr-small`, `trocr-base` | TrOCR line reader, MIT; `detector=` adds line finding | `transformers` | yes | no (autoregressive) |
+
+```python
+reader = LOFOP("rapidocr")                 # bundled PP-OCRv3 models, no download
+result = reader.predict("invoice.png")[0]
+print(result.text)                          # lines in reading order
+
+ocr = LOFOP("lofop-ocr-n")                  # train on boxes whose attributes["text"] is set
+ocr.train(data="my_text.yaml", epochs=100, imgsz=640, batch=8)
+metrics = ocr.evaluate(data="my_text.yaml")
+print(metrics.map50, metrics.word_accuracy, metrics.char_error_rate, metrics.e2e_f1)
+ocr.export(format="onnx")                   # lofop-ocr-n.onnx + lofop-ocr-n.rec.onnx
+LOFOP("lofop-ocr-n.onnx").predict("invoice.png")   # torch-free
+
+lines = LOFOP("trocr-small", detector="rapidocr")  # PP-OCR finds lines, TrOCR reads them
+```
+
+An OCR dataset is an ordinary LOFOP dataset whose boxes carry their transcription in
+`attributes["text"]` (`"###"` marks unreadable text to ignore); COCO files with a
+`text` or `utf8_string` field per annotation load that way, and
+`lofop.data.synthetic.generate_text_dataset()` writes one for smoke tests. `evaluate()`
+returns `OCRMetrics`: box mAP@50:95 and mAP@50 (`map50_95`, `map50`), `word_accuracy` and
+`char_error_rate` on the ground-truth lines, and end-to-end `e2e_precision`,
+`e2e_recall`, `e2e_f1` (a match needs IoU >= 0.5 and the exact text). An exported OCR
+model is a detector file with the contract in its metadata plus `<name>.rec.onnx`
+beside it; `LOFOP("<name>.onnx")` runs the pair with onnxruntime only.
+
+### The model zoo
+
+Every model in one table: the native variants' parameters and FLOPs are measured,
+their COCO accuracy is pending pretraining, and the adapters show their authors'
+published COCO `val2017` numbers. Regenerate it with
+`python scripts/generate_zoo_table.py --write README.md SDK_BOOK.md`.
+
+<!-- zoo-table:start -->
+| Model | Task | Input shape | Dataset | AP^val | AP_50^val | Params(M) | FLOPs(G) | Supported Exports |
+|---|---|---|---|---|---|---|---|---|
+| **lofop-mb-n** | detect | 640×640 | COCO val2017 | pending | pending | 0.94 | 5.9 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-mb-s** | detect | 640×640 | COCO val2017 | pending | pending | 3.52 | 13.0 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-n** | detect | 640×640 | COCO val2017 | pending | pending | 1.81 | 8.9 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-s** | detect | 640×640 | COCO val2017 | pending | pending | 5.18 | 19.8 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-m** | detect | 640×640 | COCO val2017 | pending | pending | 11.10 | 45.3 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-ex** | detect | 640×640 | COCO val2017 | pending | pending | 21.85 | 82.8 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-seg** | segment | 640×640 | COCO val2017 | pending | pending | 1.97 | 11.3 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-pos** | pose | 640×640 | COCO val2017 (keypoints) | pending | pending | 1.91 | 10.6 | onnx, tensorrt, openvino, litert, torchscript |
+| **lf-detr-n** | detect | 640×640 | COCO val2017 | pending | pending | 2.23 | 6.0 | onnx, tensorrt, openvino, litert, torchscript |
+| **lf-detr-s** | detect | 640×640 | COCO val2017 | pending | pending | 6.17 | 14.4 | onnx, tensorrt, openvino, litert, torchscript |
+| **lf-detr-ex** | detect | 640×640 | COCO val2017 | pending | pending | 23.89 | 62.4 | onnx, tensorrt, openvino, litert, torchscript |
+| **lf-detr-seg** | segment | 640×640 | COCO val2017 | pending | pending | 2.41 | 8.2 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-ocr-n** | ocr | 640×640 + 32×320 lines | pending | pending | pending | 1.20 | 2.3 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-ocr-s** | ocr | 960×960 + 48×480 lines | pending | pending | pending | 3.49 | 22.2 | onnx, tensorrt, openvino, litert, torchscript |
+| rtdetr-r18 | detect | 640×640 | COCO val2017 | 46.5 | 63.8 | 20 | 60 | onnx, tensorrt, openvino, litert, torchscript |
+| rtdetr-r34 | detect | 640×640 | COCO val2017 | 48.9 | 66.8 | 31 | 92 | onnx, tensorrt, openvino, litert, torchscript |
+| rtdetr-l (r50) | detect | 640×640 | COCO val2017 | 53.1 | 71.3 | 42 | 136 | onnx, tensorrt, openvino, litert, torchscript |
+| rtdetr-x (r101) | detect | 640×640 | COCO val2017 | 54.3 | 72.7 | 76 | 259 | onnx, tensorrt, openvino, litert, torchscript |
+| rtdetr-v2-s | detect | 640×640 | COCO val2017 | 48.1 | 65.1 | 20 | 60 | onnx, tensorrt, openvino, litert, torchscript |
+| rtdetr-v2-m | detect | 640×640 | COCO val2017 | 49.9 | 67.5 | 31 | 92 | onnx, tensorrt, openvino, litert, torchscript |
+| rtdetr-v2-l | detect | 640×640 | COCO val2017 | 53.4 | 71.6 | 42 | 136 | onnx, tensorrt, openvino, litert, torchscript |
+| rtdetr-v2-x | detect | 640×640 | COCO val2017 | 54.3 | 72.8 | 76 | 259 | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-nano | detect | 384×384 | COCO val2017 | 48.4 | 67.6 | 30.5 | — | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-small | detect | 512×512 | COCO val2017 | 53.0 | 72.1 | 32.1 | — | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-medium | detect | 576×576 | COCO val2017 | 54.7 | 73.6 | 33.7 | — | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-large | detect | 704×704 | COCO val2017 | 56.5 | 75.1 | 33.9 | — | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-seg-nano | segment | 312×312 | COCO val2017 | 40.3 | 63.0 | 33.6 | — | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-seg-small | segment | 384×384 | COCO val2017 | 43.1 | 66.2 | 33.7 | — | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-seg-medium | segment | 432×432 | COCO val2017 | 45.3 | 68.4 | 35.7 | — | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-seg-large | segment | 504×504 | COCO val2017 | 47.1 | 70.5 | 36.2 | — | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-seg-xlarge | segment | 624×624 | COCO val2017 | 48.8 | 72.2 | 38.1 | — | onnx, tensorrt, openvino, litert, torchscript |
+| rfdetr-seg-2xlarge | segment | 768×768 | COCO val2017 | 49.9 | 73.1 | 38.6 | — | onnx, tensorrt, openvino, litert, torchscript |
+| dfine-n | detect | 640×640 | COCO val2017 | 42.8 | 60.3 | 4 | 7 | onnx, tensorrt, openvino, litert, torchscript |
+| dfine-s | detect | 640×640 | COCO val2017 | 48.5 | 65.6 | 10 | 25 | onnx, tensorrt, openvino, litert, torchscript |
+| dfine-m | detect | 640×640 | COCO val2017 | 52.3 | 69.8 | 19 | 57 | onnx, tensorrt, openvino, litert, torchscript |
+| dfine-l | detect | 640×640 | COCO val2017 | 54.0 | 71.6 | 31 | 91 | onnx, tensorrt, openvino, litert, torchscript |
+| dfine-x | detect | 640×640 | COCO val2017 | 55.8 | 73.7 | 62 | 202 | onnx, tensorrt, openvino, litert, torchscript |
+| deim-n (DEIMv2) | detect | 640×640 | COCO val2017 | 43.0 | — | 3.6 | 6.8 | onnx, tensorrt, openvino, litert, torchscript |
+| rapidocr (PP-OCRv3) / ppocr-v4 | ocr | 736 short side + 48×320 lines | see note | — | — | — | — | onnx, openvino |
+| doctr-mobile | ocr | 1024×1024 + 32×128 lines | see note | — | — | — | — | onnx, openvino |
+| doctr-resnet50 | ocr | 1024×1024 + 32×128 lines | see note | — | — | — | — | onnx, openvino |
+| trocr-small | ocr (lines) | 384×384 line | SROIE (F1 95.86) | — | — | 62 | — | — (PyTorch) |
+| trocr-base | ocr (lines) | 384×384 line | SROIE (F1 96.34) | — | — | 334 | — | — (PyTorch) |
+
+Native rows: parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
+MACs of convolution and linear layers for one image at the listed input, via
+`lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
+input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` and `lofop-mb-n/s` are
+NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the
+one-to-many branch they also train with is counted in neither. AP is `pending` until COCO
+pretraining completes and the weights are published.
+
+Published figures, quoted from the authors (not re-measured by LOFOP):
+
+- **RT-DETR / RT-DETRv2** (Apache-2.0): the RT-DETR paper (Zhao et al., CVPR 2024) and the
+  RT-DETRv2 report, `lyuwenyu/RT-DETR`; checkpoints `PekingU/rtdetr_*` in `transformers`.
+- **RF-DETR** (Apache-2.0 sizes only): the tables in the `rfdetr` package README
+  (`roboflow/rf-detr`); FLOPs are not published there. The rfdetr[plus] sizes stay blocked.
+- **D-FINE** (Apache-2.0): `Peterande/D-FINE` (COCO-only training);
+  checkpoints `ustc-community/dfine-*-coco`.
+- **DEIMv2** (Apache-2.0): `Intellindust-AI-Lab/DEIMv2`, HGNetv2 N size. The DINOv3-based
+  sizes (S/M/L/X) are refused by the licence guardrail.
+- **PP-OCR** (Apache-2.0, PaddleOCR via RapidOCR) and **docTR** (Apache-2.0, Mindee) report
+  text-detection / recognition benchmarks rather than COCO AP; see `PaddlePaddle/PaddleOCR`
+  and `mindee/doctr`. **TrOCR** (MIT, Microsoft `unilm`): SROIE task-2 F1 from the TrOCR
+  paper (Li et al., AAAI 2023); parameter counts as published.
+- YOLOv9 is not offered: no MIT-licensed YOLOv9 package with verifiable provenance exists,
+  and the original YOLOv9 code and weights are GPL-3.0.
+<!-- zoo-table:end -->
 
 ### Inspecting a model: summary()
 
@@ -1179,6 +1353,56 @@ model:
 
 The `-v1` models keep `DynamicTopKAssigner` and the plain neck, so they train as in 1.2.
 
+### Training the NMS-free head
+
+`lofop-n`, `-s`, `-m`, `-ex`, `-mb-n` and `-mb-s` train two head branches at once
+(*consistent dual assignment*); the call does not change:
+
+```python
+model = LOFOP("lofop-s", num_classes=2)
+model.train(data="data.yaml", epochs=300)
+model.predict("street.jpg")              # one-to-one branch, no NMS
+```
+
+- The **one-to-many** branch is the head you know: `TaskAlignedAssigner` makes 13 positives
+  per box, and its gradients train the backbone and neck.
+- The **one-to-one** branch (`OneToOneBranch`) has its own towers. `OneToOneAssigner` gives
+  each box exactly one location, ranked by the same `score ** alpha * iou ** beta` metric
+  and matched so that no location serves two boxes; its class target is the box's IoU. It
+  learns on detached features, so it never pulls on the backbone.
+
+The losses of both are summed into `total`. The one-to-one terms appear beside the usual
+ones as `o2o_cls`, `o2o_box`, `o2o_quality` and `o2o_dfl` in `compute_losses()`, in the
+`train.batch_end` event and in the loss hook. The branch adds the head's size while
+training (`lofop-n` +0.23M, `-s` +0.46M, `-m` +0.76M, `-ex` +1.60M); `num_parameters`
+counts it, `det.model.inference_parameters()` lists what inference uses, and the exported
+graph has the same size as before.
+
+The one-to-one branch learns from one positive per object, so it lags the one-to-many
+branch on a short schedule. On the fixed 30-epoch benchmark below it scores 0.865 mAP@50
+and 0.675 mAP@50:95 without NMS, against 0.959 and 0.726 for the one-to-many branch with
+NMS (`docs/lofop-detect.md` section 2.7 has every measurement). Both branches are trained
+either way, so you can pick at inference:
+
+```python
+model = LOFOP("runs/train/best.pt", nms_mode="greedy")   # one-to-many branch + NMS
+model.export("model.onnx", nms_free=False)               # dense graph + NMS
+```
+
+To change the one-to-one assigner, name one in the config:
+
+```yaml
+model:
+  one_to_one_assigner:
+    type: assigner/OneToOneAssigner
+    soft_labels: false        # hard class targets
+    candidates: 8             # locations per box the matching considers
+```
+
+A checkpoint saved by LOFOP 1.3 or earlier has no one-to-one weights. It still loads,
+with a warning, and decodes its one-to-many branch with NMS as it did; fine-tune it to
+train the one-to-one branch. Segmentation and pose models keep a single branch and NMS.
+
 ### A note on expectations
 
 Training from scratch on a small dataset gives weak results &mdash; that is a property of
@@ -1310,8 +1534,10 @@ segmentation and pose too: mosaic moves masks and keypoints with their objects.
 
 ## 11. NMS-free detection: LF-DETR
 
-A dense head predicts at every pyramid location, so many locations fire on one object
-and a suppression pass is needed to clean up. A **set-prediction** model instead
+A dense head trained one-to-many predicts at every pyramid location, so many locations
+fire on one object and a suppression pass is needed to clean up. The LOFOP CNN
+detectors avoid it with a second, one-to-one head branch (chapter 3, "Duplicate
+removal", and chapter 7). A **set-prediction** model instead
 outputs a fixed set of query slots, and training assigns each ground-truth object to
 exactly **one** slot (`PivotMatcher`, an exact minimum-cost assignment). The slots learn
 to divide the image between them, so at inference the model emits one box per object
@@ -1687,14 +1913,19 @@ An option the format cannot honour raises `LofopError` before any work starts, a
 error lists the formats that can. ONNX FP16/INT8 conversion is not built in yet.
 
 `nms_free=True` makes the NMS-free requirement explicit: the export goes ahead only for a
-model whose graph needs no NMS (`lf-detr-*`, `lf-detr-*-seg`, `lofop-q-*`, RT-DETR,
-RF-DETR), and a dense model raises `LofopError` naming the models that qualify. Use it in
-a deployment script that must never ship an NMS step. `nms_free=False` asserts the
-opposite. Left out, the graph is whatever the model is.
+model whose graph needs no NMS (`lofop-n/s/m/ex`, `lofop-mb-n/s`, `lf-detr-*`,
+`lf-detr-*-seg`, `lofop-q-*`, RT-DETR, RF-DETR), and a dense model raises `LofopError`
+naming the models that qualify. Use it in a deployment script that must never ship an
+NMS step. `nms_free=False` asserts the opposite. Left out, the graph is whatever the
+model decodes. The NMS-free CNN detectors carry both head branches (chapter 3), so for
+them the flag picks one: `nms_free=False` exports the one-to-many branch as a dense graph
+that runtimes decode with NMS.
 
 ```python
 LOFOP("lf-detr-s-seg").export("model.onnx", nms_free=True)   # ok
-LOFOP("lofop-s").export("model.onnx", nms_free=True)         # LofopError
+LOFOP("lofop-s").export("model.onnx")                        # NMS-free graph (one-to-one)
+LOFOP("lofop-s").export("dense.onnx", nms_free=False)        # one-to-many branch + NMS
+LOFOP("lofop-seg").export("model.onnx", nms_free=True)       # LofopError
 ```
 
 Every model exports: dense detection, segmentation and pose, LF-DETR and the
@@ -1707,7 +1938,7 @@ in the graph's metadata (`lofop.*` entries), OpenVINO in the IR's runtime info,
 TorchScript in an embedded `lofop.json`, LiteRT in a `.lofop.json` file beside the
 model. The contract holds the class names, image size, task (`detect` / `segment` /
 `pose`), LOFOP version, output layout (`dense` for NMS models, `query` for NMS-free
-ones), the preprocessing (`letterbox`, or `stretch` with mean/std for the third-party
+ones, with `nms_free: true` on the NMS-free CNN detectors), the preprocessing (`letterbox`, or `stretch` with mean/std for the third-party
 DETRs) and the names of the graph outputs. So `LOFOP("model.onnx")` returns named
 detections &mdash; with masks or keypoints for seg / pose models, with no NMS for
 LF-DETR &mdash; and nothing has to be configured by hand.
@@ -1919,7 +2150,7 @@ LF-DETR export decodes without NMS automatically; `Options::decoding`
 segmentation and pose graphs the C++ SDK returns the boxes only. It checks the
 preprocessing, box format and score kind the exporter stores, and refuses at load time,
 with a `lofop::Error` naming the reason, a graph it cannot decode, such as the
-stretch-preprocessed `cxcywh` RT-DETR / RF-DETR exports. Serve those with
+stretch-preprocessed `cxcywh` RT-DETR / RF-DETR / D-FINE / DEIMv2 exports, and OCR exports. Serve those with
 `lofop.runtime`. See [`docs/cpp-sdk.md`](docs/cpp-sdk.md).
 
 ### Which path should you use
@@ -2359,8 +2590,16 @@ Exactly what it says; the error reports both numbers.
 and how large your validation set is, since it is evaluated every epoch. Variant `ex` is
 roughly 7&times; the cost of `n`.
 
-**Predictions are duplicated.** Lower `nms_iou`, try `nms_mode="soft"`, or move to
-LF-DETR, which does not duplicate by construction.
+**Predictions are duplicated.** On an NMS-free model (`det.model.nms_free` is `True`)
+the one-to-one branch has not yet learned to fire once per object: train longer, raise
+`conf`, or decode with NMS (`nms_mode="greedy"`, chapter 3). With NMS, lower `nms_iou`
+or try `nms_mode="soft"`. LF-DETR does not duplicate by construction.
+
+**`nms_mode 'one_to_one' needs an NMS-free head`**
+The model was built without the one-to-one branch: a segmentation or pose model, a
+`-v1` model, or a checkpoint saved before LOFOP's CNN detectors became NMS-free (it
+loads with `nms_mode="greedy"` and a warning). Use `"greedy"`, `"soft"` or `"free"`,
+or retrain from the current config.
 
 **Everything is detected as one class.** A single-class model detects one class. Train
 with the class count you actually need.
@@ -2435,6 +2674,7 @@ Detector.load(path, **kwargs) -> Detector
        class_aware=True, tracker=None, show=False, classes=None, vid_stride=1)
        -> Iterator[Results]
 .to(device) / .cuda(index=None) / .cpu() / .half() / .float() / .eval() -> Detector
+.compile(**torch_compile_kwargs) -> Detector      # .compiled says whether it ran
 .train(config: TrainConfig | None = None, /, **kwargs)   # TrainConfig fields or aliases
 .evaluate(val_data, *, batch_size=8, split="val") -> DetectionMetrics
 .export(path=None, *, format=None, half=None, int8=None, dynamic=None,
@@ -2565,17 +2805,21 @@ except LofopError as error:
 Stated plainly, so you can plan around it:
 
 - **No published pretrained LOFOP or LF-DETR checkpoints.** Every native model trains
-  from scratch today. This is LOFOP's largest gap and its top roadmap item. (RT-DETR and
-  RF-DETR come pretrained from their own releases.)
+  from scratch today. This is LOFOP's largest gap and its top roadmap item. (The adapters
+  come pretrained from their own releases.) The same holds for `lofop-ocr-n|s`.
 - **Box-only evaluation.** No mask mAP, no keypoint OKS.
 - **Export gaps.** ONNX FP16/INT8 conversion is not built in; `.engine` files are not
   opened from Python (use ONNX Runtime's TensorRT provider). The TensorRT and LiteRT
-  exporters are tested against stand-ins in CI, not on device. RT-DETR exports are
-  verified on randomly initialised models only (the test machine cannot download the
-  pretrained weights).
+  exporters are tested against stand-ins in CI, not on device. RT-DETR, D-FINE, DEIMv2,
+  docTR and TrOCR paths are verified on randomly initialised models only (the test
+  machine cannot download the pretrained weights).
+- **OCR gaps.** `rapidocr` / `ppocr-*` and docTR models predict, evaluate and export but
+  do not train in LOFOP (their training needs PaddlePaddle or docTR's own scripts);
+  TrOCR trains but does not export (autoregressive decoding). The C++ SDK does not run
+  OCR exports; serve them with `lofop.runtime` / `LOFOP("<name>.onnx")`.
 - **The C++ SDK reads boxes only** from segmentation (including `lf-detr-seg`) and
   pose graphs, and refuses the
-  stretch-preprocessed RT-DETR / RF-DETR exports at load time with a clear error. It
+  stretch-preprocessed RT-DETR / RF-DETR / D-FINE / DEIMv2 exports at load time with a clear error. It
   does decode LF-DETR.
 - **Dataset hub downloads are tested against a local server**, not the real hosts:
   CI checks resume, retries, extraction and conversion, but the COCO, VOC and

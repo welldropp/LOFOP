@@ -183,7 +183,7 @@ class LofopQuery(nn.Module):
         """
         if self._channels_last:
             images = images.contiguous(memory_format=torch.channels_last)
-        class_logits, boxes = self.forward(images)
+        class_logits, boxes = self(images)  # through __call__: honours compile()
         results = self._select_slots(class_logits, boxes, images)
         for result in results:
             result.pop("slots")

@@ -51,6 +51,11 @@ class LofopPose(LofopDetect):
         **kwargs: Any,
     ) -> None:
         super().__init__(backbone, neck, head, **kwargs)
+        if head.nms_free:
+            raise ModelError(
+                "LofopPose needs a head without the one-to-one branch (nms_free: false): "
+                "its keypoints are trained on the one-to-many assignment",
+            )
         if not isinstance(keypoint_head, VertexHead):
             got = type(keypoint_head).__name__
             raise ModelError("LofopPose requires a VertexHead", context={"got": got})

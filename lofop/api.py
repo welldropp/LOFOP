@@ -3,11 +3,15 @@
 ``LOFOP(...)`` opens whatever it is given and returns a model with the same
 inference interface either way:
 
-* a variant name (``"lofop-s"``), a config YAML, or a ``.pt``
-  checkpoint builds a PyTorch :class:`lofop.Detector` -- train, evaluate,
-  export, predict;
-* an exported ``.onnx`` file opens an :class:`OnnxModel` on the torch-free
-  runtime -- predict and track, with no PyTorch installed.
+* a variant name (``"lofop-s"``), a config YAML, a ``.pt`` checkpoint or a
+  built model module opens it in **PyTorch** (:class:`lofop.Detector`; the
+  RT-DETR / RF-DETR / D-FINE / DEIMv2 and OCR names open their own PyTorch
+  adapters) -- train, evaluate, export, predict, track, and move or speed it
+  up with ``.to(device)``, ``.cuda()``, ``.cpu()``, ``.half()``, ``.float()``,
+  ``.compile()`` and ``.eval()``. This is the default path;
+* only an exported ``.onnx`` file opens an :class:`OnnxModel` on the
+  torch-free runtime (:mod:`lofop.runtime`) -- predict and track, with no
+  PyTorch installed.
 
 Both are subclasses of :class:`LOFOP`, share this module's ``predict`` /
 ``track`` implementation, and return :class:`~lofop.deploy.postprocess.Results`::
@@ -414,6 +418,19 @@ class LOFOP:
         """Run in FP32 (the default precision)."""
         raise LofopError(f"float() {_TORCH_ONLY}; {_PRECISION_HINT}")
 
+    def compile(self, **kwargs: Any) -> LOFOP:
+        """Compile the network with ``torch.compile`` for faster repeated inference.
+
+        PyTorch models only; ``kwargs`` go to ``torch.compile``. An exported
+        model is already optimized by its runtime.
+        """
+        raise LofopError(
+            f"compile() is not offered for {type(self).__name__}: it compiles the "
+            "PyTorch detection models (LOFOP-Detect with its segmentation and pose "
+            "variants, LF-DETR, RT-DETR, D-FINE, DEIMv2); an exported model is "
+            "optimized by its runtime (ONNX Runtime graph optimizations, TensorRT)"
+        )
+
     def eval(self) -> LOFOP:
         """Put the model in inference mode (BatchNorm statistics frozen, no dropout).
 
@@ -591,8 +608,21 @@ def _model_class(model: Any) -> type[LOFOP]:
         path = Path(str(model))
         suffix = path.suffix.lower()
         if suffix == ".onnx":
+            # An OCR export is a detector with its recognizer beside it.
+            if path.with_name(f"{path.stem}.rec.onnx").is_file():
+                from lofop.ocr import OCROnnxModel, is_ocr_onnx
+
+                if is_ocr_onnx(path):
+                    return OCROnnxModel
             # A variant name ("lofop-n.onnx") resolves to hub weights there.
             return OnnxModel
+        if suffix == ".pt" and path.is_file():
+            from lofop.ocr import is_ocr_checkpoint
+
+            if is_ocr_checkpoint(path):
+                from lofop.models.ocr import LofopOCRModel
+
+                return LofopOCRModel
         if suffix in (".engine", ".plan", ".trt"):
             raise LofopError(
                 "Running TensorRT engines from Python is not supported yet; "
@@ -601,6 +631,10 @@ def _model_class(model: Any) -> type[LOFOP]:
                 "'CUDAExecutionProvider'])",
                 context={"model": str(model)},
             )
+        from lofop.ocr import is_ocr_name, ocr_class
+
+        if is_ocr_name(str(model)):
+            return ocr_class(str(model))
         if is_adapter_name(str(model)):
             spec = adapter_spec(str(model))  # licence guardrail, before any import
             from lofop.models.adapters import adapter_class

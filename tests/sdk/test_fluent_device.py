@@ -1,6 +1,9 @@
-"""Fluent device and precision methods: .to / .cuda / .cpu / .half / .float / .eval.
+"""Fluent device and precision methods: .to / .cuda / .cpu / .half / .float /
+.compile / .eval -- and the PyTorch-first routing behind them.
 
 Each returns the model so calls chain (``LOFOP("lofop-s").cpu().half().eval()``).
+A variant name, YAML config, ``.pt`` checkpoint or built module opens in
+PyTorch; only an exported ``.onnx`` file opens on the torch-free runtime.
 PyTorch models implement them; an exported model refuses with a message that
 says what to do instead, since its device and precision are fixed when it is
 opened or exported.
@@ -56,6 +59,41 @@ class TestPyTorchModels:
         assert model.float() is model
         assert model.eval() is model
         assert model.cpu().half().float().eval() is model
+        assert model.compile(backend="eager") is model
+
+    @staticmethod
+    def test_compile_predicts_as_before_and_leaves_export_alone(tmp_path):
+        model = tiny()
+        reference = model.predict(scene(), conf=0.0)[0]
+        assert not model.compiled
+        assert model.cpu().float().eval().compile(backend="eager") is model
+        assert model.compiled and "compiled" in repr(model)
+        result = model.predict(scene(), conf=0.0)[0]
+        assert result.scores == pytest.approx(reference.scores, abs=1e-6)
+        assert sum(result.boxes, []) == pytest.approx(sum(reference.boxes, []), abs=1e-4)
+        exported = LOFOP(model.export(tmp_path / "compiled.onnx"))
+        assert exported.predict(scene(), conf=0.0)[0].scores == pytest.approx(
+            reference.scores, abs=1e-5)
+
+    @staticmethod
+    def test_pytorch_is_the_default_for_everything_but_onnx(tmp_path):
+        from lofop import Detector
+        from lofop.models import LofopDetect
+
+        model = tiny()
+        checkpoint = model.save(tmp_path / "tiny.pt")
+        config = tmp_path / "tiny.yaml"
+        config.write_text(
+            "model:\n  type: model/LofopDetect\n"
+            "  backbone: {type: backbone/RidgeNetV2, base_width: 8, depths: [1, 1, 1, 1]}\n"
+            "  neck: {type: neck/DeltaFusionV2, in_channels: [16, 32, 64], width: 16}\n"
+            "  head: {type: head/ApexHead, num_classes: 2, width: 16, num_convs: 1}\n"
+        )
+        for source in ("lofop-n", "lofop-mb-n", config, checkpoint, model.model):
+            opened = LOFOP(source, device="cpu")
+            assert type(opened) is Detector and isinstance(opened.model, LofopDetect)
+            assert opened.to("cpu").eval() is opened
+        assert isinstance(LOFOP(model.export(tmp_path / "tiny.onnx")), OnnxModel)
 
     @staticmethod
     def test_half_changes_weights_and_inputs():
@@ -145,6 +183,11 @@ class TestExportedModels:
         with pytest.raises(LofopError, match="inference mode"):
             exported.eval()
 
+    @staticmethod
+    def test_compile_explains(exported):
+        with pytest.raises(LofopError, match="optimized by its runtime"):
+            exported.compile()
+
 
 class TestAdapters:
     @staticmethod
@@ -164,8 +207,15 @@ class TestAdapters:
         assert len(model.predict(scene(), conf=0.0)[0]) == len(reference)
         model.float()
         assert model.hf_model.dtype == torch.float32
+        rounded = model.predict(scene(), conf=0.0)[0]  # half() rounded the weights
+        assert rounded.scores == pytest.approx(reference.scores, abs=1e-2)
+        # compile(): prediction runs the compiled model; the transformers
+        # model itself (training, export) keeps its ordinary forward.
+        assert model.compile(backend="eager") is model
+        assert model._forward() is not model.hf_model
+        assert getattr(model.hf_model, "_compiled_call_impl", None) is None
         assert model.predict(scene(), conf=0.0)[0].scores == pytest.approx(
-            reference.scores, abs=1e-2)
+            rounded.scores, abs=1e-5)
 
     @staticmethod
     def test_rfdetr_moves_through_rfdetrs_lazy_placement():
@@ -190,3 +240,5 @@ class TestAdapters:
         assert model.eval() is model and model.float() is model
         with pytest.raises(LofopError, match="half=True"):
             model.half()
+        with pytest.raises(LofopError, match="compile"):
+            model.compile()
