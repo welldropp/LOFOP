@@ -304,3 +304,53 @@ def test_nms_free_cnn_cpp_matches_runtime(nf_setup, shape):
     rows = from_cpp(model_path, images[shape])
     assert_same(rows, from_runtime(runtime, images[shape]), box_tol=1e-3, score_tol=1e-6)
     assert_same(rows, from_torch(detector, images[shape]), box_tol=1e-3, score_tol=1e-6)
+
+
+# -- LF-BACKV3 (DINOv3 ConvNeXt backbone, NMS-free head; random weights, offline) --------
+
+LFB_CONFIG = {
+    "model": {
+        "type": "model/LofopDetect",
+        "backbone": {"type": "backbone/LFBackV3", "variant": "convnext-tiny",
+                     "pretrained": False,
+                     "hf_config": {"hidden_sizes": [8, 16, 32, 64], "depths": [1, 1, 1, 1]}},
+        "neck": {"type": "neck/DeltaFusionV2", "in_channels": [16, 32, 64], "width": 16},
+        "head": {"type": "head/ApexHead", "num_classes": len(CLASS_NAMES), "width": 16,
+                 "num_convs": 1, "reg_max": 8, "nms_free": True},
+    }
+}
+
+
+@pytest.fixture(scope="module")
+def lfb_setup(setup, tmp_path_factory):
+    pytest.importorskip("transformers", minversion="4.56")
+    root = tmp_path_factory.mktemp("parity-lf-backv3")
+    torch.manual_seed(0)
+    detector = Detector(LFB_CONFIG, class_names=CLASS_NAMES, image_size=SIZE, device="cpu")
+    with torch.no_grad():  # spread the untrained scores apart, as training does
+        head = detector.model.head.one_to_one
+        head.cls_pred.weight.add_(torch.randn_like(head.cls_pred.weight) * 0.05)
+    detector.model.score_threshold = THRESHOLD
+    detector.model.max_detections = MAX_DETECTIONS
+    model_path = detector.export(root / "lf-backv3.onnx")
+    runtime = RuntimeDetector(
+        model_path, score_threshold=THRESHOLD, max_detections=MAX_DETECTIONS,
+    )
+    return detector, runtime, model_path, setup[3]
+
+
+@pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_lf_backv3_torch_matches_runtime(lfb_setup, shape):
+    detector, runtime, _, images = lfb_setup
+    assert runtime.output_format == "query" and runtime.metadata["nms_free"] is True
+    assert_same(from_torch(detector, images[shape]), from_runtime(runtime, images[shape]),
+                box_tol=1e-3, score_tol=1e-5)
+
+
+@pytest.mark.skipif(not CPP_DUMP, reason="set LOFOP_CPP_PARITY_DUMP to the C++ dump binary")
+@pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
+def test_lf_backv3_cpp_matches_runtime(lfb_setup, shape):
+    detector, runtime, model_path, images = lfb_setup
+    rows = from_cpp(model_path, images[shape])
+    assert_same(rows, from_runtime(runtime, images[shape]), box_tol=1e-3, score_tol=1e-5)
+    assert_same(rows, from_torch(detector, images[shape]), box_tol=1e-3, score_tol=1e-5)

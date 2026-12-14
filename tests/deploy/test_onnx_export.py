@@ -6,6 +6,7 @@ torch = pytest.importorskip("torch")
 onnxruntime = pytest.importorskip("onnxruntime")
 
 from lofop.deploy import DenseExportWrapper, export_onnx, postprocess_dense  # noqa: E402
+from lofop.deploy.onnx_export import scaled_difference  # noqa: E402
 from lofop.models import ApexHead, DeltaFusion, LofopDetect, RidgeNet  # noqa: E402
 
 IMAGE_SIZE = 64
@@ -49,8 +50,18 @@ class TestExport:
             str(exported), providers=["CPUExecutionProvider"]
         )
         ort_boxes, ort_scores = session.run(None, {"images": example.numpy()})
-        assert float((torch_boxes - torch.from_numpy(ort_boxes)).abs().max()) < 1e-4
+        # Pixel boxes to float32 precision at their size; scores absolutely.
+        assert float(scaled_difference(torch_boxes, torch.from_numpy(ort_boxes))) < 1e-4
         assert float((torch_scores - torch.from_numpy(ort_scores)).abs().max()) < 1e-4
+
+    @staticmethod
+    def test_scaled_difference_allows_float32_rounding_on_pixels_only():
+        # One float32 rounding step at 1024 px (1.2e-4) is within 1e-4 scaled...
+        pixels = torch.tensor([1024.0, 3.0])
+        assert float(scaled_difference(pixels, pixels + torch.tensor([2.0 ** -13, 0.0]))) < 1e-4
+        # ...while a 1.2e-4 slip in a probability or a small value is not.
+        assert float(scaled_difference(torch.tensor([0.5]), torch.tensor([0.50012]))) > 1e-4
+        assert float(scaled_difference(torch.tensor([3.0]), torch.tensor([3.0005]))) > 1e-4
 
     @staticmethod
     def test_verification_catches_divergence(model, tmp_path):

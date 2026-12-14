@@ -272,6 +272,19 @@ def _hub_weights(model: Any, *, pretrained: bool, checkpoint: Any) -> Any:
     return pretrained_weights(public_name(stem), ".pt")
 
 
+def _record_backbone_options(model: torch.nn.Module, model_config: dict) -> None:
+    """Fold a backbone's ``checkpoint_options()`` into the recorded config.
+
+    A backbone built from downloaded weights (LF-BACKV3) records the exact
+    architecture and ``pretrained: false`` this way, so a saved checkpoint
+    rebuilds offline and its own weights load over the random start.
+    """
+    options = getattr(getattr(model, "backbone", None), "checkpoint_options", None)
+    backbone = model_config.get("model", {}).get("backbone")
+    if callable(options) and isinstance(backbone, dict):
+        backbone.update(options())
+
+
 def _is_checkpoint_path(model: Any) -> bool:
     """A ``.pt``/``.pth`` file to load -- or, missing, one that names no variant."""
     if not isinstance(model, (str, Path)):
@@ -531,6 +544,7 @@ class Detector(LOFOP):
             cfg.resolve()
             self.model_config = {"model": cfg.model.to_dict()}
             self.model = HUB.build(cfg.model)
+            _record_backbone_options(self.model, self.model_config)
         stored_names = (record or {}).get("class_names")
         if class_names is None and stored_names:
             class_names = stored_names

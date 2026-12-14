@@ -501,6 +501,13 @@ def _write_metadata(path: Path, metadata: dict[str, Any]) -> None:
     onnx.save(proto, str(path))
 
 
+def scaled_difference(want: Tensor, got: Tensor) -> Tensor:
+    """Largest ``|want - got| / max(1, |want|)``: absolute up to magnitude 1,
+    relative above it."""
+    want, got = want.float(), got.float()
+    return ((want - got).abs() / want.abs().clamp(min=1.0)).max()
+
+
 def verify_onnx(
     wrapper: ExportModule,
     path: Path,
@@ -514,8 +521,14 @@ def verify_onnx(
         examples: A single input tensor or several (a dynamic-shape export is
             verified at more than one resolution).
 
+    Differences are absolute for values up to 1 in magnitude (scores,
+    probabilities, normalized boxes) and relative above it, so pixel
+    coordinates are held to float32's precision at their size rather than to
+    an absolute bound finer than float32 can represent (one rounding step at
+    1024 px is 1.2e-4).
+
     Returns:
-        The maximum absolute difference observed across all examples.
+        The maximum such difference observed across all examples.
 
     Raises:
         LofopError: If onnxruntime is unavailable or outputs diverge.
@@ -537,7 +550,7 @@ def verify_onnx(
         with torch.inference_mode():
             expected = wrapper.reference(example, actual)
         diff = max(
-            float((want.float() - torch.from_numpy(got).float()).abs().max())
+            float(scaled_difference(want, torch.from_numpy(got)))
             if want.numel() else 0.0
             for want, got in zip(expected, actual)
         )

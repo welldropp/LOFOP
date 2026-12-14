@@ -29,7 +29,7 @@ model is requested.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Union
@@ -113,6 +113,7 @@ class LOFOP:
         vid_stride: int = 1,
         show_labels: bool = True,
         show_conf: bool = True,
+        text_prompts: str | Sequence[str] | None = None,
     ) -> list[Results] | Iterator[Results]:
         """Detect objects; boxes come back in each image's own pixels.
 
@@ -144,6 +145,12 @@ class LOFOP:
                 cameras (images are never skipped).
             show_labels: Put class names in drawn captions.
             show_conf: Put scores in drawn captions.
+            text_prompts: Open-vocabulary models only (``grounding-dino-tiny``,
+                ``grounding-dino-base``): the things to detect, as a phrase or
+                a list of phrases (``["helmet", "safety vest"]``). They become
+                the result's class names, in order, and stay the model's
+                vocabulary for later calls until new prompts replace them.
+                Fixed-class models refuse prompts.
 
         Returns:
             A list with one :class:`~lofop.deploy.postprocess.Results` per
@@ -154,6 +161,8 @@ class LOFOP:
             for result in model.predict(0, stream=True, show=True, classes="person"):
                 print(len(result), result.speed)
         """
+        if text_prompts is not None:
+            self._set_text_prompts(text_prompts)
         base, per_class, default = self._resolve_conf(conf, score_threshold)
         keep = self._resolve_classes(classes)
         if int(vid_stride) < 1:
@@ -167,6 +176,15 @@ class LOFOP:
         return results if stream else list(results)
 
     __call__ = predict
+
+    def _set_text_prompts(self, prompts: str | Sequence[str]) -> None:
+        """Use ``prompts`` as the classes to detect (open-vocabulary models)."""
+        raise LofopError(
+            "text_prompts needs an open-vocabulary model; this model detects a fixed "
+            "set of classes. Use LOFOP('grounding-dino-tiny') or "
+            "LOFOP('grounding-dino-base') for text-prompted detection",
+            context={"model": type(self).__name__},
+        )
 
     def _stream(
         self,
