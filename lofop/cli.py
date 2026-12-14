@@ -167,6 +167,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="keep only these classes (names or indices)")
     predict.add_argument("--vid-stride", type=int, default=1,
                          help="run on every n-th video/stream frame")
+    predict.add_argument("--text-prompts", nargs="+", default=None,
+                         help="open-vocabulary models (grounding-dino-tiny/-base): "
+                              "the things to detect, e.g. --text-prompts helmet 'safety vest'")
     predict.add_argument("--save", action="store_true",
                          help="write annotated images under --save-dir")
     predict.add_argument("--save-dir", type=Path, default=Path("runs/predict"),
@@ -454,9 +457,10 @@ def _cmd_predict(args: argparse.Namespace) -> int:
     classes = None if args.classes is None else [
         int(item) if item.isdigit() else item for item in args.classes
     ]
+    extra = {} if args.text_prompts is None else {"text_prompts": args.text_prompts}
     results = model.predict(
         args.source, conf=args.conf, classes=classes, vid_stride=args.vid_stride,
-        save=args.save, save_dir=args.save_dir, show=args.show, stream=True,
+        save=args.save, save_dir=args.save_dir, show=args.show, stream=True, **extra,
     )
     payload = []
     try:

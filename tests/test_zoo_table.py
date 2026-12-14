@@ -44,7 +44,7 @@ def test_every_native_variant_named_in_the_request_is_in_the_table(zoo):
     names = {name for name, _ in zoo.NATIVE_ROWS}
     assert names == {"lofop-mb-n", "lofop-mb-s", "lofop-n", "lofop-s", "lofop-m", "lofop-ex",
                      "lofop-seg", "lofop-pos", "lf-detr-n", "lf-detr-s", "lf-detr-ex",
-                     "lf-detr-seg", "lofop-ocr-n", "lofop-ocr-s"}
+                     "lf-detr-seg", "lf-backv3-t", "lf-backv3-s", "lofop-ocr-n", "lofop-ocr-s"}
 
 
 def test_adapter_rows_name_loadable_permissive_models(zoo):
