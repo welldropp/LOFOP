@@ -60,7 +60,11 @@ source code or weights from them are included in this repository:
                                      Apache-2.0), D-FINE (ustc-community
                                      checkpoints, Apache-2.0), DEIMv2 HGNetv2
                                      sizes (Intellindust, Apache-2.0), TrOCR
-                                     (microsoft/trocr-*, MIT)
+                                     (microsoft/trocr-*, MIT), Grounding DINO
+                                     (IDEA-Research/grounding-dino-tiny and
+                                     -base, Apache-2.0), and the DINOv3
+                                     backbones of LF-BACKV3 (Meta, DINOv3
+                                     License -- see below)
   rfdetr                 Apache-2.0  RF-DETR Nano/Small/Medium/Large and
                                      RF-DETR-Seg (Roboflow, Apache-2.0); the
                                      rfdetr[plus] sizes under Roboflow's
@@ -71,11 +75,57 @@ source code or weights from them are included in this repository:
                                      (Mindee, Apache-2.0)
 
 DEIMv2 sizes built on DINOv3-derived backbones (Meta's DINOv3 License) are
-refused, as are rfdetr[plus] models, so that every model LOFOP(...) loads is
-Apache-2.0 or MIT. The native OCR models (lofop-ocr-n, lofop-ocr-s) implement
+refused, as are rfdetr[plus] models, so that every third-party detector
+LOFOP(...) loads is Apache-2.0 or MIT. The one exception is opt-in and
+labelled: the LF-BACKV3 family below. The native OCR models (lofop-ocr-n, lofop-ocr-s) implement
 the published Differentiable Binarization text-detection method and CTC
 line recognition from their descriptions; the code is LOFOP's own.
 
 The supervision integration in lofop/tracking/supervision_bridge.py converts
 between LOFOP's own data structures and supervision's, using only that
 library's documented public API. No supervision source code is included.
+
+================================================================================
+Licence map
+================================================================================
+
+  Apache-2.0   LOFOP itself: every source file in this repository, the
+               LOFOP-Detect, LF-DETR and OCR model families, the LF-BACKV3
+               code (lofop/models/lf_backv3.py, its configs), the C++ SDK.
+  Apache-2.0   Grounding DINO (grounding-dino-tiny, grounding-dino-base):
+               code and weights, loaded through transformers.
+  DINOv3       Meta's DINOv3 weights used by LF-BACKV3 (lf-backv3-t,
+  License      lf-backv3-s). NOT Apache-2.0. See the next section.
+
+================================================================================
+LF-BACKV3 -- Built with DINOv3
+================================================================================
+
+LF-BACKV3 (lf-backv3-t: DINOv3 ConvNeXt-Tiny, lf-backv3-s: DINOv3 ViT-S/16)
+uses Meta's DINOv3 vision backbones. The LOFOP code that wraps them is
+Apache-2.0; the DINOv3 weights are Meta's and are licensed under the DINOv3
+License, not Apache-2.0.
+
+  * LOFOP does not include or redistribute DINOv3 weights. With
+    `pretrained: true` (the default in lf-backv3-t.yaml / lf-backv3-s.yaml)
+    they are downloaded from the Hugging Face Hub
+    (facebook/dinov3-convnext-tiny-pretrain-lvd1689m,
+    facebook/dinov3-vits16-pretrain-lvd1689m). The repositories are gated:
+    you accept the DINOv3 License on the model page before downloading.
+  * Use of the weights, and of models trained from them, is subject to the
+    DINOv3 License and the Acceptable Use Policy it incorporates, which
+    restrict certain uses. Read both on the model page before you use
+    LF-BACKV3, and in particular before any commercial use or
+    redistribution.
+  * Built with DINOv3. Models, checkpoints, exported files and products you
+    distribute that are based on LF-BACKV3 must carry the attribution
+    "Built with DINOv3" and comply with the DINOv3 License's distribution
+    terms.
+  * LOFOP logs a one-time "Built with DINOv3" notice whenever a process loads
+    DINOv3 weights, from the Hub or inside a LOFOP checkpoint trained from
+    them.
+  * `pretrained: false` builds the same architecture from random weights;
+    no DINOv3 weights are then involved.
+
+LOFOP does not give legal advice; the DINOv3 License text on the model page
+governs.

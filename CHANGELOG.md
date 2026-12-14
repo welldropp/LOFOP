@@ -7,6 +7,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **LF-BACKV3: DINOv3 foundation backbones.** `LFBackV3` (`backbone/LFBackV3`,
+  `lofop/models/lf_backv3.py`) wraps Meta's DINOv3 ConvNeXt and ViT models
+  from `transformers` and returns the stride-8/16/32 pyramid every LOFOP neck
+  reads (ConvNeXt stages 2/3/4; three ViT layers turned into a simple pyramid),
+  with ImageNet normalization inside the graph and `freeze_backbone` for fast
+  few-shot fine-tuning. Two ready models on DeltaFusionV2 and the NMS-free
+  ApexHead: `lf-backv3-t` (DINOv3 ConvNeXt-Tiny, pure CNN, 30.20M) and
+  `lf-backv3-s` (DINOv3 ViT-S/16, 23.95M), with `train`, `evaluate`, `predict`,
+  `summary` and `export` (ONNX tagged `output_format: query`, decoded without
+  NMS by the runtime and the C++ SDK). Checkpoints record the exact DINOv3
+  architecture, so a saved model rebuilds offline. **Built with DINOv3**: the
+  weights are under Meta's DINOv3 License, not Apache-2.0; LOFOP downloads
+  them from the gated Hugging Face repositories on use, logs a one-time
+  "Built with DINOv3" notice when they load, and explains how to accept the
+  licence when a download is refused. NOTICE, README and SDK_BOOK document
+  the licence split.
+- **Open-vocabulary detection with Grounding DINO.** `grounding-dino-tiny` and
+  `grounding-dino-base` (Apache-2.0, `transformers`
+  `AutoModelForZeroShotObjectDetection`) via the new `GroundingDINOModel`
+  adapter. `LOFOP.predict()` takes `text_prompts` (a phrase, `"."`-separated
+  phrases, or a list): the prompts become the class names of standard
+  `Results`, so `classes=`, per-class `conf=`, `save`, `show` and `track`
+  work unchanged. `evaluate()` prompts with the dataset's class names.
+  Fixed-class models refuse `text_prompts`; Grounding DINO refuses `train()`
+  and `export()` with directions. CLI: `lofop predict --text-prompts ...`.
+- `lofop.list_models()` gains the `lf-backv3` and `grounding-dino` families.
 - **`train()` and `evaluate()` for the RT-DETR and RF-DETR adapters.**
   `LOFOP("rtdetr-l").train(data=...)` fine-tunes on any dataset LOFOP reads
   (hub name, COCO / YOLO / VOC `data:` YAML, or `Dataset` objects). RT-DETR
@@ -114,6 +140,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `.onnx` file (variant names, YAML configs, `.pt` checkpoints and
   `nn.Module`s open a `Detector`); `.onnx` files open the torch-free
   `OnnxModel`. Documented and tested.
+- The DEIMv2 licence-guardrail message now names LF-BACKV3 as LOFOP's own,
+  explicitly labelled DINOv3 family; `deim-s|m|l|x` stay refused.
 
 ### Fixed
 - ONNX export verification compares values above 1 relatively

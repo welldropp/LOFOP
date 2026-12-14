@@ -24,6 +24,10 @@ the same ``predict`` / ``track`` / ``export`` API and the same
 * **RF-DETR** (``rfdetr-nano|small|medium|large``, ``rfdetr-seg-nano|small|
   medium|large``) runs the ``rfdetr`` package; ``export`` uses rfdetr's own
   exporters and adds LOFOP's metadata so the file opens with ``LOFOP(...)``.
+* **Grounding DINO** (``grounding-dino-tiny``, ``grounding-dino-base``) is
+  an open-vocabulary detector: it finds whatever the text prompts name,
+  zero-shot (``model.predict("site.jpg", text_prompts=["helmet", "vest"])``).
+  Apache-2.0 code and weights, through ``transformers``.
 
 **Licence guardrail.** Only Apache-2.0 models are offered. The rfdetr[plus]
 models (``rfdetr-atto``, ``-femto``, ``-pico``, ``-xl``, ``-2xl``) are under
@@ -52,7 +56,7 @@ from lofop.version import __version__
 from lofop.zoo import EXCLUDED_RFDETR_CLASSES, AdapterSpec, adapter_spec
 
 __all__ = ["DetrModel", "RTDETRModel", "DFINEModel", "DEIMModel", "RFDETRModel",
-           "adapter_class", "IMAGENET_MEAN", "IMAGENET_STD"]
+           "GroundingDINOModel", "adapter_class", "IMAGENET_MEAN", "IMAGENET_STD"]
 
 logger = get_logger(__name__)
 
@@ -72,8 +76,8 @@ def _require(module: str, package: str, extra: str = "models") -> Any:
 
 def adapter_class(spec: AdapterSpec) -> type[DetrModel]:
     """The LOFOP model class serving ``spec``'s family."""
-    return {"rtdetr": RTDETRModel, "dfine": DFINEModel, "deim": DEIMModel}.get(
-        spec.family, RFDETRModel)
+    return {"rtdetr": RTDETRModel, "dfine": DFINEModel, "deim": DEIMModel,
+            "grounding-dino": GroundingDINOModel}.get(spec.family, RFDETRModel)
 
 
 class DetrModel(LOFOP):
@@ -866,3 +870,225 @@ def _rfdetr_class_names(rf_model: Any) -> list[str]:
     if not mapping:
         return names
     return [str(mapping.get(i, f"class_{i}")) for i in range(max(mapping) + 1)]
+
+
+class GroundingDINOModel(DetrModel):
+    """Grounding DINO (Apache-2.0): open-vocabulary detection from text prompts.
+
+    Returned by ``LOFOP("grounding-dino-tiny")`` and
+    ``LOFOP("grounding-dino-base")``. It detects whatever the prompts name,
+    with no training::
+
+        model = LOFOP("grounding-dino-tiny")
+        [result] = model.predict("site.jpg", text_prompts=["helmet", "safety vest"])
+        print(result.names)              # e.g. ["helmet", "helmet", "safety vest"]
+
+    The prompts become the class names, in order, and stay the model's
+    vocabulary until new prompts replace them; ``text_prompts=`` here sets
+    the first ones. Each (query, prompt) score is the highest probability
+    the model gives any of the prompt's tokens, and the top
+    ``max_detections`` pairs above the threshold are kept -- a query never
+    needs NMS. ``hf_model`` / ``processor`` accept already-loaded
+    ``transformers`` objects; ``weights`` a hub id or local directory.
+
+    :meth:`evaluate` prompts with the dataset's class names. Grounding DINO
+    is used zero-shot: :meth:`train` and :meth:`export` are not offered
+    (the graph takes text as well as pixels).
+    """
+
+    family = "grounding-dino"
+    label = "Grounding DINO"
+    model_types: tuple[str, ...] = ("grounding-dino",)
+    default_model = "grounding-dino-tiny"
+
+    def __init__(self, model: str | None = None, *, hf_model: Any = None,
+                 processor: Any = None, text_prompts: str | list[str] | None = None,
+                 **kwargs: Any) -> None:
+        model = model or self.default_model
+        super().__init__(model, **kwargs)
+        source = str(self.weights or self.spec.source)
+        if hf_model is None or processor is None:
+            transformers = _require("transformers", "transformers")
+            if hf_model is None:
+                hf_model = transformers.AutoModelForZeroShotObjectDetection.from_pretrained(
+                    source)
+            if processor is None:
+                processor = transformers.AutoProcessor.from_pretrained(source)
+        model_type = getattr(getattr(hf_model, "config", None), "model_type", None)
+        if model_type not in self.model_types:
+            raise ModelError(
+                f"The {self.label} adapter loads {self.label} checkpoints only",
+                context={"model_type": model_type, "source": source,
+                         "expected": list(self.model_types)},
+            )
+        self.hf_model = hf_model.to(self.device).eval()
+        self.processor = processor
+        self.max_text_len = int(getattr(hf_model.config, "max_text_len", 256))
+        size = getattr(getattr(processor, "image_processor", None), "size", None) or {}
+        size = size if isinstance(size, dict) else dict(size)
+        self.image_size = int(size.get("shortest_edge") or size.get("height") or 800)
+        self.class_names: list[str] = []
+        self._text: dict[str, Any] | None = None
+        self._spans: Any = None
+        if self._class_override:
+            self._set_text_prompts(self._class_override)
+        if text_prompts is not None:
+            self._set_text_prompts(text_prompts)
+
+    @property
+    def text_prompts(self) -> list[str]:
+        """The phrases the model currently detects (its class names)."""
+        return list(self.class_names)
+
+    def _set_text_prompts(self, prompts: str | Any) -> None:
+        """Tokenize ``prompts`` once and record which tokens belong to each."""
+        torch = _require("torch", "PyTorch")
+        phrases = _prompt_phrases(prompts)
+        caption = " ".join(f"{phrase.lower()}." for phrase in phrases)
+        tokenizer = self.processor.tokenizer
+        encoded = tokenizer(caption, return_tensors="pt")
+        ids = encoded["input_ids"][0].tolist()
+        if len(ids) > self.max_text_len:
+            raise LofopError(
+                f"The text prompts are {len(ids)} tokens; {self.label} reads at most "
+                f"{self.max_text_len}. Use fewer or shorter prompts",
+                context={"prompts": len(phrases)},
+            )
+        dot = tokenizer.convert_tokens_to_ids(".")
+        special = {getattr(tokenizer, f"{name}_token_id", None) for name in ("cls", "sep", "pad")}
+        spans = torch.zeros(len(phrases), self.max_text_len, dtype=torch.bool)
+        phrase = 0
+        for position, token in enumerate(ids):
+            if token == dot:
+                phrase += 1
+            elif token not in special and phrase < len(phrases):
+                spans[phrase, position] = True
+        if phrase != len(phrases) or not bool(spans.any(dim=1).all()):
+            raise LofopError(
+                "Could not split the text prompts into phrases; each prompt needs at "
+                "least one word the tokenizer knows",
+                context={"prompts": phrases},
+            )
+        self._text = {key: value for key, value in encoded.items()
+                      if key in ("input_ids", "attention_mask", "token_type_ids")}
+        self._spans = spans
+        self.class_names = phrases
+
+    def _move(self, device: Any) -> None:
+        self.hf_model.to(device)
+
+    def half(self) -> GroundingDINOModel:
+        """Run the transformers model in FP16; inputs are cast to match."""
+        self.hf_model.half()
+        self.dtype = _require("torch", "PyTorch").float16
+        return self
+
+    def float(self) -> GroundingDINOModel:
+        """Run in FP32, the default precision."""
+        self.hf_model.float()
+        self.dtype = _require("torch", "PyTorch").float32
+        return self
+
+    def eval(self) -> GroundingDINOModel:
+        """Put the transformers model in inference mode; returns ``self``."""
+        self.hf_model.eval()
+        return self
+
+    def _infer(self, image: Any, score_threshold: float) -> Results:
+        import torch
+
+        if self._text is None:
+            raise LofopError(
+                f"{self.name} detects what text prompts name: pass "
+                "predict(..., text_prompts=['helmet', 'vest'])",
+            )
+        start = time.perf_counter()
+        picture = self._image(image)
+        pixels = self.processor.image_processor(images=picture, return_tensors="pt")
+        inputs = {key: value.to(self.device) for key, value in self._text.items()}
+        inputs["pixel_values"] = pixels["pixel_values"].to(self.device, dtype=self.dtype)
+        if "pixel_mask" in pixels:
+            inputs["pixel_mask"] = pixels["pixel_mask"].to(self.device)
+        prepared = time.perf_counter()
+        with torch.no_grad():
+            output = self.hf_model(**inputs)
+            probabilities = output.logits[0].float().sigmoid()           # (Q, T)
+            spans = self._spans[:, :probabilities.shape[-1]].to(probabilities.device)
+            scores = torch.where(spans[None], probabilities[:, None, :],
+                                 probabilities.new_zeros(())).amax(dim=-1)  # (Q, C)
+            scores = scores.cpu().numpy()
+            boxes = output.pred_boxes[0].float().cpu().numpy()
+        inferred = time.perf_counter()
+        result = postprocess_query(
+            boxes, scores, image_size=(picture.height, picture.width),
+            score_threshold=score_threshold, max_detections=self.max_detections,
+            box_format="cxcywh", score_kind="probabilities",
+        )
+        done = time.perf_counter()
+        return self._results(result, picture, image, {
+            "preprocess_ms": (prepared - start) * 1e3,
+            "inference_ms": (inferred - prepared) * 1e3,
+            "postprocess_ms": (done - inferred) * 1e3,
+        })
+
+    def evaluate(self, data: Any = None, *, split: str = "val", conf: float | None = None,
+                 batch_size: int | None = None, verbose: bool = True) -> Any:
+        """Score zero-shot on ``data``, prompting with its class names.
+
+        Same arguments and result as :meth:`DetrModel.evaluate`. The
+        dataset's class names become the text prompts (and stay the model's
+        vocabulary afterwards).
+        """
+        from lofop.data import Dataset
+        from lofop.models.adapter_training import dataset_class_names, evaluate_adapter
+
+        if data is None:
+            raise LofopError("evaluate() needs data= (a Dataset, hub name or data: YAML)")
+        if not isinstance(data, Dataset):
+            from lofop.sdk import _load_split
+
+            data = _load_split(data, split)
+        self._set_text_prompts(dataset_class_names(data))
+        return evaluate_adapter(self, data, conf=conf, verbose=verbose)
+
+    def train(self, data: Any = None, **kwargs: Any) -> Any:
+        raise LofopError(
+            f"{self.label} runs zero-shot from text prompts; LOFOP does not fine-tune it. "
+            "Name the classes with predict(..., text_prompts=[...]), or train a LOFOP "
+            "detector (LOFOP('lofop-s'), LOFOP('lf-backv3-t')) on your data",
+        )
+
+    def export(self, path: str | Path | None = None, **kwargs: Any) -> Path:
+        raise LofopError(
+            f"{self.label} takes text as well as pixels, so it has no fixed-class "
+            "export graph; run it with LOFOP(...) in Python. To deploy, train a LOFOP "
+            "detector on the classes and export that",
+        )
+
+    def summary(self) -> str:
+        parameters = sum(p.numel() for p in self.hf_model.parameters())
+        prompts = ", ".join(self.class_names) if self.class_names else "none yet"
+        text = (f"{self.name} ({self.label}, transformers {type(self.hf_model).__name__}): "
+                f"{parameters:,} parameters, open-vocabulary (prompts: {prompts}), "
+                f"licence {self.spec.license}")
+        print(text)
+        return text
+
+
+def _prompt_phrases(prompts: Any) -> list[str]:
+    """``prompts`` as a list of distinct phrases.
+
+    A string holds one phrase, or several separated by ``"."``
+    (``"helmet. safety vest"``); a list holds one phrase per item.
+    """
+    items = prompts.split(".") if isinstance(prompts, str) else list(prompts)
+    phrases: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise LofopError("text_prompts takes strings", context={"got": repr(item)})
+        phrase = " ".join(item.replace(".", " ").split())
+        if phrase and phrase not in phrases:
+            phrases.append(phrase)
+    if not phrases:
+        raise LofopError("text_prompts is empty: name at least one thing to detect")
+    return phrases

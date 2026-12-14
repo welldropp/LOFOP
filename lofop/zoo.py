@@ -12,10 +12,17 @@ Two families live behind one entry point:
   (also spelled ``lfdetr-n`` or ``LF-DETR-n``): LOFOP's own NMS-free
   transformer detectors, and their segmentation variants ``lf-detr-seg``
   (``lf-detr-n-seg``), ``lf-detr-s-seg`` and ``lf-detr-ex-seg``.
+* **LF-BACKV3 native** -- ``lf-backv3-t`` (DINOv3 ConvNeXt-Tiny) and
+  ``lf-backv3-s`` (DINOv3 ViT-S/16): LOFOP detectors on Meta's DINOv3
+  backbones. Built with DINOv3: the weights are under the DINOv3 License,
+  not Apache-2.0, and are downloaded from the Hugging Face Hub on use.
 * **Apache-2.0 DETR adapters** -- RT-DETR (``rtdetr-l``, ``rtdetr-x``,
   ``rtdetr-v2-s|m|l``), D-FINE (``dfine-n|s|m|l|x``) and DEIMv2
   (``deim-n``) through ``transformers``, and RF-DETR
   (``rfdetr-nano|small|medium|large``, ``rfdetr-seg-*``) through ``rfdetr``.
+* **Open-vocabulary adapter** -- Grounding DINO (``grounding-dino-tiny``,
+  ``grounding-dino-base``, Apache-2.0) through ``transformers``: detects
+  whatever ``predict(..., text_prompts=[...])`` names.
 
 This module only maps names; it imports nothing heavy, so name checks --
 including the licence guardrail that refuses non-Apache RF-DETR models --
@@ -53,6 +60,7 @@ NATIVE_MODELS: dict[str, str] = {
     "lofop-n-seg-v1": "n-seg-v1", "lofop-s-seg-v1": "s-seg-v1",
     "lofop-ex-seg-v1": "ex-seg-v1", "lofop-n-pose-v1": "n-pose-v1",
     "lofop-s-pose-v1": "s-pose-v1", "lofop-ex-pose-v1": "ex-pose-v1",
+    "lf-backv3-t": "lf-backv3-t", "lf-backv3-s": "lf-backv3-s",
 }
 
 # Short forms that are not simply a canonical name minus "lofop-".
@@ -62,6 +70,8 @@ _SHORT_ALIASES = {
     "lfdetr-n": "lf-detr-n", "lfdetr-s": "lf-detr-s", "lfdetr-ex": "lf-detr-ex",
     "lfdetr-seg": "lf-detr-n-seg", "lfdetr-n-seg": "lf-detr-n-seg",
     "lfdetr-s-seg": "lf-detr-s-seg", "lfdetr-ex-seg": "lf-detr-ex-seg",
+    "lfbackv3-t": "lf-backv3-t", "lfbackv3-s": "lf-backv3-s",
+    "lf-backv3-tiny": "lf-backv3-t", "lf-backv3-small": "lf-backv3-s",
 }
 
 _CHECKPOINT_SUFFIXES = (".pt", ".pth")
@@ -74,11 +84,12 @@ class AdapterSpec:
 
     Attributes:
         name: The name ``LOFOP(...)`` takes.
-        family: ``"rtdetr"``, ``"dfine"``, ``"deim"`` (transformers) or
-            ``"rfdetr"`` (rfdetr).
+        family: ``"rtdetr"``, ``"dfine"``, ``"deim"``, ``"grounding-dino"``
+            (transformers) or ``"rfdetr"`` (rfdetr).
         source: Hugging Face hub id (transformers families) or ``rfdetr``
             class name.
-        task: ``"detect"`` or ``"segment"``.
+        task: ``"detect"``, ``"segment"`` or ``"open-vocab"`` (detects
+            the classes named by text prompts).
         license: Licence of the code and weights.
     """
 
@@ -123,6 +134,11 @@ ADAPTER_MODELS: dict[str, AdapterSpec] = _specs(
     AdapterSpec("dfine-x", "dfine", "ustc-community/dfine-xlarge-coco"),
     # DEIMv2 sizes built on the HGNetv2 backbone (Apache-2.0 code and weights).
     AdapterSpec("deim-n", "deim", "Intellindust/DEIMv2_HGNetv2_N_COCO"),
+    # Open-vocabulary detection from text prompts (Apache-2.0 code and weights).
+    AdapterSpec("grounding-dino-tiny", "grounding-dino", "IDEA-Research/grounding-dino-tiny",
+                task="open-vocab"),
+    AdapterSpec("grounding-dino-base", "grounding-dino", "IDEA-Research/grounding-dino-base",
+                task="open-vocab"),
 )
 
 # Alternative spellings of adapter names.
@@ -132,6 +148,8 @@ _ADAPTER_ALIASES = {
     "deimv2-n": "deim-n", "deim-v2-n": "deim-n", "deim-nano": "deim-n",
     "deimv2-nano": "deim-n",
     "rfdetr-seg-xl": "rfdetr-seg-xlarge", "rfdetr-seg-2xl": "rfdetr-seg-2xlarge",
+    "grounding-dino-t": "grounding-dino-tiny", "grounding-dino-b": "grounding-dino-base",
+    "groundingdino-tiny": "grounding-dino-tiny", "groundingdino-base": "grounding-dino-base",
 }
 
 # Models deliberately not offered, with the reason shown to the user.
@@ -142,9 +160,10 @@ _PLUS_REASON = (
 )
 _DINOV3_REASON = (
     "is a DEIMv2 size built on a DINOv3-derived backbone, whose weights are "
-    "covered by Meta's DINOv3 License rather than Apache-2.0. LOFOP offers only "
-    "the HGNetv2-based DEIMv2 sizes (deim-n) so that everything LOFOP(...) loads "
-    "stays Apache-2.0 and safe for commercial use"
+    "covered by Meta's DINOv3 License rather than Apache-2.0. LOFOP's adapters "
+    "offer only the HGNetv2-based DEIMv2 sizes (deim-n), so every third-party "
+    "detector LOFOP(...) loads stays Apache-2.0; LOFOP's own DINOv3 models are "
+    "the explicitly labelled LF-BACKV3 family (lf-backv3-t, lf-backv3-s)"
 )
 EXCLUDED_MODELS: dict[str, str] = {
     **{name: _PLUS_REASON for name in (
@@ -162,7 +181,10 @@ EXCLUDED_RFDETR_CLASSES = frozenset(
     {"RFDETRAtto", "RFDETRFemto", "RFDETRPico", "RFDETRXLarge", "RFDETR2XLarge"}
 )
 
-_ADAPTER_PREFIXES = ("rtdetr", "rt-detr", "rfdetr", "rf-detr", "dfine", "d-fine", "deim")
+_ADAPTER_PREFIXES = (
+    "rtdetr", "rt-detr", "rfdetr", "rf-detr", "dfine", "d-fine", "deim",
+    "grounding-dino", "groundingdino",
+)
 
 
 def _normalize(name: str) -> str:
@@ -222,7 +244,8 @@ def adapter_spec(name: str) -> AdapterSpec:
     key = _normalize(name).replace("rt-detr", "rtdetr").replace("rf-detr", "rfdetr")
     key = key.replace("rtdetrv2", "rtdetr-v2").replace("d-fine", "dfine")
     key = _ADAPTER_ALIASES.get(key, key)
-    family = next((f for f in ("rfdetr", "dfine", "deim") if key.startswith(f)), "rtdetr")
+    families = ("rfdetr", "dfine", "deim", "grounding-dino")
+    family = next((f for f in families if key.startswith(f)), "rtdetr")
     if key in EXCLUDED_MODELS:
         raise ModelError(
             f"{name!r} {EXCLUDED_MODELS[key]}",
@@ -241,15 +264,17 @@ def _names(family: str) -> list[str]:
 
 def list_models() -> dict[str, list[str]]:
     """Every model name ``LOFOP(...)`` accepts, by family."""
-    native = [n for n in NATIVE_MODELS if not n.startswith("lf-detr")]
+    native = [n for n in NATIVE_MODELS if not n.startswith(("lf-detr", "lf-backv3"))]
     return {
         "lofop": [n for n in native if "-v1" not in n],
         "lf-detr": [n for n in NATIVE_MODELS if n.startswith("lf-detr")],
+        "lf-backv3": [n for n in NATIVE_MODELS if n.startswith("lf-backv3")],
         "lofop-v1": [n for n in native if "-v1" in n],
         "rtdetr": _names("rtdetr"),
         "rfdetr": _names("rfdetr"),
         "dfine": _names("dfine"),
         "deim": _names("deim"),
+        "grounding-dino": _names("grounding-dino"),
         "ocr": _ocr_names(),
     }
 
