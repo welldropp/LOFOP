@@ -19,7 +19,7 @@ modern computer-vision engineering practices while remaining self-contained.
 > DEIMv2 adapters, OCR (native lofop-ocr + PP-OCR / docTR / TrOCR adapters),
 > verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
-> 1,379 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> 1,380 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
@@ -605,7 +605,7 @@ docker/          # CPU, CUDA, and ONNX Runtime images
 docs/            # architecture, per-module references, LOFOP-Detect design doc, audits/
 benchmarks/      # reusable performance measurement scripts
 examples/        # end-to-end runnable demos
-tests/           # pytest suite mirroring the package layout (1,379 tests)
+tests/           # pytest suite mirroring the package layout (1,380 tests)
 ```
 
 ## Development

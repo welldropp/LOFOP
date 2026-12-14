@@ -464,9 +464,9 @@ class RTDETRModel(DetrModel):
         if cfg.image_size != self.image_size:
             raise LofopError(f"{self.label} exports at the resolution it was trained for",
                              context={"image_size": self.image_size, "got": cfg.image_size})
-        module = self.export_module()
         self.hf_model.cpu().float()
         try:
+            module = self.export_module()
             return exporter.export(
                 module, target, cfg, class_names=list(self.class_names),
                 image_size=self.image_size, version=__version__, lofop_version=__version__,
@@ -532,6 +532,9 @@ def _rtdetr_export_module(adapter: RTDETRModel) -> Any:
             std = adapter.std or (1.0, 1.0, 1.0)
             self.register_buffer("mean", torch.tensor(mean).view(1, 3, 1, 1), persistent=False)
             self.register_buffer("std", torch.tensor(std).view(1, 3, 1, 1), persistent=False)
+            self._embeddings = _fixed_position_embeddings(self.model, adapter.image_size)
+            for index, (_, embedding) in enumerate(self._embeddings):
+                self.register_buffer(f"position_{index}", embedding, persistent=False)
 
         def contract(self) -> dict[str, Any]:
             return {
@@ -540,10 +543,53 @@ def _rtdetr_export_module(adapter: RTDETRModel) -> Any:
             }
 
         def forward(self, images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-            output = self.model(pixel_values=(images - self.mean) / self.std)
+            # The graph's spatial size is fixed, so each sine position
+            # embedding is a constant: the graph carries it as a float32
+            # tensor instead of the float64 arithmetic transformers computes
+            # it with, which ONNX Runtime before 1.24 cannot run (Cos, Sin).
+            originals = []
+            for index, (module, _) in enumerate(self._embeddings):
+                constant = getattr(self, f"position_{index}")
+                originals.append((module, module.__dict__.get("forward")))
+                module.forward = lambda *args, constant=constant, **kwargs: constant
+            try:
+                output = self.model(pixel_values=(images - self.mean) / self.std)
+            finally:
+                for module, original in originals:
+                    if original is None:
+                        del module.forward
+                    else:
+                        module.forward = original
             return output.pred_boxes, adapter._probabilities(output.logits)
 
     return RTDETRExportModule().eval()
+
+
+def _fixed_position_embeddings(model: Any, image_size: int) -> list[tuple[Any, Any]]:
+    """Each sine position-embedding module of ``model`` with its output at
+    ``image_size``, as float32: one eager pass on a blank image records them."""
+    import torch
+
+    modules = [m for m in model.modules()
+               if type(m).__name__.endswith("SinePositionEmbedding")]
+    if not modules:
+        return []
+    recorded: dict[int, Any] = {}
+    hooks = [m.register_forward_hook(
+        lambda module, args, output: recorded.setdefault(id(module), output))
+        for m in modules]
+    parameter = next(model.parameters())
+    was_training = model.training
+    try:
+        model.eval()
+        with torch.no_grad():
+            model(pixel_values=torch.zeros(1, 3, image_size, image_size,
+                                           device=parameter.device, dtype=parameter.dtype))
+    finally:
+        model.train(was_training)
+        for hook in hooks:
+            hook.remove()
+    return [(m, recorded[id(m)].detach().float().cpu()) for m in modules if id(m) in recorded]
 
 
 # rfdetr format names for LOFOP's.

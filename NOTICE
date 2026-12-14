@@ -45,6 +45,7 @@ optional extras installed by the user, and remain under their own licences:
   PyTorch         BSD-3-Clause          (extra: models)
   numpy           BSD-3-Clause          (extras: tracking, supervision)
   onnx            Apache-2.0            (extra: deploy)
+  onnxscript      MIT
   onnxruntime     MIT                   (extra: deploy)
   tensorboard     Apache-2.0            (extra: tensorboard)
   TensorRT        NVIDIA proprietary    (extra: tensorrt)

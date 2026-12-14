@@ -115,6 +115,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `nn.Module`s open a `Detector`); `.onnx` files open the torch-free
   `OnnxModel`. Documented and tested.
 
+### Fixed
+- ONNX export verification compares values above 1 relatively
+  (`lofop.deploy.onnx_export.scaled_difference`), so pixel boxes are held to
+  float32 precision at their size; scores and probabilities are compared
+  absolutely as before. A one-rounding-step difference at about 1,000 px
+  (1.2e-4) failed the 1e-4 check on some CPUs. TorchScript verification uses
+  the same measure.
+- D-FINE and DEIMv2 ONNX graphs carry their sine position embeddings as
+  float32 constants instead of transformers' float64 arithmetic, which ONNX
+  Runtime before 1.24 cannot run (`Cos`, `Sin`); exports run on Python 3.10.
+- `onnxscript` is a dependency, so exports use PyTorch's `torch.export`-based
+  ONNX exporter as documented instead of always falling back to the legacy
+  one.
+
 ## [1.3.1] - 2026-12-13
 
 ### Added
