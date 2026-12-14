@@ -1,0 +1,16 @@
+# LOFOP-OCR small: RidgeNetV2 + DB text detector + CTC line recognizer.
+# More accurate; the recognizer reads 48-pixel lines.
+model:
+  type: model/LofopOCR
+  fpn_width: 128
+  image_size: 960
+  max_line_width: 480
+  backbone:
+    type: backbone/RidgeNetV2
+    base_width: 48
+    depths: [1, 2, 3, 1]
+  recognizer:
+    widths: [48, 96, 160, 256]
+    depths: [2, 3, 3]
+    mixer_layers: 3
+    height: 48

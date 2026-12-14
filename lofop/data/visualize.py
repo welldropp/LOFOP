@@ -43,6 +43,7 @@ def draw_boxes(
     class_names: Sequence[str] | None = None,
     width: int = 3,
     show_labels: bool = True,
+    captions: Sequence[str | None] | None = None,
 ) -> Image.Image:
     """Return a copy of ``image`` with ``boxes`` drawn on it.
 
@@ -57,6 +58,8 @@ def draw_boxes(
         show_labels: Put the class name in the caption. With it off, the
             caption is the score alone (or absent when ``scores`` is None);
             boxes keep their class colors either way.
+        captions: Optional text per box (OCR transcriptions) shown in place
+            of the class name; the score is appended when given.
     """
     canvas = image.convert("RGB").copy()
     draw = ImageDraw.Draw(canvas)
@@ -67,7 +70,10 @@ def draw_boxes(
         x1, y1, x2, y2 = (float(v) for v in box)
         draw.rectangle((x1, y1, x2, y2), outline=color, width=width)
         score = scores[i] if scores is not None else None
-        if show_labels:
+        text = captions[i] if captions is not None and i < len(captions) else None
+        if show_labels and text is not None:
+            caption = f"{text} {score:.2f}" if score is not None else str(text)
+        elif show_labels:
             caption = _caption(label, score, class_names)
         else:
             caption = f"{score:.2f}" if score is not None else ""

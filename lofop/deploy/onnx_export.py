@@ -20,6 +20,10 @@ masks and skeletons for the detections NMS keeps (see
 :mod:`lofop.runtime.detector`). NMS-free models (LF-DETR, ``lofop-q-*``) export through
 :class:`QueryExportWrapper`: the same ``(boxes, scores)`` pair, one row per
 query slot, marked ``output_format: query`` so runtimes skip suppression.
+NMS-free CNN detectors (``lofop-n/s/m/ex``, ``lofop-mb-n/s``: an
+:class:`~lofop.models.ApexHead` with ``nms_free=True``) export their one-to-one
+branch through :class:`DenseExportWrapper`, also marked ``output_format:
+query``: every location is a slot, ranked and capped with no suppression.
 Every file records its contract -- task,
 output layout, preprocessing -- as ``lofop.*`` metadata, so a runtime never
 has to guess how to read it.
@@ -109,11 +113,21 @@ class DenseExportWrapper(ExportModule):
     Pose models (:class:`~lofop.models.LofopPose`) add
         keypoints: (B, N, K, 3) ``(x, y, visibility probability)`` per
         location, in input pixels.
+
+    A detector decoding its NMS-free head's one-to-one branch
+    (``model.nms_free``) exports that branch alone, with the same two
+    outputs; its contract says ``output_format: query`` (and ``nms_free:
+    true``), so ``lofop.runtime`` and the C++ SDK (``Decoding::Auto``) take
+    each location's best class, keep scores at or above the threshold, sort
+    and cap them -- with no NMS, exactly as ``LofopDetect.predict`` decodes.
+    Otherwise (``nms_mode="greedy"`` on such a model) the one-to-many
+    branch is exported as a dense graph, for NMS.
     """
 
     def __init__(self, model: LofopDetect) -> None:
         super().__init__()
         self.model = model
+        self.one_to_one = bool(getattr(model, "nms_free", False))
         self.task = (
             "segment" if hasattr(model, "mask_head")
             else "pose" if hasattr(model, "keypoint_head") else "detect"
@@ -135,6 +149,12 @@ class DenseExportWrapper(ExportModule):
             "task": self.task, "output_format": "dense",
             "preprocess": {"resize": "letterbox"},
         }
+        if self.one_to_one:
+            contract.update({
+                "output_format": "query", "nms_free": True,
+                "box_format": "xyxy", "box_units": "pixels", "score_kind": "probabilities",
+                "max_detections": int(self.model.max_detections),
+            })
         if self.task == "segment":
             contract["mask_threshold"] = float(self.model.mask_threshold)
         if self.task == "pose":
@@ -143,7 +163,11 @@ class DenseExportWrapper(ExportModule):
 
     def forward(self, images: Tensor) -> tuple[Tensor, ...]:
         features = self.model._features(images)
-        cls_out, box_out, quality_out = self.model.head(features)
+        if self.model.head.nms_free:
+            cls_out, box_out, quality_out = self.model.head(
+                features, branch="one_to_one" if self.one_to_one else "one_to_many")
+        else:
+            cls_out, box_out, quality_out = self.model.head(features)
         points, strides = self.model.head.level_points(cls_out)
         cls, box, quality = self.model._flatten(cls_out, box_out, quality_out)
         scores = (cls.sigmoid() * quality.sigmoid().unsqueeze(-1)).sqrt()
@@ -282,8 +306,9 @@ class QueryExportWrapper(ExportModule):
 def as_export_module(model: Any) -> ExportModule:
     """The :class:`ExportModule` that exports ``model``.
 
-    Dense LOFOP models are wrapped in :class:`DenseExportWrapper`, NMS-free
-    ones (LF-DETR, ``lofop-q-*``) in :class:`QueryExportWrapper`; an
+    Dense LOFOP models -- NMS-free CNN detectors included, which export
+    their one-to-one branch -- are wrapped in :class:`DenseExportWrapper`,
+    query models (LF-DETR, ``lofop-q-*``) in :class:`QueryExportWrapper`; an
     :class:`ExportModule` (as the RT-DETR adapter builds) is used as is.
 
     A model with unmerged :class:`~lofop.models.blocks.RepConv` branches is

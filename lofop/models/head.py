@@ -13,10 +13,20 @@ Distances come in one of two forms:
   units per side; the distance is its expectation. The logits are returned
   too, for the Distribution Focal Loss.
 
-Design rationale: docs/lofop-detect.md section 2.3.
+With ``nms_free=True`` the head carries a second, *one-to-one* branch of the
+same shape beside its own (*one-to-many*) towers -- consistent dual
+assignment. In training both run: the one-to-many branch learns from several
+positives per object (rich gradients for the shared backbone and neck), the
+one-to-one branch from exactly one, so it learns to fire once per object. At
+inference only the one-to-one branch runs and its top-scoring locations are
+the detections, with no Non-Maximum Suppression.
+
+Design rationale: docs/lofop-detect.md sections 2.3 and 2.7.
 """
 
 from __future__ import annotations
+
+from collections.abc import Iterator
 
 import torch
 import torch.nn.functional as F
@@ -24,6 +34,9 @@ from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
 from lofop.registries import HEADS
+
+#: The prediction branches of an :class:`ApexHead`.
+BRANCHES = ("one_to_many", "one_to_one")
 
 
 def _group_count(width: int) -> int:
@@ -44,16 +57,29 @@ def _tower(in_width: int, width: int, num_convs: int) -> nn.Sequential:
     return nn.Sequential(*layers)
 
 
+def _init_prediction_biases(cls_pred: nn.Conv2d, quality_pred: nn.Conv2d) -> None:
+    # Focal-loss convention: bias classification logits so initial
+    # foreground probability is ~1%, keeping early loss finite and stable.
+    nn.init.constant_(cls_pred.bias, -4.595)
+    # Quality is supervised toward 0 on the (dominant) background, so
+    # start it low too; -2.0 (sigmoid ~0.12) balances easy background
+    # against positives whose IoU targets sit well above zero.
+    nn.init.constant_(quality_pred.bias, -2.0)
+
+
 class HeadOutputs(tuple):
     """``(cls_out, box_out, quality_out)``, each a list with one map per level.
 
     Unpacks like the plain 3-tuple older code expects. Heads with a
     distribution regression (``reg_max > 0``) also set ``box_logits``: one
     (B, 4 * (reg_max + 1), H, W) map per level, for the Distribution Focal
-    Loss; otherwise it is ``None``.
+    Loss; otherwise it is ``None``. An NMS-free head in training mode also
+    sets ``one_to_one``: the one-to-one branch's own :class:`HeadOutputs`;
+    otherwise it is ``None``.
     """
 
     box_logits: list[Tensor] | None
+    one_to_one: HeadOutputs | None
 
     def __new__(
         cls,
@@ -61,10 +87,45 @@ class HeadOutputs(tuple):
         box_out: list[Tensor],
         quality_out: list[Tensor],
         box_logits: list[Tensor] | None = None,
+        one_to_one: HeadOutputs | None = None,
     ) -> HeadOutputs:
         outputs = super().__new__(cls, (cls_out, box_out, quality_out))
         outputs.box_logits = box_logits
+        outputs.one_to_one = one_to_one
         return outputs
+
+
+class OneToOneBranch(nn.Module):
+    """The one-to-one branch of an NMS-free :class:`ApexHead`.
+
+    Its own classification and regression towers and output convolutions,
+    shaped exactly like the head's one-to-many ones, so the two branches
+    read the same features and differ only in how they were supervised.
+    """
+
+    def __init__(
+        self,
+        num_classes: int,
+        width: int,
+        cls_width: int,
+        reg_width: int,
+        num_convs: int,
+        reg_max: int,
+        levels: int,
+    ) -> None:
+        super().__init__()
+        self.cls_tower = _tower(width, cls_width, num_convs)
+        self.reg_tower = _tower(width, reg_width, num_convs)
+        cls_in = cls_width if num_convs else width
+        reg_in = reg_width if num_convs else width
+        self.cls_pred = nn.Conv2d(cls_in, num_classes, 3, padding=1)
+        self.box_pred = nn.Conv2d(reg_in, 4 * (reg_max + 1) if reg_max else 4, 3, padding=1)
+        self.quality_pred = nn.Conv2d(reg_in, 1, 3, padding=1)
+        if reg_max:
+            self.register_parameter("scales", None)
+        else:
+            self.scales = nn.Parameter(torch.ones(levels))
+        _init_prediction_biases(self.cls_pred, self.quality_pred)
 
 
 @HEADS.register()
@@ -81,11 +142,18 @@ class ApexHead(nn.Module):
             side covers ``0..reg_max`` strides.
         cls_width: Width of the classification tower (default ``width``).
         reg_width: Width of the regression tower (default ``width``).
+        nms_free: Add the one-to-one branch (consistent dual assignment):
+            trained beside the one-to-many towers, it alone runs at
+            inference, one location per object, so no NMS is needed. The
+            ``lofop-n/s/m/ex`` and ``lofop-mb-n/s`` configs turn it on;
+            ``False`` (the default here) keeps the single-branch head that
+            the ``-v1``, segmentation and pose configs -- and checkpoints
+            saved before the CNN detectors became NMS-free -- use.
 
     Forward takes ``[P3, P4, P5]`` and returns :class:`HeadOutputs`: class
     logits (B, C, H, W), box distances (B, 4, H, W) in pixels, and quality
     logits (B, 1, H, W) per level, plus distribution logits when
-    ``reg_max > 0``.
+    ``reg_max > 0``. Which branch produces them: see :meth:`forward`.
     """
 
     def __init__(
@@ -97,6 +165,7 @@ class ApexHead(nn.Module):
         reg_max: int = 0,
         cls_width: int | None = None,
         reg_width: int | None = None,
+        nms_free: bool = False,
     ) -> None:
         super().__init__()
         if num_classes < 1:
@@ -106,6 +175,7 @@ class ApexHead(nn.Module):
         self.num_classes = num_classes
         self.strides = tuple(strides)
         self.reg_max = reg_max
+        self.nms_free = bool(nms_free)
         cls_width = cls_width or width
         reg_width = reg_width or width
         self.cls_tower = _tower(width, cls_width, num_convs)
@@ -124,34 +194,89 @@ class ApexHead(nn.Module):
             self.register_parameter("scales", None)
         else:
             self.scales = nn.Parameter(torch.ones(len(self.strides)))
-        # Focal-loss convention: bias classification logits so initial
-        # foreground probability is ~1%, keeping early loss finite and stable.
-        nn.init.constant_(self.cls_pred.bias, -4.595)
-        # Quality is supervised toward 0 on the (dominant) background, so
-        # start it low too; -2.0 (sigmoid ~0.12) balances easy background
-        # against positives whose IoU targets sit well above zero.
-        nn.init.constant_(self.quality_pred.bias, -2.0)
+        _init_prediction_biases(self.cls_pred, self.quality_pred)
+        if self.nms_free:
+            self.one_to_one = OneToOneBranch(
+                num_classes, width, cls_width, reg_width, num_convs, reg_max,
+                len(self.strides),
+            )
 
-    def forward(self, features: list[Tensor]) -> HeadOutputs:
+    def forward(self, features: list[Tensor], branch: str | None = None) -> HeadOutputs:
+        """Predict on ``[P3, P4, P5]``.
+
+        Args:
+            features: One map per pyramid level, fine to coarse.
+            branch: ``"one_to_many"`` or ``"one_to_one"`` runs that branch
+                alone; ``"both"`` (NMS-free heads) runs both -- the
+                one-to-many outputs, with the one-to-one outputs as their
+                ``one_to_one`` attribute, as training needs them. ``None``
+                (the default) picks by mode: ``"both"`` for an NMS-free head
+                in training, its one-to-one branch alone in eval mode. A
+                head without the one-to-one branch always runs its one
+                branch.
+        """
         if len(features) != len(self.strides):
             raise ModelError(
                 "Feature count does not match configured strides",
                 context={"features": len(features), "strides": list(self.strides)},
             )
+        if branch is None:
+            branch = (("both" if self.training else "one_to_one") if self.nms_free
+                      else "one_to_many")
+        if branch == "both" and self.nms_free:
+            outputs = self._run(features, self)
+            # The one-to-one branch learns on detached features: the
+            # one-to-many branch's dense supervision alone shapes the shared
+            # backbone and neck, and the one-to-one branch learns to pick one
+            # location per object from them.
+            outputs.one_to_one = self._run([f.detach() for f in features], self.one_to_one)
+            return outputs
+        if branch not in BRANCHES and branch != "both":
+            raise ModelError("Unknown head branch",
+                             context={"got": branch, "known": [*BRANCHES, "both"]})
+        if branch in ("one_to_one", "both") and not self.nms_free:
+            raise ModelError(
+                "This head has no one-to-one branch; build it with nms_free=True",
+                context={"branch": branch},
+            )
+        return self._run(features, self.one_to_one if branch == "one_to_one" else self)
+
+    def _run(self, features: list[Tensor], part: nn.Module) -> HeadOutputs:
+        """One branch's outputs; ``part`` is this head or its one-to-one branch."""
         cls_out, box_out, quality_out, logits_out = [], [], [], []
         for level, feature in enumerate(features):
-            cls_feat = self.cls_tower(feature)
-            reg_feat = self.reg_tower(feature)
-            cls_out.append(self.cls_pred(cls_feat))
-            raw = self.box_pred(reg_feat)
+            cls_feat = part.cls_tower(feature)
+            reg_feat = part.reg_tower(feature)
+            cls_out.append(part.cls_pred(cls_feat))
+            raw = part.box_pred(reg_feat)
             if self.reg_max:
                 logits_out.append(raw)
                 distances = self.expected_distance(raw)
             else:
-                distances = F.softplus(raw) * self.scales[level]
+                distances = F.softplus(raw) * part.scales[level]
             box_out.append(distances * self.strides[level])
-            quality_out.append(self.quality_pred(reg_feat))
+            quality_out.append(part.quality_pred(reg_feat))
         return HeadOutputs(cls_out, box_out, quality_out, logits_out if self.reg_max else None)
+
+    def branch_parameters(self, branch: str) -> Iterator[nn.Parameter]:
+        """The parameters only ``branch`` uses.
+
+        ``"one_to_many"`` is the head's own towers and output convolutions,
+        ``"one_to_one"`` the :class:`OneToOneBranch` (none without it). An
+        NMS-free model deploys only its one-to-one branch, so its
+        inference-time parameter count leaves the one-to-many ones out.
+        """
+        if branch not in BRANCHES:
+            raise ModelError("Unknown head branch", context={"got": branch, "known": BRANCHES})
+        if branch == "one_to_one":
+            if self.nms_free:
+                yield from self.one_to_one.parameters()
+            return
+        for module in (self.cls_tower, self.reg_tower, self.cls_pred, self.box_pred,
+                       self.quality_pred):
+            yield from module.parameters()
+        if self.scales is not None:
+            yield self.scales
 
     def expected_distance(self, logits: Tensor) -> Tensor:
         """(B, 4 * (reg_max + 1), H, W) logits -> (B, 4, H, W) distances in strides.

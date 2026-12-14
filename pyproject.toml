@@ -61,6 +61,18 @@ dev = [
 rich = [
     "rich>=13.0",
 ]
+# RF-DETR fine-tuning: LOFOP("rfdetr-small").train(...) runs rfdetr's trainer.
+detr-train = [
+    "rfdetr[train]>=1.4,<2",
+]
+# OCR model adapters: LOFOP("rapidocr") / LOFOP("ppocr-v4") (torch-free,
+# Apache-2.0) and LOFOP("doctr-mobile") / LOFOP("doctr-resnet50") (Apache-2.0).
+# LOFOP("trocr-small") uses transformers (MIT); the native lofop-ocr-* models
+# need no extra.
+ocr = [
+    "rapidocr-onnxruntime>=1.3",
+    "python-doctr>=0.8",
+]
 # Edge deployment toolchains, one extra per target plus `edge` for all.
 tensorrt = [
     "tensorrt>=8.6; platform_system != 'Darwin'",
@@ -113,6 +125,7 @@ include = ["lofop*"]
 [tool.setuptools.package-data]
 lofop = [
     "csrc/*.cpp", "csrc/*.cu", "configs/lofop-detect/*.yaml", "configs/data/*.yaml",
+    "configs/ocr/*.yaml",
     "configs/weights.json",
 ]
 
