@@ -81,3 +81,43 @@ def test_write_and_check(zoo, tmp_path, capsys):
 def test_docs_embed_an_up_to_date_table(zoo):
     """README.md and SDK_BOOK.md carry exactly what the script generates now."""
     assert zoo.main(["--write", "README.md", "SDK_BOOK.md", "--check"]) == 0
+
+
+def test_core_lineup_is_the_four_edge_models_plus_native_ocr(zoo):
+    assert zoo.CORE_MODELS == ("lofop-n", "lofop-s", "lofop-seg", "lf-detr-n")
+    assert zoo.LINEUPS["core"] == (*zoo.CORE_MODELS, "lofop-ocr-n", "lofop-ocr-s")
+    assert zoo.LINEUPS["all"] is None
+    native = {name for name, _ in zoo.NATIVE_ROWS}
+    assert set(zoo.LINEUPS["core"]) <= native
+
+
+def test_marker_names_the_lineup(zoo):
+    core = f"x\n<!-- zoo-table:start:core -->\nold\n{zoo.END}\ny\n"
+    assert zoo.lineup_of(core) == "core"
+    assert zoo.lineup_of(f"{zoo.START}\n{zoo.END}") == "all"
+    assert zoo.embed(core, "| new |\n") == (
+        f"x\n<!-- zoo-table:start:core -->\n| new |\n{zoo.END}\ny\n")
+    with pytest.raises(ValueError, match="unknown lineup"):
+        zoo.lineup_of(f"<!-- zoo-table:start:nope -->\n{zoo.END}")
+
+
+def test_core_marker_writes_only_core_rows(zoo, tmp_path, capsys):
+    doc = tmp_path / "doc.md"
+    doc.write_text(f"<!-- zoo-table:start:core -->\n{zoo.END}\n", encoding="utf-8")
+    args = ["--models", "lofop-n", "lofop-mb-n", "--no-adapters", "--write", str(doc)]
+    assert zoo.main(args) == 0
+    text = doc.read_text(encoding="utf-8")
+    assert "**lofop-n**" in text and "lofop-mb-n**" not in text
+    assert "Phase 1 core edge models" in text
+    assert zoo.main([*args, "--check"]) == 0
+    capsys.readouterr()
+
+
+def test_readme_lists_only_the_core_native_models(zoo):
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert zoo.lineup_of(readme) == "core"
+    book = (ROOT / "SDK_BOOK.md").read_text(encoding="utf-8")
+    assert zoo.lineup_of(book) == "all"
+    table = readme.split("<!-- zoo-table:start:core -->", 1)[1].split(zoo.END, 1)[0]
+    bold = {line.split("**")[1] for line in table.splitlines() if line.startswith("| **")}
+    assert bold == set(zoo.LINEUPS["core"])
