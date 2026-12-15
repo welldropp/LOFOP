@@ -257,6 +257,97 @@ class RepConv(nn.Module):
         super()._load_from_state_dict(state_dict, prefix, *args)
 
 
+class LevelConvNormAct(nn.Module):
+    """One convolution shared by every pyramid level, with a batch-norm per level.
+
+    Detection heads run the same weights on P3/P4/P5, whose activation
+    statistics differ; one batch-norm per level keeps each level's running
+    statistics apart (a single shared batch-norm would average them), while
+    the convolution stays shared. :meth:`fuse` folds each level's batch-norm
+    into its own copy of the convolution, so the deployed graph holds plain
+    convolutions only -- no normalization op, nothing for INT8 to trip on.
+
+    Forward takes ``(x, level)``.
+    """
+
+    def __init__(
+        self,
+        in_channels: int,
+        out_channels: int,
+        levels: int,
+        kernel_size: int = 3,
+        groups: int = 1,
+        act: bool | str = True,
+    ) -> None:
+        super().__init__()
+        if levels < 1:
+            raise ValueError("levels must be >= 1")
+        self.levels = levels
+        self.conv: nn.Conv2d | None = nn.Conv2d(
+            in_channels, out_channels, kernel_size, padding=kernel_size // 2,
+            groups=groups, bias=False,
+        )
+        self.norms: nn.ModuleList | None = nn.ModuleList(
+            nn.BatchNorm2d(out_channels) for _ in range(levels))
+        self.level_convs: nn.ModuleList | None = None
+        self.act = make_activation(act)
+
+    @property
+    def fused(self) -> bool:
+        """Whether :meth:`fuse` has folded the batch-norms away."""
+        return self.level_convs is not None
+
+    def forward(self, x: Tensor, level: int) -> Tensor:
+        if self.level_convs is not None:
+            return self.act(self.level_convs[level](x))
+        return self.act(self.norms[level](self.conv(x)))
+
+    def fuse(self) -> bool:
+        """Fold each level's batch-norm into its own convolution; True if anything changed."""
+        if self.fused:
+            return False
+        self.eval()
+        self.level_convs = nn.ModuleList(fuse_conv_bn(self.conv, norm) for norm in self.norms)
+        self.conv = None
+        self.norms = None
+        return True
+
+
+class LevelTower(nn.Module):
+    """A stack of :class:`LevelConvNormAct` layers; forward takes ``(x, level)``.
+
+    ``light=True`` makes every layer depthwise-separable: a 3x3 depthwise
+    convolution then a 1x1 pointwise one, each with per-level batch-norm and
+    activation -- roughly ``9 / out + 1`` times the multiply-adds of a dense
+    3x3 layer (about 1/8 at 64 channels).
+    """
+
+    def __init__(
+        self, in_channels: int, width: int, num_convs: int, levels: int, light: bool = False,
+    ) -> None:
+        super().__init__()
+        layers: list[nn.Module] = []
+        channels = in_channels
+        for _ in range(num_convs):
+            if light:
+                layers.append(LevelConvNormAct(channels, channels, levels, 3, groups=channels))
+                layers.append(LevelConvNormAct(channels, width, levels, 1))
+            else:
+                layers.append(LevelConvNormAct(channels, width, levels, 3))
+            channels = width
+        self.layers = nn.ModuleList(layers)
+
+    def forward(self, x: Tensor, level: int) -> Tensor:
+        for layer in self.layers:
+            x = layer(x, level)
+        return x
+
+
+def run_tower(tower: nn.Module, x: Tensor, level: int) -> Tensor:
+    """Apply a head tower: a :class:`LevelTower` gets the level, anything else just ``x``."""
+    return tower(x, level) if isinstance(tower, LevelTower) else tower(x)
+
+
 def reparameterize(module: nn.Module) -> int:
     """Merge the branches of every :class:`RepConv` inside ``module``, in place.
 
@@ -281,6 +372,8 @@ def is_fused(module: nn.Module) -> bool:
             return False
         if isinstance(child, NeXtBlock) and child.gamma is not None:
             return False
+        if isinstance(child, LevelConvNormAct) and not child.fused:
+            return False
         if isinstance(child, nn.Sequential):
             layers = list(child)
             if any(isinstance(a, nn.Conv2d) and isinstance(b, nn.BatchNorm2d)
@@ -301,6 +394,8 @@ def has_folded(module: nn.Module) -> bool:
         if isinstance(child, RepConv) and child.fused:
             return True
         if isinstance(child, ConvNormAct) and not isinstance(child.norm, nn.BatchNorm2d):
+            return True
+        if isinstance(child, LevelConvNormAct) and child.fused:
             return True
     return False
 

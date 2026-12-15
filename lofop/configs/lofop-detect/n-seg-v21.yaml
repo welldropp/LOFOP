@@ -1,0 +1,20 @@
+# LOFOP-Detect n + instance segmentation, v2.1: NMS-free (opt-in; lofop-seg
+# itself is unchanged and still decodes with NMS).
+# The head is NMS-free (one-to-one branch, as lofop-n), and the StencilHead
+# adds a one-to-one coefficient tower trained on the one-to-one assignment,
+# so inference keeps the one-to-one branch's top locations and reads their
+# masks with no NMS. Head and mask towers use the v2.1 batch-norm options
+# (see n-v21.yaml).
+extends: [n-v21.yaml]
+
+model:
+  type: model/LofopSegment
+  head:
+    nms_free: true
+  mask_head:
+    type: head/StencilHead
+    width: 64
+    num_prototypes: 16
+    norm: bn
+    light: true
+    one_to_one: true

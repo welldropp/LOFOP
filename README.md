@@ -255,7 +255,10 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
 - **LOFOP-Detect** — an original anchor-free detector (RidgeNet backbone, DeltaFusion neck with
   attention only on the cheap stride-32 level, ApexHead with an IoU-quality branch, task-aligned
   label assignment). Phase 1 variants: `lofop-n` 1.8M and `lofop-s` 5.1M params at inference
-  (RidgeNetV2, DeltaFusionV2, CIoU + DFL).
+  (RidgeNetV2, DeltaFusionV2, CIoU + DFL). Opt-in v2.1 variants (`lofop-n-v21`,
+  `lofop-s-v21`, `lofop-seg-v21`, `lf-detr-n-v21`) use fusable batch-norm heads, NMS-free
+  masks and a lighter LF-DETR decoder: 17-38% fewer FLOPs
+  ([SDK Book](SDK_BOOK.md#v21-options-lighter-heads-nms-free-segmentation-faster-lf-detr)).
   **NMS-free**: the head trains a one-to-one branch beside its one-to-many one (consistent
   dual assignment), and inference keeps the one-to-one branch's top-scoring locations with
   no NMS, in PyTorch, `lofop.runtime` and the C++ SDK. `nms_mode="greedy"` decodes the
@@ -264,7 +267,7 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
 - **Instance segmentation** — `lofop-seg`: a prototype-based mask branch (StencilHead, 16
   prototypes) on `lofop-n`; trains from COCO polygons through the same SDK/CLI and attaches
   per-detection masks at inference.
-- **LF-DETR, native NMS-free transformers** — `lf-detr-n`: a hybrid
+- **LF-DETR, native NMS-free transformers** — `lf-detr-n` (also loads as `lf-detr`): a hybrid
   convolution/attention backbone (LumenNet), a transformer encoder neck (LumenEncoder) and
   a decoder with encoder-side query selection (LumenHead), trained with one-to-one
   matching, so inference emits one box per object and runs **no suppression pass at
@@ -489,8 +492,9 @@ model.predict("street.jpg")[0].masks           # (K, H, W) bool
 LOFOP(model.export("lofop-seg.onnx")).predict("street.jpg")     # same masks, no PyTorch
 ```
 
-`lofop-seg` still decodes its masks with class-aware NMS; an NMS-free `lofop-seg` is Phase 1
-work on the roadmap.
+`lofop-seg` still decodes its masks with class-aware NMS. The opt-in `lofop-seg-v21` is
+NMS-free: its one-to-one branch keeps one location per object and reads that object's mask
+coefficients from a tower trained on the same assignment.
 
 **6. Run live video**:
 

@@ -499,6 +499,11 @@ class LumenHead(nn.Module):
         denoising_box_noise: Box noise scale of the denoising queries.
         denoising_label_noise: Probability of a denoising query's class
             being replaced by a random one.
+        cross_attention_levels: Pyramid levels (0 = P3, 1 = P4, 2 = P5) the
+            decoder's cross-attention reads. ``None`` (the default) reads all
+            of them. ``[1, 2]`` (v2.1 option) skips the stride-8 tokens --
+            6,400 of the 8,400 at 640 px -- cutting cross-attention memory
+            traffic about 4x; query selection still ranks every level.
 
     Forward takes ``[P3, P4, P5]`` and returns ``(class_logits, boxes)``:
     ``(B, L + 1, Q, C)`` logits and ``(B, L + 1, Q, 4)`` normalized
@@ -520,8 +525,19 @@ class LumenHead(nn.Module):
         denoising_queries: int = 0,
         denoising_box_noise: float = 1.0,
         denoising_label_noise: float = 0.25,
+        cross_attention_levels: list[int] | tuple[int, ...] | None = None,
     ) -> None:
         super().__init__()
+        if cross_attention_levels is not None:
+            levels = tuple(int(level) for level in cross_attention_levels)
+            if not levels or len(set(levels)) != len(levels) or not set(levels) <= {0, 1, 2}:
+                raise ModelError(
+                    "cross_attention_levels must be distinct levels from 0, 1, 2",
+                    context={"cross_attention_levels": list(cross_attention_levels)})
+            cross_attention_levels = tuple(sorted(levels))
+            if cross_attention_levels == (0, 1, 2):
+                cross_attention_levels = None
+        self.cross_attention_levels = cross_attention_levels
         if num_classes < 1:
             raise ModelError("num_classes must be >= 1", context={"num_classes": num_classes})
         if num_queries < 1:
@@ -598,6 +614,25 @@ class LumenHead(nn.Module):
         anchor_logits = _inverse_sigmoid(torch.cat(anchors, dim=0)).unsqueeze(0)
         return memory, position, anchor_logits
 
+    def _cross_memory(self, features: list[Tensor]) -> tuple[Tensor, Tensor]:
+        """Tokens and positions of the ``cross_attention_levels`` only.
+
+        Built level by level (not sliced out of the full memory), so an
+        exported graph keeps symbolic token counts. ``memory_norm`` is
+        per-token, so these tokens equal the matching full-memory ones.
+        """
+        tokens, positions = [], []
+        for level in self.cross_attention_levels:
+            feature = features[level]
+            height, width = feature.shape[-2:]
+            tokens.append(feature.flatten(2).transpose(1, 2))
+            positions.append(
+                sine_position_2d(height, width, self.width, feature)
+                + self.level_embed[level].unsqueeze(0)
+            )
+        return (self.memory_norm(torch.cat(tokens, dim=1)),
+                torch.cat(positions, dim=0).unsqueeze(0))
+
     def forward(self, features: list[Tensor]) -> tuple[Tensor, Tensor]:
         class_logits, boxes, _, _ = self.decode(features)
         return class_logits, boxes
@@ -664,6 +699,8 @@ class LumenHead(nn.Module):
         class_outputs = [selected_logits]
         box_outputs = [selected_boxes.sigmoid()]
         reference = selected_boxes.detach()
+        if getattr(self, "cross_attention_levels", None) is not None:
+            memory, memory_pos = self._cross_memory(features)
         count, mask = 0, None
         if denoising is not None:
             count, mask = denoising.count, denoising.attention_mask(int(queries.shape[1]))
