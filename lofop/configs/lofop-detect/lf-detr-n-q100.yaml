@@ -1,0 +1,9 @@
+# LF-DETR nano with 100 decoder queries (lf-detr-n uses 300). Fewer queries
+# cut decoder self-attention ~9x and cross-attention ~3x; COCO images rarely
+# hold more than 100 objects. For the query-count ablation.
+extends: [lf-detr-n.yaml]
+
+model:
+  max_detections: 100
+  head:
+    num_queries: 100

@@ -34,6 +34,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `<!-- zoo-table:start:core -->` gets only the Phase 1 core rows (`CORE_MODELS`,
   plus native OCR); the plain marker keeps the full table.
 
+- **v2.1 opt-in variants of the Phase 1 core models.** `lofop-n-v21`, `lofop-s-v21`,
+  `lofop-seg-v21`, `lf-detr-n-v21`, and the query-count variants `lf-detr-n-q150` /
+  `lf-detr-n-q100`. FLOPs at 640 px, attention included: `lofop-n` 8.9 to 7.2 G, `lofop-s`
+  19.8 to 16.4 G, `lofop-seg` 11.3 to 8.5 G, `lf-detr-n` 9.3 to 5.8 G. The v2 models keep
+  their architecture, checkpoint layout and outputs (checked against checkpoints saved
+  before the change).
+- `ApexHead(norm="bn", light_cls=True, o2o_grad_scale=...)`: head towers with shared
+  convolutions and one batch-norm per pyramid level (`LevelConvNormAct`, `LevelTower`),
+  which `fuse()` folds into plain convolutions; a depthwise-separable classification
+  tower; and a scaled, rather than fully detached, one-to-one gradient. `LofopDetect`
+  takes `o2o_weight`.
+- **NMS-free segmentation**: `StencilHead(one_to_one=True)` adds a one-to-one coefficient
+  tower, trained on the one-to-one assignment, so `LofopSegment` with an NMS-free head
+  predicts and exports masks with no NMS. `StencilHead` also takes `norm` and `light`.
+- `LumenHead(cross_attention_levels=[1, 2])`: decoder cross-attention on the P4/P5 tokens
+  only.
+- `lf-detr` loads `lf-detr-n`.
+- `benchmarks/core_sanity.py`: short coco128 convergence check of the core models.
+  `benchmarks/parity_gate.py`: `fuse()`, ONNX Runtime, OpenVINO (f32) and TFLite against
+  PyTorch, as raw output differences and matched detections.
+
 ### Changed
 - **README: Phase 1 lineup.** The README's Model Zoo table and model listings now show
   only the four core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`) and

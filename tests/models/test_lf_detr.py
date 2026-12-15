@@ -264,7 +264,8 @@ class TestSdk:
         from lofop import list_models
 
         assert list_models()["lf-detr"] == [
-            *VARIANTS, "lf-detr-seg", "lf-detr-s-seg", "lf-detr-ex-seg"]
+            *VARIANTS, "lf-detr-seg", "lf-detr-s-seg", "lf-detr-ex-seg",
+            "lf-detr-n-v21", "lf-detr-n-q100", "lf-detr-n-q150"]
         assert not any(n.startswith("lf-detr") for n in list_models()["lofop"])
 
     @staticmethod

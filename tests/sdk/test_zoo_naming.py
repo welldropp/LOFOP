@@ -112,3 +112,14 @@ def test_list_models():
     assert "rtdetr-l" in models["rtdetr"] and "rfdetr-seg-large" in models["rfdetr"]
     assert not any(n in models["rfdetr"] for n in ("rfdetr-pico", "rfdetr-xl", "rfdetr-2xl"))
     assert all("-v1" in n for n in models["lofop-v1"])
+
+
+@pytest.mark.parametrize("alias", ["lf-detr", "LF-DETR", "lfdetr", "lf-detr.pt", "lf-detr.onnx"])
+def test_lf_detr_alias_is_the_nano_model(alias):
+    assert native_variant(alias) == "lf-detr-n"
+
+
+def test_lf_detr_alias_builds_lf_detr_n():
+    alias, canonical = LOFOP("lf-detr").model, LOFOP("lf-detr-n").model
+    assert type(alias).__name__ == "LFDETR"
+    assert alias.state_dict().keys() == canonical.state_dict().keys()

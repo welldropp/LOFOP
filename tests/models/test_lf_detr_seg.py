@@ -59,7 +59,8 @@ class TestModel:
 
     @staticmethod
     def test_names_and_aliases():
-        assert list_models()["lf-detr"][-3:] == list(VARIANTS)
+        names = list_models()["lf-detr"]
+        assert [n for n in names if n.endswith("-seg")] == list(VARIANTS)
         for alias, stem in (("lf-detr-seg", "lf-detr-n-seg"), ("LF-DETR-n-seg", "lf-detr-n-seg"),
                             ("lfdetr-s-seg", "lf-detr-s-seg"), ("lf-detr-ex-seg.pt",
                                                                   "lf-detr-ex-seg")):

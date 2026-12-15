@@ -1,0 +1,11 @@
+# LF-DETR nano, v2.1 decoder options (opt-in; lf-detr-n itself is unchanged):
+# 150 queries, and cross-attention on the P4/P5 tokens only (2,000 of the
+# 8,400 at 640 px). Query selection still ranks every level, so small objects
+# can still seed queries. Benchmark against lf-detr-n before adopting.
+extends: [lf-detr-n.yaml]
+
+model:
+  max_detections: 150
+  head:
+    num_queries: 150
+    cross_attention_levels: [1, 2]
