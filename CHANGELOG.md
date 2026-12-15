@@ -6,6 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Training recipes.** `train(..., recipe="coco")` (from scratch, large data) or
+  `recipe="finetune"` (from trained weights) applies tested settings per model family
+  (`lofop.training.recipes`). CNN detectors get SGD with Nesterov momentum 0.937. Query
+  detectors (`lf-detr-*`, `lofop-q-*`) get AdamW at 2e-4 with the backbone at 0.1x and
+  gradient clipping at 0.1. Both get weight decay on convolution and linear weights only,
+  mosaic, random zoom and shift, mixup and stochastic depth scaled by model size,
+  copy-paste for segmentation, and mosaic and mixup off for the final epochs. Keywords
+  passed to `train()` still win; `recipe_options` replaces single values; checkpoints
+  record the recipe. Without `recipe`, training is unchanged.
+- `Trainer` options `momentum`, `nesterov`, `no_decay_norm_bias`, `backbone_lr_scale`
+  and `clip_grad_norm` (the defaults keep the previous optimizer), and
+  `lofop.training.parameter_groups`.
+- `DetectionTorchDataset` options `affine_scale`, `affine_translate`,
+  `mixup_probability` and `copy_paste_probability` (off by default), with the
+  augmentations `random_affine`, `mixup_targets` and `copy_paste` in
+  `lofop.training.augment`. They carry boxes, masks and keypoints.
+- `lofop.training.attach_drop_path(model, rate)`: stochastic depth on the backbone's
+  residual blocks as removable forward hooks, with no new parameters and no effect at
+  inference or export.
+- `benchmarks/recipe_ablation.py`: trains one model with the plain defaults, the full
+  recipe, and the recipe with one part removed at a time, and reports mAP, precision,
+  recall, latency and training time in one table.
+
+### Fixed
+- The SDK Book said strong augmentation did not support segmentation and pose; it does
+  (masks and keypoints move with their objects).
+
 ## [1.3.2] - 2026-12-14
 
 ### Added
