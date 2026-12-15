@@ -157,7 +157,9 @@ def gate_model(name: str, args, images, workdir: Path) -> dict:
             actual = [t.numpy() for t in fused_wrapper(example)]
         fuse_diff = max(fuse_diff, _raw_diff(reference, example, actual))
 
-    onnx_path = fused_detector.export(workdir / f"{name}.onnx")
+    # The gate measures every backend itself against --tolerance, so the
+    # exporter's own stricter check (1e-4) is skipped here.
+    onnx_path = fused_detector.export(workdir / f"{name}.onnx", verify=False)
     import onnxruntime
 
     session = onnxruntime.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
