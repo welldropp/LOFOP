@@ -1572,7 +1572,79 @@ model:
 
 A checkpoint saved by LOFOP 1.3 or earlier has no one-to-one weights. It still loads,
 with a warning, and decodes its one-to-many branch with NMS as it did; fine-tune it to
-train the one-to-one branch. Segmentation and pose models keep a single branch and NMS.
+train the one-to-one branch. Segmentation and pose models keep a single branch and NMS,
+except the opt-in `lofop-seg-v21` below.
+
+### v2.1 options: lighter heads, NMS-free segmentation, faster LF-DETR
+
+The Phase 1 core models have opt-in v2.1 variants. The v2 models are untouched: same
+architecture, same checkpoint layout, same outputs. Pick a v2.1 variant by name, or set
+its options in your own config:
+
+| v2.1 name | Based on | What changes | Params (M) | FLOPs (G, 640 px) |
+|---|---|---|---|---|
+| `lofop-n-v21` | `lofop-n` | batch-norm head towers, light classification tower | 1.71 (v2 1.81) | 7.2 (v2 8.9) |
+| `lofop-s-v21` | `lofop-s` | as above | 4.98 (v2 5.18) | 16.4 (v2 19.8) |
+| `lofop-seg-v21` | `lofop-seg` | as above, plus **NMS-free** masks | 1.80 (v2 1.97) | 8.5 (v2 11.3) |
+| `lf-detr-n-v21` | `lf-detr-n` | 150 queries, cross-attention on P4/P5 only | 2.23 (same) | 5.8 (v2 9.3) |
+| `lf-detr-n-q150`, `-q100` | `lf-detr-n` | 150 or 100 queries only | 2.23 (same) | 7.6 / 7.0 |
+
+FLOPs here count every operation, attention matrix products included
+(`torch.utils.flop_counter`); parameters are what inference uses. The options:
+
+```yaml
+model:
+  o2o_weight: 1.0             # weight of the one-to-one loss terms (v2: 1.0)
+  head:
+    norm: bn                  # v2: gn
+    light_cls: true           # v2: false
+    o2o_grad_scale: 0.1       # v2: 0.0 (one-to-one branch fully detached)
+  mask_head:                  # segmentation
+    norm: bn
+    light: true
+    one_to_one: true          # NMS-free masks; needs head.nms_free: true
+```
+
+- **`norm: bn`** builds the head towers from `LevelTower`: each convolution is shared by
+  P3, P4 and P5, with one batch-norm per level, so each level keeps its own statistics.
+  `fuse()` folds each level's batch-norm into its own copy of the convolution. The
+  deployed head is then plain convolutions. v2's group-norm cannot be folded, so it stays
+  in the exported graph as extra reduction ops, which are slow on TensorRT and TFLite and
+  awkward to quantize to INT8.
+- **`light_cls: true`** makes the classification tower depthwise-separable (3x3
+  depthwise, then 1x1) with a 1x1 classifier. The regression tower stays dense. Together
+  with `norm: bn` this removes about 45% of the head's compute.
+- **`o2o_grad_scale`** lets that fraction of the one-to-one branch's gradient reach the
+  backbone and neck; the forward pass is unchanged. **`o2o_weight`** scales its loss terms.
+- **NMS-free segmentation.** With an NMS-free head and `mask_head.one_to_one: true`, the
+  StencilHead gets a second coefficient tower trained on the one-to-one assignment
+  (against the shared prototypes, detached). `predict` keeps the one-to-one branch's top
+  locations and reads their masks with no NMS. The ONNX export is a query graph
+  (`nms_free: true`), and `lofop.runtime` builds the masks without PyTorch.
+  `nms_mode="greedy"` still decodes the one-to-many branch and its own coefficients with
+  NMS.
+- **`cross_attention_levels: [1, 2]`** (LF-DETR) makes the decoder's cross-attention read
+  only the P4/P5 tokens: 2,000 of the 8,400 at 640 px. Query selection still ranks every
+  level, so small objects can still seed queries. `num_queries` sets the query count (and
+  `max_detections` must not exceed it).
+
+The v2.1 variants are new architectures: train them from scratch or from a v2
+checkpoint with matching layers. `lf-detr-n-v21` has exactly the parameters of
+`lf-detr-n`, so an `lf-detr-n` checkpoint loads into it directly. Benchmark a v2.1 variant
+against its v2 model on your data before adopting it.
+
+Two scripts check the core models before a long run:
+
+```bash
+# Does training converge? (an overfit check that fits a CPU; use a GPU for real schedules)
+python benchmarks/core_sanity.py --images 16 --epochs 30 --imgsz 320 --device cpu
+# Do fuse(), ONNX Runtime, OpenVINO and TFLite agree with PyTorch?
+python benchmarks/parity_gate.py --weights runs/core_sanity --images 8
+```
+
+`parity_gate.py` compares raw graph outputs and matched detections. It runs OpenVINO at
+f32: OpenVINO's CPU plugin otherwise defaults to bfloat16 on CPUs that support it, which
+is a precision choice, not an export fault.
 
 ### A note on expectations
 

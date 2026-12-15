@@ -8,7 +8,7 @@ Two families live behind one entry point:
   (pose), plus the edge (``lofop-mb-n``, ``lofop-mb-s``), NMS-free
   (``lofop-q-n``, ``lofop-q-s``, ``lofop-mbq-n``) and LOFOP 1.2 (``-v1``)
   variants. The earlier ``lofop-detect-*`` names stay valid aliases.
-* **LF-DETR native** -- ``lf-detr-n``, ``lf-detr-s``, ``lf-detr-ex``
+* **LF-DETR native** -- ``lf-detr-n`` (also ``lf-detr``), ``lf-detr-s``, ``lf-detr-ex``
   (also spelled ``lfdetr-n`` or ``LF-DETR-n``): LOFOP's own NMS-free
   transformer detectors, and their segmentation variants ``lf-detr-seg``
   (``lf-detr-n-seg``), ``lf-detr-s-seg`` and ``lf-detr-ex-seg``.
@@ -61,12 +61,18 @@ NATIVE_MODELS: dict[str, str] = {
     "lofop-ex-seg-v1": "ex-seg-v1", "lofop-n-pose-v1": "n-pose-v1",
     "lofop-s-pose-v1": "s-pose-v1", "lofop-ex-pose-v1": "ex-pose-v1",
     "lf-backv3-t": "lf-backv3-t", "lf-backv3-s": "lf-backv3-s",
+    # v2.1 opt-in variants of the Phase 1 core models (fusable batch-norm
+    # heads, NMS-free segmentation, lighter LF-DETR decoding).
+    "lofop-n-v21": "n-v21", "lofop-s-v21": "s-v21", "lofop-seg-v21": "n-seg-v21",
+    "lf-detr-n-v21": "lf-detr-n-v21",
+    "lf-detr-n-q100": "lf-detr-n-q100", "lf-detr-n-q150": "lf-detr-n-q150",
 }
 
 # Short forms that are not simply a canonical name minus "lofop-".
 _SHORT_ALIASES = {
     "seg": "n-seg", "pos": "n-pose", "pose": "n-pose",
     "n-pos": "n-pose", "s-pos": "s-pose", "ex-pos": "ex-pose",
+    "lf-detr": "lf-detr-n", "lfdetr": "lf-detr-n",
     "lfdetr-n": "lf-detr-n", "lfdetr-s": "lf-detr-s", "lfdetr-ex": "lf-detr-ex",
     "lfdetr-seg": "lf-detr-n-seg", "lfdetr-n-seg": "lf-detr-n-seg",
     "lfdetr-s-seg": "lf-detr-s-seg", "lfdetr-ex-seg": "lf-detr-ex-seg",

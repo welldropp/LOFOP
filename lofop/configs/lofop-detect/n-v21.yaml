@@ -1,0 +1,17 @@
+# LOFOP-Detect nano, v2.1 head options (opt-in; lofop-n itself is unchanged).
+# - head norm "bn": shared tower convolutions with one batch-norm per pyramid
+#   level, folded into plain convolutions by fuse() and every export (v2's
+#   group-norm cannot be folded and stays in the deployed graph).
+# - light_cls: depthwise-separable classification tower, 1x1 classifier.
+# - o2o_grad_scale 0.1: a tenth of the one-to-one branch's gradient reaches
+#   the shared backbone and neck (v2 detaches it entirely).
+# Benchmark against lofop-n before adopting: benchmarks/recipe_ablation.py
+# and benchmarks/parity_gate.py.
+extends: [n.yaml]
+
+model:
+  o2o_weight: 1.0
+  head:
+    norm: bn
+    light_cls: true
+    o2o_grad_scale: 0.1
