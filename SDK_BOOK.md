@@ -1283,7 +1283,70 @@ det.train(train_data=train, epochs=200, strong_augment=True)
 ```
 
 Recommended for real-data runs. It is off by default so existing runs and benchmarks are
-unchanged. It is **not** yet supported for segmentation or pose variants.
+unchanged. It works for every task: masks and keypoints move with their objects.
+
+### Training recipes
+
+`recipe=` applies a tested set of optimizer, regularization and augmentation settings for
+the model's family in one word. Every keyword you pass to `train()` still wins, and
+`recipe_options` replaces single values:
+
+```python
+det = LOFOP("lofop-s", class_names=names)
+det.train(data="coco", epochs=300, recipe="coco")              # from scratch, large data
+det.train(data="my.yaml", epochs=50, recipe="finetune")        # from trained weights
+det.train(data="coco", epochs=300, recipe="coco", lr=0.02,     # your lr wins
+          recipe_options={"mixup_probability": 0.1, "drop_path": 0.05})
+```
+
+| | CNN detectors (`lofop-*`, seg, pose) | Query detectors (`lf-detr-*`, `lofop-q-*`) |
+|---|---|---|
+| optimizer | SGD, Nesterov momentum 0.937, lr 0.01 (`finetune`: 0.002) | AdamW, lr 2e-4 (`finetune`: 1e-4), backbone at 0.1x |
+| weight decay | 5e-4, on convolution / linear weights only | 1e-4, on weights only |
+| gradient clipping | norm 10 | norm 0.1 |
+| warmup | 3 epochs (`finetune`: 1) | 2 epochs (`finetune`: 1) |
+| mosaic | always (`finetune`: half the items) | half the items |
+| random zoom / shift | scale 0.5-1.5, shift 10% (`finetune`: 0.7-1.3) | same |
+| mixup | 0 / 0.05 / 0.15 for tiny / small / large models | 0 / 0.05 / 0.1 |
+| copy-paste (segmentation) | 0.1, 0.3 for large models | 0.1 |
+| stochastic depth | 0 / 0.05 / 0.1 | 0 |
+| mosaic and mixup off for the last | epochs / 10 epochs, at most 15 | same |
+
+Model size comes from the parameter count: tiny below 3.5 M (`lofop-n`, `lofop-seg`,
+`lf-detr-n`), small below 8 M (`lofop-s`). Small detectors underfit large datasets, so
+their regularization stays light.
+
+What each part does:
+
+- **No decay on normalization weights and biases.** Weight decay pulls weights toward
+  zero. On BatchNorm scales, biases and layer scales that only hurts, so the recipes
+  decay convolution and linear weights only.
+- **Random zoom and shift** (`affine_scale`, `affine_translate`) shows objects at more
+  sizes and positions than letterboxing alone.
+- **Mixup** blends two training images and keeps the objects of both.
+- **Copy-paste** cuts instances out of one image by their masks and pastes them onto
+  another: the strongest augmentation for instance segmentation.
+- **Stochastic depth** randomly skips residual blocks of the backbone during training. It
+  runs as forward hooks that are removed when training ends: it adds no parameters and
+  changes nothing at inference, in checkpoints or in export.
+- **AdamW with a slower backbone and tight clipping** is the optimizer setting
+  transformer detectors need; SGD at 0.01 trains them poorly.
+
+None of this changes the architecture, so latency is unchanged. Checkpoints record the
+recipe they were trained with (`extra.lofop.recipe`). The settings are a starting point,
+not a measured optimum: `benchmarks/recipe_ablation.py` trains the same model with the
+full recipe and with one part removed at a time, and a part belongs in the recipe only if
+removing it lowers mAP on your data:
+
+```bash
+python benchmarks/recipe_ablation.py --model lofop-n --data coco128 --epochs 50
+```
+
+The pieces are also usable alone: the `Trainer` takes `momentum`, `nesterov`,
+`no_decay_norm_bias`, `backbone_lr_scale` and `clip_grad_norm`; `DetectionTorchDataset`
+takes `affine_scale`, `affine_translate`, `mixup_probability` and
+`copy_paste_probability`; `lofop.training.attach_drop_path(model, rate)` adds stochastic
+depth. Their defaults keep today's behaviour.
 
 ### Previewing a batch
 

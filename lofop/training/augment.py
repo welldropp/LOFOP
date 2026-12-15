@@ -224,3 +224,155 @@ def flip_targets(
         keypoints[..., 0] = torch.where(visible, width - keypoints[..., 0], keypoints[..., 0])
         out["keypoints"] = keypoints[:, flip_index]
     return image, out
+
+
+# -- recipe augmentations (used only when a dataset turns them on) -----------------------
+
+
+def random_affine(
+    image: Tensor,
+    target: dict[str, Tensor],
+    *,
+    scale: tuple[float, float] = (0.5, 1.5),
+    translate: float = 0.1,
+    pad_value: float = 0.447,
+    min_visible: float = 0.25,
+) -> tuple[Tensor, dict[str, Tensor]]:
+    """Randomly zoom (``scale``) and shift (``translate`` x side) a square item.
+
+    The image is resized by a factor drawn from ``scale`` and placed with its
+    centre moved by up to ``translate`` of the side, on a ``pad_value``
+    canvas (the letterbox colour). Boxes, masks and keypoints move with it.
+    Boxes are clipped to the canvas; an object keeps less than
+    ``min_visible`` of its box area or ends thinner than 2 px is dropped from
+    every target. Keypoints that leave the canvas become unlabelled.
+    """
+    size = image.shape[-1]
+    factor = random.uniform(*scale)
+    new = max(1, round(size * factor))
+    ox = round((size - new) / 2 + random.uniform(-translate, translate) * size)
+    oy = round((size - new) / 2 + random.uniform(-translate, translate) * size)
+    resized = F.interpolate(image.unsqueeze(0), size=(new, new), mode="bilinear",
+                            align_corners=False)[0]
+    canvas = torch.full_like(image, pad_value)
+    _paste(canvas, resized, ox, oy)
+    real = new / size  # the exact factor after rounding
+    out = dict(target)
+    boxes = target["boxes"]
+    if boxes.numel():
+        moved = boxes * real
+        moved[:, [0, 2]] += ox
+        moved[:, [1, 3]] += oy
+        clipped = moved.clamp(0, size)
+        before = (moved[:, 2] - moved[:, 0]) * (moved[:, 3] - moved[:, 1])
+        after = (clipped[:, 2] - clipped[:, 0]) * (clipped[:, 3] - clipped[:, 1])
+        keep = _valid(clipped) & (after >= min_visible * before.clamp(min=1e-6))
+        out["boxes"] = clipped
+    else:
+        keep = torch.zeros((0,), dtype=torch.bool)
+    if "masks" in target:
+        masks = target["masks"]
+        mask_size = masks.shape[-1]
+        ratio = mask_size / size
+        placed = torch.zeros_like(masks)
+        side = max(1, round(new * ratio))
+        if masks.shape[0]:
+            tile = F.interpolate(masks.unsqueeze(1).float(), size=(side, side),
+                                 mode="bilinear", align_corners=False)[:, 0]
+            _paste(placed, (tile >= 0.5).to(masks.dtype), round(ox * ratio), round(oy * ratio))
+        out["masks"] = placed
+    if "keypoints" in target:
+        kps = target["keypoints"].clone()
+        visible = kps[..., 2] > 0
+        kps[..., 0] = torch.where(visible, kps[..., 0] * real + ox, kps[..., 0])
+        kps[..., 1] = torch.where(visible, kps[..., 1] * real + oy, kps[..., 1])
+        inside = (kps[..., 0] >= 0) & (kps[..., 0] < size) & (kps[..., 1] >= 0) & (
+            kps[..., 1] < size)
+        lost = visible & ~inside
+        kps[lost] = 0.0
+        out["keypoints"] = kps
+    return canvas, {key: value[keep] for key, value in out.items()}
+
+
+def _paste(canvas: Tensor, tile: Tensor, ox: int, oy: int) -> None:
+    """Copy ``tile`` (C, h, w) into ``canvas`` (C, H, W) at ``(ox, oy)``, cropping."""
+    height, width = canvas.shape[-2:]
+    th, tw = tile.shape[-2:]
+    x1, y1 = max(ox, 0), max(oy, 0)
+    x2, y2 = min(ox + tw, width), min(oy + th, height)
+    if x2 > x1 and y2 > y1:
+        canvas[..., y1:y2, x1:x2] = tile[..., y1 - oy:y2 - oy, x1 - ox:x2 - ox]
+
+
+def mixup_targets(
+    first: tuple[Tensor, dict[str, Tensor]],
+    second: tuple[Tensor, dict[str, Tensor]],
+    ratio: float,
+) -> tuple[Tensor, dict[str, Tensor]]:
+    """Blend two items: ``ratio * first + (1 - ratio) * second``, with both targets.
+
+    Every object of both images is kept (the blend is close to even, so both
+    stay visible). Keypoints are padded to the larger count.
+    """
+    (image_a, target_a), (image_b, target_b) = first, second
+    image = image_a * ratio + image_b * (1.0 - ratio)
+    out: dict[str, Tensor] = {}
+    for key in target_a:
+        a, b = target_a[key], target_b[key]
+        if key == "keypoints" and a.shape[1] != b.shape[1]:
+            count = max(a.shape[1], b.shape[1])
+            a = _pad_keypoints(a, count)
+            b = _pad_keypoints(b, count)
+        out[key] = torch.cat([a, b])
+    return image, out
+
+
+def _pad_keypoints(keypoints: Tensor, count: int) -> Tensor:
+    if keypoints.shape[1] >= count:
+        return keypoints
+    pad = torch.zeros((keypoints.shape[0], count - keypoints.shape[1], 3))
+    return torch.cat([keypoints, pad], dim=1)
+
+
+def copy_paste(
+    image: Tensor,
+    target: dict[str, Tensor],
+    donor_image: Tensor,
+    donor_target: dict[str, Tensor],
+    *,
+    fraction: float = 0.5,
+    min_visible: float = 0.25,
+) -> tuple[Tensor, dict[str, Tensor]]:
+    """Paste instances of a donor item, cut out by their masks, onto an item.
+
+    Each donor object is chosen with probability ``fraction`` (at least one
+    when the donor has any). Its pixels replace the image's where its mask is
+    set; objects of the image that keep less than ``min_visible`` of their
+    mask are dropped, the rest have the pasted pixels removed from their
+    masks. Needs ``masks`` in both targets (instance segmentation).
+    """
+    count = donor_target["boxes"].shape[0]
+    if count == 0:
+        return image, target
+    chosen = torch.rand(count) < fraction
+    if not chosen.any():
+        chosen[random.randrange(count)] = True
+    pasted = {key: value[chosen] for key, value in donor_target.items()}
+    union = pasted["masks"].amax(dim=0) > 0.5                       # (m, m) mask grid
+    pixels = F.interpolate(union[None, None].float(), size=image.shape[-2:],
+                           mode="nearest")[0, 0] > 0.5
+    image = torch.where(pixels.unsqueeze(0), donor_image, image)
+    masks = target["masks"]
+    area = masks.flatten(1).sum(dim=1)
+    remaining = masks * (~union).to(masks.dtype)
+    keep = remaining.flatten(1).sum(dim=1) >= min_visible * area.clamp(min=1e-6)
+    kept = {key: value[keep] for key, value in target.items()}
+    kept["masks"] = remaining[keep]
+    out: dict[str, Tensor] = {}
+    for key in kept:
+        a, b = kept[key], pasted[key]
+        if key == "keypoints" and a.shape[1] != b.shape[1]:
+            size = max(a.shape[1], b.shape[1])
+            a, b = _pad_keypoints(a, size), _pad_keypoints(b, size)
+        out[key] = torch.cat([a, b])
+    return image, out
