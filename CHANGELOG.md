@@ -30,6 +30,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   recipe, and the recipe with one part removed at a time, and reports mAP, precision,
   recall, latency and training time in one table.
 
+- `scripts/generate_zoo_table.py` lineups: a doc whose start marker reads
+  `<!-- zoo-table:start:core -->` gets only the Phase 1 core rows (`CORE_MODELS`,
+  plus native OCR); the plain marker keeps the full table.
+
+### Changed
+- **README: Phase 1 lineup.** The README's Model Zoo table and model listings now show
+  only the four core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`) and
+  native OCR; the third-party adapter rows are unchanged. Every other variant still loads
+  by name and stays in the SDK Book's full table. The Roadmap describes Phase 1. The
+  segmentation example uses `lofop-seg` and notes that it still decodes with NMS.
+
 ### Fixed
 - The SDK Book said strong augmentation did not support segmentation and pose; it does
   (masks and keypoints move with their objects).
