@@ -80,7 +80,8 @@ class ExportModule(nn.Module):
         """
         raise NotImplementedError
 
-    def example(self, image_size: int) -> Tensor:
+    @staticmethod
+    def example(image_size: int) -> Tensor:
         """A random input of the graph's shape."""
         return torch.rand(1, 3, image_size, image_size)
 

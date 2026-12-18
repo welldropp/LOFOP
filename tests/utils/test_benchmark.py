@@ -68,7 +68,8 @@ class TestReportAndTable:
         model = nn.Sequential(nn.Conv2d(3, 4, 3, padding=1), nn.SiLU())
         return benchmark_model(model, "tiny", image_size=16, accuracy=accuracy)
 
-    def test_structural_metrics_measured(self):
+    @staticmethod
+    def test_structural_metrics_measured():
         report = TestReportAndTable.make_report()
         assert report.parameters == sum(
             p.numel() for p in nn.Conv2d(3, 4, 3, padding=1).parameters()
@@ -77,12 +78,14 @@ class TestReportAndTable:
         assert report.size_mb > 0
         assert report.cpu_fps and report.cpu_fps > 0
 
-    def test_table_dashes_without_accuracy(self):
+    @staticmethod
+    def test_table_dashes_without_accuracy():
         table = render_table([TestReportAndTable.make_report()])
         assert "| mAP@50 | - |" in table
         assert "Parameters" in table and "FLOPs" in table and "Model Size" in table
 
-    def test_table_fills_accuracy_when_measured(self):
+    @staticmethod
+    def test_table_fills_accuracy_when_measured():
         metrics = DetectionMetrics(
             map50=0.5, map50_95=0.3, precision=0.7, recall=0.6, per_class_ap50={}
         )
@@ -90,7 +93,8 @@ class TestReportAndTable:
         assert "| mAP@50 | 0.5000 |" in table
         assert "| Recall | 0.6000 |" in table
 
-    def test_reference_columns_render_verbatim(self):
+    @staticmethod
+    def test_reference_columns_render_verbatim():
         table = render_table(
             [TestReportAndTable.make_report()],
             reference_columns={"Reference (paper)": {"Parameters": "20,000,000"}},
@@ -105,31 +109,36 @@ class TestCsvJsonExport:
         model = nn.Sequential(nn.Conv2d(3, 4, 3, padding=1), nn.SiLU())
         return benchmark_model(model, "tiny", image_size=16, accuracy=accuracy)
 
-    def test_record_is_flat_and_none_safe(self):
+    @staticmethod
+    def test_record_is_flat_and_none_safe():
         record = TestCsvJsonExport.make_report().to_record()
         assert record["name"] == "tiny" and record["parameters"] > 0
         assert record["map50"] is None  # no accuracy supplied
 
-    def test_record_fills_accuracy(self):
+    @staticmethod
+    def test_record_fills_accuracy():
         metrics = DetectionMetrics(
             map50=0.5, map50_95=0.3, precision=0.7, recall=0.6, per_class_ap50={}, f1=0.65
         )
         record = TestCsvJsonExport.make_report(accuracy=metrics).to_record()
         assert record["map50"] == 0.5 and record["f1"] == 0.65
 
-    def test_csv_has_header_and_row(self):
+    @staticmethod
+    def test_csv_has_header_and_row():
         csv_text = render_csv([TestCsvJsonExport.make_report()])
         lines = csv_text.strip().splitlines()
         assert lines[0].startswith("name,parameters,flops")
         assert len(lines) == 2
 
-    def test_json_roundtrips(self):
+    @staticmethod
+    def test_json_roundtrips():
         import json
 
         data = json.loads(render_json([TestCsvJsonExport.make_report()]))
         assert isinstance(data, list) and data[0]["name"] == "tiny"
 
-    def test_write_reports_creates_three_files(self, tmp_path):
+    @staticmethod
+    def test_write_reports_creates_three_files(tmp_path):
         written = write_reports([TestCsvJsonExport.make_report()], tmp_path / "res")
         assert set(written) == {"md", "csv", "json"}
         assert all(path.is_file() for path in written.values())

@@ -284,7 +284,8 @@ class DetrModel(LOFOP):
         """Inference mode is the only mode these adapters run in; returns ``self``."""
         return self
 
-    def _image(self, source: Any) -> Any:
+    @staticmethod
+    def _image(source: Any) -> Any:
         """The source as an RGB PIL image (paths, PIL, arrays, tensors, runtime images)."""
         return as_pil_image(source)
 

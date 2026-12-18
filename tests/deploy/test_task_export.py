@@ -206,7 +206,8 @@ class TestExporters:
         seen = {}
 
         class Edge:
-            def export(self, path):
+            @staticmethod
+            def export(path):
                 open(path, "wb").close()
                 seen["path"] = path
 
@@ -225,7 +226,8 @@ class TestExporters:
     @staticmethod
     def test_litert_falls_back_to_ai_edge_torch(tmp_path, monkeypatch):
         class Edge:
-            def export(self, path):
+            @staticmethod
+            def export(path):
                 open(path, "wb").close()
 
         monkeypatch.setitem(sys.modules, "litert_torch", None)

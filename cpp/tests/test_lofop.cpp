@@ -352,35 +352,35 @@ void test_threshold_is_inclusive() {
 }
 
 void test_metadata_parsing() {
-    std::cout << "test_metadata_parsing\n";
+    std::cout << R"(test_metadata_parsing)" << '\n';
     using lofop::parse_json_string_list;
-    const auto plain = parse_json_string_list("[\"person\", \"bicycle\", \"car\"]");
+    const auto plain = parse_json_string_list(R"(["person", "bicycle", "car"])");
     check(plain.size() == 3 && plain[0] == "person" && plain[2] == "car",
           "a JSON string list parses");
     check(parse_json_string_list("[]").empty(), "an empty list parses");
-    check(parse_json_string_list(" [ \"a\" ] ").size() == 1, "surrounding whitespace is fine");
+    check(parse_json_string_list(R"( [ "a" ] )").size() == 1, "surrounding whitespace is fine");
 
     const auto escaped = parse_json_string_list(
-        "[\"say \\\"hi\\\"\", \"back\\\\slash\", \"tab\\there\"]");
-    check(escaped.size() == 3 && escaped[0] == "say \"hi\"" && escaped[1] == "back\\slash" &&
-              escaped[2] == "tab\there",
+        R"(["say \"hi\"", "back\\slash", "tab\there"])");
+    check(escaped.size() == 3 && escaped[0] == R"(say "hi")" && escaped[1] == R"(back\slash)" &&
+              escaped[2] == R"(tab	here)",
           "escapes decode");
 
     // json.dumps (ensure_ascii) writes non-ASCII as \uXXXX, astral code points
     // as surrogate pairs; both must come back as UTF-8.
-    const auto unicode = parse_json_string_list("[\"caf\\u00e9\", \"\\ud83d\\ude97\"]");
-    check(unicode.size() == 2 && unicode[0] == "caf\xc3\xa9" &&
-              unicode[1] == "\xf0\x9f\x9a\x97",
-          "\\u escapes and surrogate pairs decode to UTF-8");
-    const auto raw = parse_json_string_list("[\"caf\xc3\xa9\"]");
-    check(raw.size() == 1 && raw[0] == "caf\xc3\xa9", "raw UTF-8 passes through");
+    const auto unicode = parse_json_string_list(R"(["caf\u00e9", "\ud83d\ude97"])");
+    check(unicode.size() == 2 && unicode[0] == R"(café)" &&
+              unicode[1] == R"(🚗)",
+          R"(\u escapes and surrogate pairs decode to UTF-8)");
+    const auto raw = parse_json_string_list(R"(["café"])");
+    check(raw.size() == 1 && raw[0] == R"(café)", "raw UTF-8 passes through");
 
     check(parse_json_string_list("").empty(), "missing metadata gives no names");
-    check(parse_json_string_list("[\"a\", 3]").empty(), "a non-string element is rejected");
-    check(parse_json_string_list("[\"a\"").empty(), "an unterminated list is rejected");
-    check(parse_json_string_list("[\"a]").empty(), "an unterminated string is rejected");
-    check(parse_json_string_list("{\"0\": \"a\"}").empty(), "a dict is rejected");
-    check(parse_json_string_list("[\"a\"] x").empty(), "trailing text is rejected");
+    check(parse_json_string_list(R"(["a", 3])").empty(), "a non-string element is rejected");
+    check(parse_json_string_list(R"(["a")").empty(), "an unterminated list is rejected");
+    check(parse_json_string_list(R"(["a])").empty(), "an unterminated string is rejected");
+    check(parse_json_string_list(R"({"0": "a"})").empty(), "a dict is rejected");
+    check(parse_json_string_list(R"(["a"] x)").empty(), "trailing text is rejected");
 
     using lofop::parse_json_positive_int;
     check(parse_json_positive_int("640") == 640, "an integer parses");
@@ -412,52 +412,53 @@ void test_model_class_names() {
 }
 
 void test_model_contract_guard() {
-    std::cout << "test_model_contract_guard\n";
+    std::cout << R"(test_model_contract_guard
+)";
     using lofop::parse_model_contract;
     using lofop::unsupported_contract;
 
     // LOFOP's own graphs, as the exporter writes them.
-    const auto dense = parse_model_contract("{\"resize\": \"letterbox\"}", "", "", "");
+    const auto dense = parse_model_contract(R"({"resize": "letterbox"})", "", "", "");
     check(dense.resize == "letterbox", "preprocess.resize is read from the JSON object");
     check(unsupported_contract(dense).empty(), "a letterbox dense graph is accepted");
-    const auto lf_detr = parse_model_contract("{\"resize\": \"letterbox\"}", "\"xyxy\"",
-                                              "\"pixels\"", "\"probabilities\"");
+    const auto lf_detr = parse_model_contract(R"({"resize": "letterbox"})", R"("xyxy")",
+                                              R"("pixels")", R"("probabilities")");
     check(unsupported_contract(lf_detr).empty(), "an LF-DETR query graph is accepted");
     check(unsupported_contract(parse_model_contract("", "", "", "")).empty(),
           "exports from before the contract keys existed are accepted");
 
     // RT-DETR (stretch, cxcywh, probabilities) and RF-DETR (stretch with
     // mean/std, cxcywh, logits) exports, as lofop.models.adapters writes them.
-    const auto rt_detr = parse_model_contract("{\"resize\": \"stretch\"}", "\"cxcywh\"", "",
-                                              "\"probabilities\"");
+    const auto rt_detr = parse_model_contract(R"({"resize": "stretch"})", R"("cxcywh")", "",
+                                              R"("probabilities")");
     const std::string rt_reason = unsupported_contract(rt_detr);
     check(rt_reason.find("stretch") != std::string::npos, "an RT-DETR graph is refused (stretch)");
     const auto rf_detr = parse_model_contract(
-        "{\"resize\": \"stretch\", \"mean\": [0.485, 0.456, 0.406], \"std\": [0.229, 0.224, 0.225]}",
-        "\"cxcywh\"", "", "\"logits\"");
+        R"({"resize": "stretch", "mean": [0.485, 0.456, 0.406], "std": [0.229, 0.224, 0.225]})",
+        R"("cxcywh")", "", R"("logits")");
     check(rf_detr.resize == "stretch", "resize is found after nested arrays are skipped");
     check(!unsupported_contract(rf_detr).empty(), "an RF-DETR graph is refused");
 
     // Each field on its own.
     const std::string boxes = unsupported_contract(
-        parse_model_contract("{\"resize\": \"letterbox\"}", "\"cxcywh\"", "", ""));
+        parse_model_contract(R"({"resize": "letterbox"})", R"("cxcywh")", "", ""));
     check(boxes.find("cxcywh") != std::string::npos, "cxcywh boxes are refused");
-    check(!unsupported_contract(parse_model_contract("", "", "\"normalized\"", "")).empty(),
+    check(!unsupported_contract(parse_model_contract("", "", R"("normalized")", "")).empty(),
           "normalized box units are refused");
-    check(!unsupported_contract(parse_model_contract("", "", "", "\"logits\"")).empty(),
+    check(!unsupported_contract(parse_model_contract("", "", "", R"("logits")")).empty(),
           "logit scores are refused");
 
     // The JSON helpers underneath.
     using lofop::parse_json_object_string;
     using lofop::parse_json_string;
-    check(parse_json_string("\"xyxy\"") == "xyxy", "a JSON string decodes");
+    check(parse_json_string(R"("xyxy")") == "xyxy", "a JSON string decodes");
     check(parse_json_string("xyxy").empty(), "an unquoted value is not a JSON string");
-    check(parse_json_object_string("{\"a\": {\"resize\": \"x\"}, \"resize\": \"y\"}",
+    check(parse_json_object_string(R"({"a": {"resize": "x"}, "resize": "y"})",
                                    "resize") == "y",
           "only top-level keys match");
-    check(parse_json_object_string("{\"resize\": 3}", "resize").empty(),
+    check(parse_json_object_string(R"({"resize": 3})", "resize").empty(),
           "a non-string value reads as absent");
-    check(parse_json_object_string("[\"resize\"]", "resize").empty(), "a list is not an object");
+    check(parse_json_object_string(R"(["resize"])", "resize").empty(), "a list is not an object");
 }
 
 void test_letterbox_golden_values() {

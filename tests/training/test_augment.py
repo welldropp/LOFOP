@@ -111,13 +111,15 @@ class TestDatasetWiring:
             canonical, image_size=64, augment=True, strong_augment=strong,
         )
 
-    def test_default_path_unchanged(self, tmp_path):
+    @staticmethod
+    def test_default_path_unchanged(tmp_path):
         dataset = TestDatasetWiring._dataset(tmp_path, strong=False)
         image, target = dataset[0]
         assert image.shape == (3, 64, 64)
         assert target["boxes"].shape == (1, 4)
 
-    def test_strong_augment_yields_valid_items(self, tmp_path):
+    @staticmethod
+    def test_strong_augment_yields_valid_items(tmp_path):
         random.seed(0)
         dataset = TestDatasetWiring._dataset(tmp_path, strong=True)
         for index in range(len(dataset)):
@@ -198,7 +200,8 @@ class TestTaskTargets:
         assert len(target["boxes"]) == len(target["masks"]) == len(target["keypoints"]) == 3
         assert target["labels"].tolist() == [1, 2, 3]
 
-    def test_flip_targets_mirrors_and_swaps(self):
+    @staticmethod
+    def test_flip_targets_mirrors_and_swaps():
         image = torch.zeros(3, 8, 8)
         target = {
             "boxes": torch.tensor([[1.0, 1.0, 3.0, 3.0]]),
@@ -211,7 +214,8 @@ class TestTaskTargets:
         assert torch.equal(out["masks"][0], torch.eye(4).flip(-1))
         assert out["keypoints"].tolist() == [[[5.0, 4.0, 1.0], [7.0, 2.0, 2.0], [0.0, 0.0, 0.0]]]
 
-    def test_flipping_keypoints_needs_an_index(self):
+    @staticmethod
+    def test_flipping_keypoints_needs_an_index():
         target = {"boxes": torch.zeros(1, 4), "labels": torch.zeros(1, dtype=torch.long),
                   "keypoints": torch.ones(1, 2, 3)}
         with pytest.raises(ValueError, match="flip_index"):
