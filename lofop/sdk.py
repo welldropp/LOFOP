@@ -125,6 +125,14 @@ class TrainConfig:
             ``checkpoint_dir/last.pt``, or a checkpoint path. Restores the
             weights, optimizer, learning-rate schedule, AMP scaler, EMA and
             position (see :meth:`Detector.stop_training`).
+        recipe: Tested settings for this model family, see
+            :mod:`lofop.training.recipes`: ``"coco"`` (training from scratch
+            on a large dataset) or ``"finetune"`` (continuing from trained
+            weights). Sets the optimizer, regularization and augmentation;
+            every keyword passed to ``train()`` still wins. ``None`` (the
+            default) trains exactly as without recipes.
+        recipe_options: Replaces single recipe values, e.g.
+            ``{"mixup_probability": 0.1, "drop_path": 0.05}``.
         extra: Further :class:`~lofop.training.Trainer` keyword arguments.
     """
 
@@ -152,6 +160,8 @@ class TrainConfig:
     sync_batchnorm: bool = True
     checkpoint_dir: str | Path = "runs/train"
     resume: bool | str | Path | None = None
+    recipe: str | None = None
+    recipe_options: dict[str, Any] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
 
     # Keyword aliases accepted by train() and from_kwargs().
@@ -742,10 +752,17 @@ class Detector(LOFOP):
                 val_data = load_dataset(data_format, val_source, **roots(val_root))
         if image_size:
             self.image_size = int(image_size)
+        recipe = None
+        dataset_options: dict[str, Any] = {}
+        if cfg.recipe:
+            recipe = self._apply_recipe(cfg, config, kwargs)
+            dataset_options = {k: v for k, v in recipe.dataset.items() if k != "strong_augment"}
+            if strong_augment is None:
+                strong_augment = recipe.dataset.get("strong_augment")
         extras = self._task_extras()
         train_ds = DetectionTorchDataset(
             train_data, image_size=self.image_size, augment=True,
-            strong_augment=bool(strong_augment), **extras,
+            strong_augment=bool(strong_augment), **extras, **dataset_options,
         )
         self._adopt_dataset_classes(train_ds, train_data)
         val_ds = (
@@ -755,17 +772,57 @@ class Detector(LOFOP):
         trainer_kwargs = cfg.trainer_kwargs()
         trainer_kwargs.setdefault("device", str(self.device))
         trainer_kwargs.setdefault("events", self.events)
-        trainer_kwargs.setdefault("checkpoint_extra", {"lofop": self._checkpoint_record()})
+        if "checkpoint_extra" not in trainer_kwargs:
+            record = self._checkpoint_record()
+            if recipe is not None:
+                record["recipe"] = recipe.as_dict()
+            trainer_kwargs["checkpoint_extra"] = {"lofop": record}
         trainer = Trainer(self.model, train_ds, val_ds, **trainer_kwargs)
         if cfg.resume:
             trainer.resume(None if cfg.resume is True else cfg.resume)
         self.trainer = trainer
         if self._stop_request is not None:
             trainer.request_stop(immediate=self._stop_request)
-        metrics = trainer.fit()
+        drop_path = None
+        if recipe is not None and recipe.drop_path > 0:
+            from lofop.training.recipes import attach_drop_path
+
+            drop_path = attach_drop_path(self.model, recipe.drop_path)
+        try:
+            metrics = trainer.fit()
+        finally:
+            if drop_path is not None:
+                drop_path.remove()
         self.model.load_state_dict(trainer.ema.module.state_dict())
         self.model.to(self.device).eval()
         return metrics
+
+    def _apply_recipe(self, cfg: TrainConfig, base: TrainConfig | None,
+                      kwargs: dict[str, Any]) -> Any:
+        """Fill ``cfg`` with the recipe's trainer settings the caller did not set."""
+        from lofop.training.recipes import resolve_recipe
+
+        recipe = resolve_recipe(cfg.recipe, self.model, epochs=cfg.epochs,
+                                options=cfg.recipe_options)
+        explicit = {TrainConfig.ALIASES.get(key, key) for key in kwargs}
+        if base is not None:
+            defaults = TrainConfig()
+            explicit |= {item.name for item in dataclasses.fields(TrainConfig)
+                         if getattr(base, item.name) != getattr(defaults, item.name)}
+            explicit |= set(base.extra)
+        explicit -= set(cfg.recipe_options)  # recipe_options are the caller's choice too
+        fields = {item.name for item in dataclasses.fields(TrainConfig)}
+        for key, value in recipe.trainer.items():
+            if key in explicit and key not in cfg.recipe_options:
+                continue
+            if key in fields:
+                setattr(cfg, key, value)
+            else:
+                cfg.extra[key] = value
+        logger.info("Training recipe %r (%s, %s model): %s", recipe.name, recipe.family,
+                    recipe.size, {**recipe.trainer, **recipe.dataset,
+                                  "drop_path": recipe.drop_path})
+        return recipe
 
     def stop_training(self, *, immediate: bool = False) -> None:
         """Stop a :meth:`train` call running on another thread, resumably.

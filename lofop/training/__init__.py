@@ -19,6 +19,7 @@ from lofop.training.evaluator import (
     evaluation_threshold,
 )
 from lofop.training.hooks import TensorBoardHook, attach_tensorboard
+from lofop.training.recipes import RECIPES, Recipe, attach_drop_path, resolve_recipe
 from lofop.training.schedulers import build_scheduler
 from lofop.training.torch_data import (
     DetectionTorchDataset,
@@ -26,13 +27,18 @@ from lofop.training.torch_data import (
     image_to_tensor,
     tensor_to_image,
 )
-from lofop.training.trainer import Trainer, warmup_cosine_lr
+from lofop.training.trainer import Trainer, parameter_groups, warmup_cosine_lr
 
 __all__ = [
     "EVAL_SCORE_THRESHOLD",
     "evaluation_threshold",
     "Trainer",
     "warmup_cosine_lr",
+    "parameter_groups",
+    "RECIPES",
+    "Recipe",
+    "resolve_recipe",
+    "attach_drop_path",
     "build_scheduler",
     "TensorBoardHook",
     "attach_tensorboard",

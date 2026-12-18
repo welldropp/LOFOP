@@ -179,7 +179,8 @@ class DenseExportWrapper(ExportModule):
             [x - box[..., 0], y - box[..., 1], x + box[..., 2], y + box[..., 3]], dim=-1
         )
         if self.task == "segment":
-            prototypes, coefficients = self.model.mask_head(features)
+            prototypes, coefficients = self.model.mask_head(
+                features, "one_to_one" if self.one_to_one else "one_to_many")
             coeff = flatten_levels(coefficients, self.model.mask_head.num_prototypes)
             return decoded, scores, coeff, prototypes
         if self.task == "pose":

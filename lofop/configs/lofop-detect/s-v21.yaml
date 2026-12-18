@@ -1,0 +1,10 @@
+# LOFOP-Detect small, v2.1 head options (opt-in; lofop-s itself is unchanged).
+# See n-v21.yaml for what each option does.
+extends: [s.yaml]
+
+model:
+  o2o_weight: 1.0
+  head:
+    norm: bn
+    light_cls: true
+    o2o_grad_scale: 0.1

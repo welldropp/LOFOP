@@ -25,7 +25,9 @@ data="coco")`` scores any of them with LOFOP's own evaluator. A cell reads
 
 ``--write`` replaces the text between ``<!-- zoo-table:start -->`` and
 ``<!-- zoo-table:end -->`` in each file; ``--check`` exits non-zero when a
-file's table is out of date (for CI).
+file's table is out of date (for CI). A file whose start marker names a
+lineup, ``<!-- zoo-table:start:core -->``, gets only that lineup's native rows
+(see :data:`LINEUPS`); the README uses ``core``, the SDK Book the full table.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 START, END = "<!-- zoo-table:start -->", "<!-- zoo-table:end -->"
+START_PREFIX = "<!-- zoo-table:start"
 HEADER = ("Model", "Task", "Input shape", "Dataset", "AP^val", "AP_50^val", "Params(M)",
           "FLOPs(G)", "Supported Exports")
 
@@ -51,6 +54,15 @@ NATIVE_ROWS: tuple[tuple[str, str], ...] = (
     ("lf-detr-seg", "segment"), ("lf-backv3-t", "detect"), ("lf-backv3-s", "detect"),
     ("lofop-ocr-n", "ocr"), ("lofop-ocr-s", "ocr"),
 )
+
+#: Phase 1 core edge models: the primary training, benchmark and release focus.
+CORE_MODELS: tuple[str, ...] = ("lofop-n", "lofop-s", "lofop-seg", "lf-detr-n")
+
+#: Native rows per lineup a file's start marker can name; ``None`` means all.
+LINEUPS: dict[str, tuple[str, ...] | None] = {
+    "all": None,
+    "core": (*CORE_MODELS, "lofop-ocr-n", "lofop-ocr-s"),
+}
 
 
 @dataclass(frozen=True)
@@ -160,6 +172,17 @@ DINOv3 (Meta's DINOv3 License, not Apache-2.0; measured without downloading the 
 `pending` until COCO
 pretraining completes and the weights are published."""
 
+CORE_NOTE = """\
+Native rows: the Phase 1 core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`)
+and native OCR. Parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
+MACs of convolution and linear layers for one image at the listed input, via
+`lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
+input). Parameters and FLOPs are what inference runs: `lofop-n` and `lofop-s` are NMS-free
+(consistent dual assignment) and deploy their one-to-one head branch only, so the one-to-many
+branch they also train with is counted in neither. Every other LOFOP variant still loads by
+name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is `pending` until COCO
+pretraining completes and the weights are published."""
+
 
 def _fmt(value: float, digits: int = 2) -> str:
     return f"{value:.{digits}f}"
@@ -198,38 +221,74 @@ def measure_native(name: str, task: str) -> Row:
                _fmt(params / 1e6), _fmt(flops / 1e9, 1), ALL_FORMATS)
 
 
-def render(rows: list[Row], *, notes: bool = True, adapters: bool = True) -> str:
+def render(rows: list[Row], *, notes: bool = True, adapters: bool = True,
+           note: str = NATIVE_NOTE) -> str:
     """The Markdown table (and its notes)."""
     lines = ["| " + " | ".join(HEADER) + " |", "|" + "|".join("---" for _ in HEADER) + "|"]
     lines += ["| " + " | ".join(row.cells()) + " |" for row in rows]
     text = "\n".join(lines)
     if notes:
-        text += "\n\n" + NATIVE_NOTE
+        text += "\n\n" + note
         if adapters:
             text += "\n\n" + ADAPTER_NOTES
     return text + "\n"
 
 
-def build(models: list[str] | None = None, *, adapters: bool = True,
-          notes: bool = True) -> str:
-    """Measure the native rows (all, or ``models``) and render the full table."""
+def measure(models: list[str] | None = None) -> dict[str, Row]:
+    """Measured native rows (all, or ``models``), keyed by model name."""
     chosen = [(n, t) for n, t in NATIVE_ROWS if not models or n in models]
     unknown = sorted(set(models or ()) - {n for n, _ in NATIVE_ROWS})
     if unknown:
         raise SystemExit(f"unknown native model(s): {', '.join(unknown)}")
-    rows = [measure_native(name, task) for name, task in chosen]
+    return {name: measure_native(name, task) for name, task in chosen}
+
+
+def render_lineup(measured: dict[str, Row], lineup: str = "all", *, adapters: bool = True,
+                  notes: bool = True) -> str:
+    """The table for ``lineup`` (a :data:`LINEUPS` key) from already measured rows."""
+    if lineup not in LINEUPS:
+        raise ValueError(f"unknown lineup {lineup!r}; known: {', '.join(LINEUPS)}")
+    names = LINEUPS[lineup]
+    rows = [row for name, row in measured.items() if names is None or name in names]
     if adapters:
         rows += list(ADAPTER_ROWS)
-    return render(rows, notes=notes, adapters=adapters)
+    note = NATIVE_NOTE if names is None else CORE_NOTE
+    return render(rows, notes=notes, adapters=adapters, note=note)
+
+
+def build(models: list[str] | None = None, *, adapters: bool = True,
+          notes: bool = True, lineup: str = "all") -> str:
+    """Measure the native rows (all, or ``models``) and render the table."""
+    return render_lineup(measure(models), lineup, adapters=adapters, notes=notes)
+
+
+def _start_marker(text: str) -> tuple[str, str]:
+    """``(marker, lineup)`` of the zoo-table start marker in ``text``."""
+    if START_PREFIX not in text:
+        raise ValueError(f"missing {START} / {END} markers")
+    marker = text[text.index(START_PREFIX):]
+    marker = marker[: marker.index("-->") + 3]
+    if marker == START:
+        return marker, "all"
+    lineup = marker[len(START_PREFIX):-3].strip().lstrip(":").strip()
+    if lineup not in LINEUPS:
+        raise ValueError(f"unknown lineup {lineup!r} in {marker}; known: {', '.join(LINEUPS)}")
+    return marker, lineup
+
+
+def lineup_of(text: str) -> str:
+    """The lineup ``text``'s start marker names (``"all"`` for the plain marker)."""
+    return _start_marker(text)[1]
 
 
 def embed(text: str, table: str) -> str:
     """``text`` with the block between the zoo-table markers replaced by ``table``."""
-    if START not in text or END not in text:
+    if START_PREFIX not in text or END not in text:
         raise ValueError(f"missing {START} / {END} markers")
-    head, rest = text.split(START, 1)
+    marker, _ = _start_marker(text)
+    head, rest = text.split(marker, 1)
     _, tail = rest.split(END, 1)
-    return f"{head}{START}\n{table}{END}{tail}"
+    return f"{head}{marker}\n{table}{END}{tail}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -241,16 +300,23 @@ def main(argv: list[str] | None = None) -> int:
                         help="files whose zoo-table block is replaced")
     parser.add_argument("--check", action="store_true",
                         help="fail when a --write file is out of date (writes nothing)")
+    parser.add_argument("--lineup", choices=sorted(LINEUPS), default="all",
+                        help="native rows to print (a --write file's marker picks its own)")
     args = parser.parse_args(argv)
-    table = build(args.models, adapters=not args.no_adapters, notes=not args.no_notes)
+    measured = measure(args.models)
+
+    def table_for(lineup: str) -> str:
+        return render_lineup(measured, lineup, adapters=not args.no_adapters,
+                             notes=not args.no_notes)
+
     if not args.write:
-        sys.stdout.write(table)
+        sys.stdout.write(table_for(args.lineup))
         return 0
     stale = []
     for path in args.write:
         path = path if path.is_absolute() else ROOT / path
         current = path.read_text(encoding="utf-8")
-        updated = embed(current, table)
+        updated = embed(current, table_for(lineup_of(current)))
         if updated == current:
             continue
         if args.check:

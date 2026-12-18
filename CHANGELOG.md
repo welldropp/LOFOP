@@ -6,6 +6,66 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Training recipes.** `train(..., recipe="coco")` (from scratch, large data) or
+  `recipe="finetune"` (from trained weights) applies tested settings per model family
+  (`lofop.training.recipes`). CNN detectors get SGD with Nesterov momentum 0.937. Query
+  detectors (`lf-detr-*`, `lofop-q-*`) get AdamW at 2e-4 with the backbone at 0.1x and
+  gradient clipping at 0.1. Both get weight decay on convolution and linear weights only,
+  mosaic, random zoom and shift, mixup and stochastic depth scaled by model size,
+  copy-paste for segmentation, and mosaic and mixup off for the final epochs. Keywords
+  passed to `train()` still win; `recipe_options` replaces single values; checkpoints
+  record the recipe. Without `recipe`, training is unchanged.
+- `Trainer` options `momentum`, `nesterov`, `no_decay_norm_bias`, `backbone_lr_scale`
+  and `clip_grad_norm` (the defaults keep the previous optimizer), and
+  `lofop.training.parameter_groups`.
+- `DetectionTorchDataset` options `affine_scale`, `affine_translate`,
+  `mixup_probability` and `copy_paste_probability` (off by default), with the
+  augmentations `random_affine`, `mixup_targets` and `copy_paste` in
+  `lofop.training.augment`. They carry boxes, masks and keypoints.
+- `lofop.training.attach_drop_path(model, rate)`: stochastic depth on the backbone's
+  residual blocks as removable forward hooks, with no new parameters and no effect at
+  inference or export.
+- `benchmarks/recipe_ablation.py`: trains one model with the plain defaults, the full
+  recipe, and the recipe with one part removed at a time, and reports mAP, precision,
+  recall, latency and training time in one table.
+
+- `scripts/generate_zoo_table.py` lineups: a doc whose start marker reads
+  `<!-- zoo-table:start:core -->` gets only the Phase 1 core rows (`CORE_MODELS`,
+  plus native OCR); the plain marker keeps the full table.
+
+- **v2.1 opt-in variants of the Phase 1 core models.** `lofop-n-v21`, `lofop-s-v21`,
+  `lofop-seg-v21`, `lf-detr-n-v21`, and the query-count variants `lf-detr-n-q150` /
+  `lf-detr-n-q100`. FLOPs at 640 px, attention included: `lofop-n` 8.9 to 7.2 G, `lofop-s`
+  19.8 to 16.4 G, `lofop-seg` 11.3 to 8.5 G, `lf-detr-n` 9.3 to 5.8 G. The v2 models keep
+  their architecture, checkpoint layout and outputs (checked against checkpoints saved
+  before the change).
+- `ApexHead(norm="bn", light_cls=True, o2o_grad_scale=...)`: head towers with shared
+  convolutions and one batch-norm per pyramid level (`LevelConvNormAct`, `LevelTower`),
+  which `fuse()` folds into plain convolutions; a depthwise-separable classification
+  tower; and a scaled, rather than fully detached, one-to-one gradient. `LofopDetect`
+  takes `o2o_weight`.
+- **NMS-free segmentation**: `StencilHead(one_to_one=True)` adds a one-to-one coefficient
+  tower, trained on the one-to-one assignment, so `LofopSegment` with an NMS-free head
+  predicts and exports masks with no NMS. `StencilHead` also takes `norm` and `light`.
+- `LumenHead(cross_attention_levels=[1, 2])`: decoder cross-attention on the P4/P5 tokens
+  only.
+- `lf-detr` loads `lf-detr-n`.
+- `benchmarks/core_sanity.py`: short coco128 convergence check of the core models.
+  `benchmarks/parity_gate.py`: `fuse()`, ONNX Runtime, OpenVINO (f32) and TFLite against
+  PyTorch, as raw output differences and matched detections.
+
+### Changed
+- **README: Phase 1 lineup.** The README's Model Zoo table and model listings now show
+  only the four core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`) and
+  native OCR; the third-party adapter rows are unchanged. Every other variant still loads
+  by name and stays in the SDK Book's full table. The Roadmap describes Phase 1. The
+  segmentation example uses `lofop-seg` and notes that it still decodes with NMS.
+
+### Fixed
+- The SDK Book said strong augmentation did not support segmentation and pose; it does
+  (masks and keypoints move with their objects).
+
 ## [1.3.2] - 2026-12-14
 
 ### Added

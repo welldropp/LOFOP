@@ -21,6 +21,14 @@ one-to-one branch from exactly one, so it learns to fire once per object. At
 inference only the one-to-one branch runs and its top-scoring locations are
 the detections, with no Non-Maximum Suppression.
 
+v2.1 options (all off by default, so existing configs and checkpoints are
+unchanged): ``norm="bn"`` builds the towers from
+:class:`~lofop.models.blocks.LevelTower` -- shared convolutions with one
+batch-norm per pyramid level, which ``fuse()`` folds into plain convolutions,
+unlike group-norm; ``light_cls=True`` makes the classification tower
+depthwise-separable with a 1x1 classifier; ``o2o_grad_scale`` lets a fraction
+of the one-to-one branch's gradient reach the shared features.
+
 Design rationale: docs/lofop-detect.md sections 2.3 and 2.7.
 """
 
@@ -33,10 +41,14 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
+from lofop.models.blocks import LevelTower, run_tower
 from lofop.registries import HEADS
 
 #: The prediction branches of an :class:`ApexHead`.
 BRANCHES = ("one_to_many", "one_to_one")
+
+#: Tower normalizations: group-norm (the v2 default) or per-level batch-norm (v2.1).
+HEAD_NORMS = ("gn", "bn")
 
 
 def _group_count(width: int) -> int:
@@ -55,6 +67,36 @@ def _tower(in_width: int, width: int, num_convs: int) -> nn.Sequential:
             nn.SiLU(inplace=True),
         ]
     return nn.Sequential(*layers)
+
+
+def _light_gn_tower(in_width: int, width: int, num_convs: int) -> nn.Sequential:
+    """Depthwise-separable group-norm tower (``light_cls`` without ``norm="bn"``)."""
+    layers: list[nn.Module] = []
+    channels = in_width
+    for _ in range(num_convs):
+        layers += [
+            nn.Conv2d(channels, channels, 3, padding=1, groups=channels, bias=False),
+            nn.GroupNorm(_group_count(channels), channels), nn.SiLU(inplace=True),
+            nn.Conv2d(channels, width, 1, bias=False),
+            nn.GroupNorm(_group_count(width), width), nn.SiLU(inplace=True),
+        ]
+        channels = width
+    return nn.Sequential(*layers)
+
+
+def make_tower(in_width: int, width: int, num_convs: int, *, norm: str = "gn",
+               light: bool = False, levels: int = 3) -> nn.Module:
+    """A head tower: group-norm ``nn.Sequential`` or per-level batch-norm :class:`LevelTower`.
+
+    ``light`` makes it depthwise-separable. ``norm="gn", light=False`` is the
+    original v2 tower, layer for layer (so its checkpoints load unchanged).
+    """
+    if norm not in HEAD_NORMS:
+        raise ModelError("Unknown head norm", context={"got": norm, "known": list(HEAD_NORMS)})
+    if norm == "bn":
+        return LevelTower(in_width, width, num_convs, levels, light=light)
+    return _light_gn_tower(in_width, width, num_convs) if light else _tower(
+        in_width, width, num_convs)
 
 
 def _init_prediction_biases(cls_pred: nn.Conv2d, quality_pred: nn.Conv2d) -> None:
@@ -112,13 +154,17 @@ class OneToOneBranch(nn.Module):
         num_convs: int,
         reg_max: int,
         levels: int,
+        norm: str = "gn",
+        light_cls: bool = False,
     ) -> None:
         super().__init__()
-        self.cls_tower = _tower(width, cls_width, num_convs)
-        self.reg_tower = _tower(width, reg_width, num_convs)
+        self.cls_tower = make_tower(width, cls_width, num_convs, norm=norm, light=light_cls,
+                                    levels=levels)
+        self.reg_tower = make_tower(width, reg_width, num_convs, norm=norm, levels=levels)
         cls_in = cls_width if num_convs else width
         reg_in = reg_width if num_convs else width
-        self.cls_pred = nn.Conv2d(cls_in, num_classes, 3, padding=1)
+        self.cls_pred = (nn.Conv2d(cls_in, num_classes, 1) if light_cls
+                         else nn.Conv2d(cls_in, num_classes, 3, padding=1))
         self.box_pred = nn.Conv2d(reg_in, 4 * (reg_max + 1) if reg_max else 4, 3, padding=1)
         self.quality_pred = nn.Conv2d(reg_in, 1, 3, padding=1)
         if reg_max:
@@ -149,6 +195,16 @@ class ApexHead(nn.Module):
             ``False`` (the default here) keeps the single-branch head that
             the ``-v1``, segmentation and pose configs -- and checkpoints
             saved before the CNN detectors became NMS-free -- use.
+        norm: ``"gn"`` (default): group-norm towers, as in v2. ``"bn"``
+            (v2.1): shared convolutions with one batch-norm per level
+            (:class:`~lofop.models.blocks.LevelTower`), folded away by
+            ``fuse()`` so the deployed head is plain convolutions.
+        light_cls: Depthwise-separable classification tower and a 1x1
+            classifier (v2.1). The regression tower stays dense.
+        o2o_grad_scale: Fraction of the one-to-one branch's gradient that
+            reaches the shared backbone and neck in training. ``0.0`` (the
+            default) detaches its input features entirely, as in v2. The
+            forward values are the same either way.
 
     Forward takes ``[P3, P4, P5]`` and returns :class:`HeadOutputs`: class
     logits (B, C, H, W), box distances (B, 4, H, W) in pixels, and quality
@@ -166,23 +222,35 @@ class ApexHead(nn.Module):
         cls_width: int | None = None,
         reg_width: int | None = None,
         nms_free: bool = False,
+        norm: str = "gn",
+        light_cls: bool = False,
+        o2o_grad_scale: float = 0.0,
     ) -> None:
         super().__init__()
         if num_classes < 1:
             raise ModelError("num_classes must be >= 1", context={"num_classes": num_classes})
         if reg_max < 0:
             raise ModelError("reg_max must be >= 0", context={"reg_max": reg_max})
+        if not 0.0 <= o2o_grad_scale <= 1.0:
+            raise ModelError("o2o_grad_scale must be in [0, 1]",
+                             context={"o2o_grad_scale": o2o_grad_scale})
         self.num_classes = num_classes
         self.strides = tuple(strides)
         self.reg_max = reg_max
         self.nms_free = bool(nms_free)
+        self.norm = norm
+        self.light_cls = bool(light_cls)
+        self.o2o_grad_scale = float(o2o_grad_scale)
         cls_width = cls_width or width
         reg_width = reg_width or width
-        self.cls_tower = _tower(width, cls_width, num_convs)
-        self.reg_tower = _tower(width, reg_width, num_convs)
+        levels = len(self.strides)
+        self.cls_tower = make_tower(width, cls_width, num_convs, norm=norm, light=light_cls,
+                                    levels=levels)
+        self.reg_tower = make_tower(width, reg_width, num_convs, norm=norm, levels=levels)
         cls_in = cls_width if num_convs else width
         reg_in = reg_width if num_convs else width
-        self.cls_pred = nn.Conv2d(cls_in, num_classes, 3, padding=1)
+        self.cls_pred = (nn.Conv2d(cls_in, num_classes, 1) if light_cls
+                         else nn.Conv2d(cls_in, num_classes, 3, padding=1))
         self.box_pred = nn.Conv2d(reg_in, 4 * (reg_max + 1) if reg_max else 4, 3, padding=1)
         self.quality_pred = nn.Conv2d(reg_in, 1, 3, padding=1)
         if reg_max:
@@ -198,7 +266,7 @@ class ApexHead(nn.Module):
         if self.nms_free:
             self.one_to_one = OneToOneBranch(
                 num_classes, width, cls_width, reg_width, num_convs, reg_max,
-                len(self.strides),
+                len(self.strides), norm=norm, light_cls=light_cls,
             )
 
     def forward(self, features: list[Tensor], branch: str | None = None) -> HeadOutputs:
@@ -225,11 +293,13 @@ class ApexHead(nn.Module):
                       else "one_to_many")
         if branch == "both" and self.nms_free:
             outputs = self._run(features, self)
-            # The one-to-one branch learns on detached features: the
+            # By default the one-to-one branch learns on detached features: the
             # one-to-many branch's dense supervision alone shapes the shared
             # backbone and neck, and the one-to-one branch learns to pick one
-            # location per object from them.
-            outputs.one_to_one = self._run([f.detach() for f in features], self.one_to_one)
+            # location per object from them. o2o_grad_scale > 0 lets that
+            # fraction of its gradient through (same forward values).
+            outputs.one_to_one = self._run(
+                [self._o2o_input(f) for f in features], self.one_to_one)
             return outputs
         if branch not in BRANCHES and branch != "both":
             raise ModelError("Unknown head branch",
@@ -241,12 +311,21 @@ class ApexHead(nn.Module):
             )
         return self._run(features, self.one_to_one if branch == "one_to_one" else self)
 
+    def _o2o_input(self, feature: Tensor) -> Tensor:
+        """``feature`` for the one-to-one branch: detached, or gradient-scaled."""
+        scale = self.o2o_grad_scale
+        if scale <= 0.0:
+            return feature.detach()
+        if scale >= 1.0:
+            return feature
+        return feature * scale + feature.detach() * (1.0 - scale)
+
     def _run(self, features: list[Tensor], part: nn.Module) -> HeadOutputs:
         """One branch's outputs; ``part`` is this head or its one-to-one branch."""
         cls_out, box_out, quality_out, logits_out = [], [], [], []
         for level, feature in enumerate(features):
-            cls_feat = part.cls_tower(feature)
-            reg_feat = part.reg_tower(feature)
+            cls_feat = run_tower(part.cls_tower, feature, level)
+            reg_feat = run_tower(part.reg_tower, feature, level)
             cls_out.append(part.cls_pred(cls_feat))
             raw = part.box_pred(reg_feat)
             if self.reg_max:

@@ -1,0 +1,8 @@
+# LF-DETR nano with 150 decoder queries (lf-detr-n uses 300). For the
+# query-count ablation; see lf-detr-n-q100.yaml.
+extends: [lf-detr-n.yaml]
+
+model:
+  max_detections: 150
+  head:
+    num_queries: 150

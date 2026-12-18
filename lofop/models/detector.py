@@ -97,6 +97,9 @@ class LofopDetect(nn.Module):
             ``assigner`` -- the same alignment metric, one location per
             box, soft (IoU) class targets. Only for heads built with
             ``nms_free=True``.
+        o2o_weight: Weight of the one-to-one branch's loss terms against the
+            one-to-many ones (an NMS-free head only). ``1.0`` (the default)
+            sums them unweighted, as in v2.
 
     Training an NMS-free head sums both branches' losses: the one-to-many
     terms under their usual keys (``cls``, ``box``, ``quality``, ``dfl``)
@@ -121,8 +124,11 @@ class LofopDetect(nn.Module):
         soft_nms_sigma: float = 0.5,
         assigner: Any = None,
         one_to_one_assigner: Any = None,
+        o2o_weight: float = 1.0,
     ) -> None:
         super().__init__()
+        if o2o_weight < 0:
+            raise ModelError("o2o_weight must be >= 0", context={"o2o_weight": o2o_weight})
         if not isinstance(head, ApexHead):
             got = type(head).__name__
             raise ModelError("LofopDetect requires an ApexHead", context={"got": got})
@@ -163,6 +169,7 @@ class LofopDetect(nn.Module):
             "one_to_one" if head.nms_free else "greedy"
         )
         self.soft_nms_sigma = soft_nms_sigma
+        self.o2o_weight = float(o2o_weight)
         self._channels_last = False
 
     @property
@@ -269,17 +276,25 @@ class LofopDetect(nn.Module):
         pose) can supervise their extra branches on the same assignment
         without re-running the assigner. When ``outputs`` carries an NMS-free
         head's ``one_to_one`` outputs, that branch's losses -- assigned by
-        :attr:`one_to_one_assigner` -- are added as ``o2o_*`` terms.
+        :attr:`one_to_one_assigner` and scaled by :attr:`o2o_weight` -- are
+        added as ``o2o_*`` terms, and each image's aux also carries that
+        branch's ``o2o_positive`` / ``o2o_assigned``.
         """
         losses, aux = self._branch_losses(outputs, images, targets, self.assigner)
         one_to_one = getattr(outputs, "one_to_one", None)
         if one_to_one is not None:
-            extra, _ = self._branch_losses(
+            extra, extra_aux = self._branch_losses(
                 one_to_one, images, targets, self.one_to_one_assigner
             )
+            weight = getattr(self, "o2o_weight", 1.0)
+            if weight != 1.0:
+                extra = {key: value * weight for key, value in extra.items()}
             total = losses["total"] + extra.pop("total")
             losses.update({f"o2o_{key}": value for key, value in extra.items()})
             losses["total"] = total
+            for info, o2o_info in zip(aux, extra_aux):
+                info["o2o_positive"] = o2o_info["positive"]
+                info["o2o_assigned"] = o2o_info["assigned"]
         return losses, aux
 
     def _branch_losses(

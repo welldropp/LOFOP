@@ -34,11 +34,14 @@ from lofop.ops.preprocess import (
 )
 from lofop.training.augment import (
     color_jitter,
+    copy_paste,
     flip_targets,
     horizontal_flip,
     keypoint_flip_index,
+    mixup_targets,
     mosaic,
     mosaic_targets,
+    random_affine,
 )
 
 
@@ -172,6 +175,19 @@ class DetectionTorchDataset(TorchDataset):
             keypoints trade places. By default it is derived from the
             categories' ``keypoint_names`` (COCO ``categories[].keypoints``);
             without names, pose samples are never flipped.
+        affine_scale: ``(low, high)`` zoom range of a random scale-and-shift
+            applied to every training item (after mosaic); ``None`` = off.
+        affine_translate: Largest centre shift of that op, as a fraction of
+            the side.
+        mixup_probability: Chance of blending an item with another
+            (itself mosaicked and zoomed) item, keeping both sets of objects.
+        copy_paste_probability: Chance of pasting instances of another image,
+            cut out by their masks, onto a segmentation item (needs
+            ``include_masks``).
+
+    The last four are off by default; with them off an item is built exactly
+    as before. The training recipes (``Detector.train(recipe=...)``) turn
+    them on.
 
     ``strong_augment`` works for every target: mosaic moves masks and
     keypoints with their objects.
@@ -192,6 +208,10 @@ class DetectionTorchDataset(TorchDataset):
         include_masks: bool = False,
         include_keypoints: bool = False,
         flip_index: list[int] | None = None,
+        affine_scale: tuple[float, float] | None = None,
+        affine_translate: float = 0.0,
+        mixup_probability: float = 0.0,
+        copy_paste_probability: float = 0.0,
     ) -> None:
         self.dataset = dataset
         self.image_size = image_size
@@ -205,11 +225,25 @@ class DetectionTorchDataset(TorchDataset):
         if flip_index is None and include_keypoints:
             flip_index = _flip_index_from_names(dataset)
         self.flip_index = list(flip_index) if flip_index is not None else None
+        self.affine_scale = tuple(affine_scale) if affine_scale is not None else None
+        self.affine_translate = float(affine_translate)
+        self.mixup_probability = float(mixup_probability)
+        self.copy_paste_probability = float(copy_paste_probability)
+        if self.affine_scale is not None and not 0 < self.affine_scale[0] <= self.affine_scale[1]:
+            raise DataError("affine_scale must be (low, high) with 0 < low <= high",
+                            context={"affine_scale": list(self.affine_scale)})
+
+    @property
+    def _recipe_ops(self) -> bool:
+        """Whether any of the recipe augmentations is on."""
+        return bool(self.affine_scale or self.mixup_probability or self.copy_paste_probability)
 
     def __len__(self) -> int:
         return len(self.dataset.samples)
 
     def __getitem__(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
+        if self.augment and self._recipe_ops:
+            return self._recipe_item(index)
         if self.include_masks or self.include_keypoints:
             return self._task_item(index)
         image, boxes, labels, _ = self._load_letterboxed(index)
@@ -236,6 +270,36 @@ class DetectionTorchDataset(TorchDataset):
         can_flip = not self.include_keypoints or self.flip_index is not None
         if self.augment and can_flip and random.random() < self.flip_probability:
             image, target = flip_targets(image, target, self.image_size, self.flip_index)
+        return image, target
+
+    def _recipe_item(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
+        """An item through the full recipe: mosaic, zoom, mixup, copy-paste, colour, flip."""
+        image, target = self._composed(index)
+        if self.mixup_probability and random.random() < self.mixup_probability:
+            other = self._composed(random.randrange(len(self)))
+            image, target = mixup_targets((image, target), other, random.betavariate(32.0, 32.0))
+        if (self.include_masks and self.copy_paste_probability
+                and random.random() < self.copy_paste_probability):
+            donor_image, donor_target = self._load_targets(random.randrange(len(self)))
+            image, target = copy_paste(image, target, donor_image, donor_target)
+        if self.strong_augment:
+            image = color_jitter(image)
+        can_flip = not self.include_keypoints or self.flip_index is not None
+        if can_flip and random.random() < self.flip_probability:
+            image, target = flip_targets(image, target, self.image_size, self.flip_index)
+        return image, target
+
+    def _composed(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
+        """One item, mosaicked (``strong_augment``) and zoomed (``affine_scale``)."""
+        image, target = self._load_targets(index)
+        if self.strong_augment and random.random() < self.mosaic_probability:
+            others = [random.randrange(len(self)) for _ in range(3)]
+            items = [(image, target)] + [self._load_targets(i) for i in others]
+            image, target = mosaic_targets(items, self.image_size)
+        if self.affine_scale:
+            image, target = random_affine(image, target, scale=self.affine_scale,
+                                          translate=self.affine_translate,
+                                          pad_value=DEFAULT_PAD_VALUE)
         return image, target
 
     def _load_targets(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:

@@ -44,6 +44,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 
 import torch
 from torch import nn
@@ -170,6 +171,37 @@ def revert_sync_batchnorm(module: nn.Module) -> nn.Module:
     return converted
 
 
+def parameter_groups(
+    model: nn.Module, *, lr: float, weight_decay: float, no_decay_norm_bias: bool = True,
+    backbone_lr_scale: float = 1.0,
+) -> list[dict[str, Any]]:
+    """Optimizer parameter groups: decay / no-decay, backbone / the rest.
+
+    With ``no_decay_norm_bias``, parameters with at most one dimension
+    (normalization weights, biases, layer scales) get no weight decay.
+    Parameters under ``model.backbone`` train at ``lr * backbone_lr_scale``
+    (with a scale of 1 they share the other groups). Groups keep a fixed
+    order, so a resumed run's optimizer state matches.
+    """
+    backbone = getattr(model, "backbone", None)
+    backbone_ids = ({id(p) for p in backbone.parameters()}
+                    if isinstance(backbone, nn.Module) and backbone_lr_scale != 1.0 else set())
+    buckets: dict[tuple[bool, bool], list[nn.Parameter]] = {}
+    for parameter in model.parameters():
+        in_backbone = id(parameter) in backbone_ids
+        no_decay = no_decay_norm_bias and parameter.ndim <= 1
+        buckets.setdefault((in_backbone, no_decay), []).append(parameter)
+    groups = []
+    for key in sorted(buckets):
+        in_backbone, no_decay = key
+        groups.append({
+            "params": buckets[key],
+            "lr": lr * (backbone_lr_scale if in_backbone else 1.0),
+            "weight_decay": 0.0 if no_decay else weight_decay,
+        })
+    return groups
+
+
 def warmup_cosine_lr(step: int, *, warmup_steps: int, total_steps: int) -> float:
     """LR multiplier: linear warmup then cosine decay to 5% of peak."""
     if warmup_steps > 0 and step < warmup_steps:
@@ -232,6 +264,19 @@ class Trainer:
             defaults to PyTorch's initial seed, so ``torch.manual_seed``
             keeps runs reproducible. Saved in checkpoints and restored on
             resume.
+        momentum: SGD momentum (default 0.9). Ignored by other optimizers.
+        nesterov: Nesterov momentum for SGD.
+        no_decay_norm_bias: Exempt normalization weights, biases and other
+            one-dimensional parameters (layer scales) from weight decay;
+            decay then regularizes only convolution and linear weights.
+        backbone_lr_scale: Learning-rate factor of the parameters under
+            ``model.backbone`` (DETR recipes train the backbone at 0.1x).
+        clip_grad_norm: Maximum gradient norm per optimizer step (default
+            10.0); ``None`` or 0 disables clipping.
+
+    The defaults of the last five keep the optimizer exactly as before (one
+    parameter group); :func:`lofop.training.recipes.resolve_recipe` sets them
+    for the recipes ``Detector.train(recipe=...)`` offers.
     """
 
     def __init__(
@@ -263,6 +308,11 @@ class Trainer:
         target_hook: TargetHook | None = None,
         loss_hook: LossHook | None = None,
         seed: int | None = None,
+        momentum: float | None = None,
+        nesterov: bool = False,
+        no_decay_norm_bias: bool = False,
+        backbone_lr_scale: float = 1.0,
+        clip_grad_norm: float | None = 10.0,
     ) -> None:
         if grad_accum_steps < 1:
             raise ValueError(f"grad_accum_steps must be >= 1, got {grad_accum_steps}")
@@ -314,9 +364,22 @@ class Trainer:
         self._stop_immediate = False
         self.val_data = val_data
 
-        opt_kwargs = {"momentum": 0.9} if optimizer.lower() == "sgd" else {}
+        opt_kwargs: dict[str, Any] = {}
+        if optimizer.lower() == "sgd":
+            opt_kwargs["momentum"] = 0.9 if momentum is None else float(momentum)
+            if nesterov:
+                opt_kwargs["nesterov"] = True
+        if backbone_lr_scale <= 0:
+            raise ValueError(f"backbone_lr_scale must be > 0, got {backbone_lr_scale}")
+        params: Any = self._unwrapped.parameters()
+        if no_decay_norm_bias or backbone_lr_scale != 1.0:
+            params = parameter_groups(
+                self._unwrapped, lr=lr, weight_decay=weight_decay,
+                no_decay_norm_bias=no_decay_norm_bias, backbone_lr_scale=backbone_lr_scale,
+            )
+        self.clip_grad_norm = float(clip_grad_norm) if clip_grad_norm else None
         self.optimizer = OPTIMIZERS.get(optimizer)(
-            self._unwrapped.parameters(), lr=lr, weight_decay=weight_decay, **opt_kwargs
+            params, lr=lr, weight_decay=weight_decay, **opt_kwargs
         )
         steps_per_epoch = max(math.ceil(len(self.train_loader) / grad_accum_steps), 1)
         self.scheduler = build_scheduler(
@@ -470,9 +533,11 @@ class Trainer:
         self.events.emit("checkpoint.saved", epoch=epoch, path=str(path))
 
     def _maybe_close_mosaic(self, epoch: int) -> None:
-        """Switch mosaic off for the last ``close_mosaic_epochs`` epochs."""
+        """Switch mosaic (and mixup) off for the last ``close_mosaic_epochs`` epochs."""
         if self.close_mosaic_epochs <= 0 or epoch < self.epochs - self.close_mosaic_epochs:
             return
+        if getattr(self.train_data, "mixup_probability", 0.0) > 0.0:
+            self.train_data.mixup_probability = 0.0
         if getattr(self.train_data, "mosaic_probability", 0.0) > 0.0:
             self.train_data.mosaic_probability = 0.0
             logger.info("Closing mosaic augmentation for the final %d epochs (from epoch %d)",
@@ -519,7 +584,9 @@ class Trainer:
                 self.scaler.scale(loss / group_size).backward()
             if step_now:
                 self.scaler.unscale_(self.optimizer)
-                nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=10.0)
+                if self.clip_grad_norm:
+                    nn.utils.clip_grad_norm_(self.model.parameters(),
+                                             max_norm=self.clip_grad_norm)
                 self.scaler.step(self.optimizer)
                 self.scaler.update()
                 self.optimizer.zero_grad(set_to_none=True)

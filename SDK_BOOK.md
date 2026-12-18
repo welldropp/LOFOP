@@ -1283,7 +1283,70 @@ det.train(train_data=train, epochs=200, strong_augment=True)
 ```
 
 Recommended for real-data runs. It is off by default so existing runs and benchmarks are
-unchanged. It is **not** yet supported for segmentation or pose variants.
+unchanged. It works for every task: masks and keypoints move with their objects.
+
+### Training recipes
+
+`recipe=` applies a tested set of optimizer, regularization and augmentation settings for
+the model's family in one word. Every keyword you pass to `train()` still wins, and
+`recipe_options` replaces single values:
+
+```python
+det = LOFOP("lofop-s", class_names=names)
+det.train(data="coco", epochs=300, recipe="coco")              # from scratch, large data
+det.train(data="my.yaml", epochs=50, recipe="finetune")        # from trained weights
+det.train(data="coco", epochs=300, recipe="coco", lr=0.02,     # your lr wins
+          recipe_options={"mixup_probability": 0.1, "drop_path": 0.05})
+```
+
+| | CNN detectors (`lofop-*`, seg, pose) | Query detectors (`lf-detr-*`, `lofop-q-*`) |
+|---|---|---|
+| optimizer | SGD, Nesterov momentum 0.937, lr 0.01 (`finetune`: 0.002) | AdamW, lr 2e-4 (`finetune`: 1e-4), backbone at 0.1x |
+| weight decay | 5e-4, on convolution / linear weights only | 1e-4, on weights only |
+| gradient clipping | norm 10 | norm 0.1 |
+| warmup | 3 epochs (`finetune`: 1) | 2 epochs (`finetune`: 1) |
+| mosaic | always (`finetune`: half the items) | half the items |
+| random zoom / shift | scale 0.5-1.5, shift 10% (`finetune`: 0.7-1.3) | same |
+| mixup | 0 / 0.05 / 0.15 for tiny / small / large models | 0 / 0.05 / 0.1 |
+| copy-paste (segmentation) | 0.1, 0.3 for large models | 0.1 |
+| stochastic depth | 0 / 0.05 / 0.1 | 0 |
+| mosaic and mixup off for the last | epochs / 10 epochs, at most 15 | same |
+
+Model size comes from the parameter count: tiny below 3.5 M (`lofop-n`, `lofop-seg`,
+`lf-detr-n`), small below 8 M (`lofop-s`). Small detectors underfit large datasets, so
+their regularization stays light.
+
+What each part does:
+
+- **No decay on normalization weights and biases.** Weight decay pulls weights toward
+  zero. On BatchNorm scales, biases and layer scales that only hurts, so the recipes
+  decay convolution and linear weights only.
+- **Random zoom and shift** (`affine_scale`, `affine_translate`) shows objects at more
+  sizes and positions than letterboxing alone.
+- **Mixup** blends two training images and keeps the objects of both.
+- **Copy-paste** cuts instances out of one image by their masks and pastes them onto
+  another: the strongest augmentation for instance segmentation.
+- **Stochastic depth** randomly skips residual blocks of the backbone during training. It
+  runs as forward hooks that are removed when training ends: it adds no parameters and
+  changes nothing at inference, in checkpoints or in export.
+- **AdamW with a slower backbone and tight clipping** is the optimizer setting
+  transformer detectors need; SGD at 0.01 trains them poorly.
+
+None of this changes the architecture, so latency is unchanged. Checkpoints record the
+recipe they were trained with (`extra.lofop.recipe`). The settings are a starting point,
+not a measured optimum: `benchmarks/recipe_ablation.py` trains the same model with the
+full recipe and with one part removed at a time, and a part belongs in the recipe only if
+removing it lowers mAP on your data:
+
+```bash
+python benchmarks/recipe_ablation.py --model lofop-n --data coco128 --epochs 50
+```
+
+The pieces are also usable alone: the `Trainer` takes `momentum`, `nesterov`,
+`no_decay_norm_bias`, `backbone_lr_scale` and `clip_grad_norm`; `DetectionTorchDataset`
+takes `affine_scale`, `affine_translate`, `mixup_probability` and
+`copy_paste_probability`; `lofop.training.attach_drop_path(model, rate)` adds stochastic
+depth. Their defaults keep today's behaviour.
 
 ### Previewing a batch
 
@@ -1509,7 +1572,79 @@ model:
 
 A checkpoint saved by LOFOP 1.3 or earlier has no one-to-one weights. It still loads,
 with a warning, and decodes its one-to-many branch with NMS as it did; fine-tune it to
-train the one-to-one branch. Segmentation and pose models keep a single branch and NMS.
+train the one-to-one branch. Segmentation and pose models keep a single branch and NMS,
+except the opt-in `lofop-seg-v21` below.
+
+### v2.1 options: lighter heads, NMS-free segmentation, faster LF-DETR
+
+The Phase 1 core models have opt-in v2.1 variants. The v2 models are untouched: same
+architecture, same checkpoint layout, same outputs. Pick a v2.1 variant by name, or set
+its options in your own config:
+
+| v2.1 name | Based on | What changes | Params (M) | FLOPs (G, 640 px) |
+|---|---|---|---|---|
+| `lofop-n-v21` | `lofop-n` | batch-norm head towers, light classification tower | 1.71 (v2 1.81) | 7.2 (v2 8.9) |
+| `lofop-s-v21` | `lofop-s` | as above | 4.98 (v2 5.18) | 16.4 (v2 19.8) |
+| `lofop-seg-v21` | `lofop-seg` | as above, plus **NMS-free** masks | 1.80 (v2 1.97) | 8.5 (v2 11.3) |
+| `lf-detr-n-v21` | `lf-detr-n` | 150 queries, cross-attention on P4/P5 only | 2.23 (same) | 5.8 (v2 9.3) |
+| `lf-detr-n-q150`, `-q100` | `lf-detr-n` | 150 or 100 queries only | 2.23 (same) | 7.6 / 7.0 |
+
+FLOPs here count every operation, attention matrix products included
+(`torch.utils.flop_counter`); parameters are what inference uses. The options:
+
+```yaml
+model:
+  o2o_weight: 1.0             # weight of the one-to-one loss terms (v2: 1.0)
+  head:
+    norm: bn                  # v2: gn
+    light_cls: true           # v2: false
+    o2o_grad_scale: 0.1       # v2: 0.0 (one-to-one branch fully detached)
+  mask_head:                  # segmentation
+    norm: bn
+    light: true
+    one_to_one: true          # NMS-free masks; needs head.nms_free: true
+```
+
+- **`norm: bn`** builds the head towers from `LevelTower`: each convolution is shared by
+  P3, P4 and P5, with one batch-norm per level, so each level keeps its own statistics.
+  `fuse()` folds each level's batch-norm into its own copy of the convolution. The
+  deployed head is then plain convolutions. v2's group-norm cannot be folded, so it stays
+  in the exported graph as extra reduction ops, which are slow on TensorRT and TFLite and
+  awkward to quantize to INT8.
+- **`light_cls: true`** makes the classification tower depthwise-separable (3x3
+  depthwise, then 1x1) with a 1x1 classifier. The regression tower stays dense. Together
+  with `norm: bn` this removes about 45% of the head's compute.
+- **`o2o_grad_scale`** lets that fraction of the one-to-one branch's gradient reach the
+  backbone and neck; the forward pass is unchanged. **`o2o_weight`** scales its loss terms.
+- **NMS-free segmentation.** With an NMS-free head and `mask_head.one_to_one: true`, the
+  StencilHead gets a second coefficient tower trained on the one-to-one assignment
+  (against the shared prototypes, detached). `predict` keeps the one-to-one branch's top
+  locations and reads their masks with no NMS. The ONNX export is a query graph
+  (`nms_free: true`), and `lofop.runtime` builds the masks without PyTorch.
+  `nms_mode="greedy"` still decodes the one-to-many branch and its own coefficients with
+  NMS.
+- **`cross_attention_levels: [1, 2]`** (LF-DETR) makes the decoder's cross-attention read
+  only the P4/P5 tokens: 2,000 of the 8,400 at 640 px. Query selection still ranks every
+  level, so small objects can still seed queries. `num_queries` sets the query count (and
+  `max_detections` must not exceed it).
+
+The v2.1 variants are new architectures: train them from scratch or from a v2
+checkpoint with matching layers. `lf-detr-n-v21` has exactly the parameters of
+`lf-detr-n`, so an `lf-detr-n` checkpoint loads into it directly. Benchmark a v2.1 variant
+against its v2 model on your data before adopting it.
+
+Two scripts check the core models before a long run:
+
+```bash
+# Does training converge? (an overfit check that fits a CPU; use a GPU for real schedules)
+python benchmarks/core_sanity.py --images 16 --epochs 30 --imgsz 320 --device cpu
+# Do fuse(), ONNX Runtime, OpenVINO and TFLite agree with PyTorch?
+python benchmarks/parity_gate.py --weights runs/core_sanity --images 8
+```
+
+`parity_gate.py` compares raw graph outputs and matched detections. It runs OpenVINO at
+f32: OpenVINO's CPU plugin otherwise defaults to bfloat16 on CPUs that support it, which
+is a precision choice, not an export fault.
 
 ### A note on expectations
 
