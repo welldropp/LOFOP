@@ -56,6 +56,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   PyTorch, as raw output differences and matched detections.
 
 ### Changed
+- The licence guardrail accepts MIT as well as Apache-2.0. `lofop.zoo.PERMISSIVE_LICENSES`
+  names the two licences and `lofop.zoo.is_permissive_license()` checks a licence string
+  (SPDX id or common spelling). An RF-DETR model that reports MIT now loads; one that
+  reports any other licence, and every rfdetr[plus] or DINOv3-based DEIMv2 size, is
+  still refused. The README licence table lists the OCR adapters (PP-OCR and docTR
+  Apache-2.0, TrOCR MIT) and the optional TensorRT extra.
 - **README: Phase 1 lineup.** The README's Model Zoo table and model listings now show
   only the four core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`) and
   native OCR; the third-party adapter rows are unchanged. Every other variant still loads
@@ -63,8 +69,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   segmentation example uses `lofop-seg` and notes that it still decodes with NMS.
 
 ### Fixed
+- `LOFOP("model.xml")`, `LOFOP("model.tflite")` and `LOFOP("model.torchscript")` now
+  say that those exports run in OpenVINO, LiteRT and LibTorch, and point to the `.onnx`
+  export, instead of failing with "Unknown model" and a list of variant names.
+- The native detectors' `evaluate()` takes `conf=` and `verbose=` like the adapter and
+  OCR models', so one `model.evaluate(data, conf=..., verbose=False)` call works for
+  every family; it raised `TypeError` on `lofop-*` and `lf-detr-*` models before. The
+  defaults keep the previous scores.
 - The SDK Book said strong augmentation did not support segmentation and pose; it does
   (masks and keypoints move with their objects).
+
+### Security
+- Loading a `.pt` file that carries the LOFOP OCR checkpoint marker no longer unpickles
+  arbitrary objects: the OCR loader now reads checkpoints with `weights_only=True`, like
+  every other LOFOP checkpoint loader, and refuses a crafted file with a `ModelError`
+  instead of running the code inside it. Genuine OCR checkpoints load as before.
 
 ## [1.3.2] - 2026-12-14
 

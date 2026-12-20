@@ -613,6 +613,14 @@ class OnnxModel(LOFOP):
         )
 
 
+# Export formats that run in their own runtime, not through LOFOP(...).
+_RUNTIME_ONLY_SUFFIXES = {
+    ".xml": "OpenVINO (openvino.Core().read_model)",
+    ".tflite": "LiteRT (ai_edge_litert.interpreter.Interpreter)",
+    ".torchscript": "LibTorch / torch.jit.load",
+}
+
+
 def _model_class(model: Any) -> type[LOFOP]:
     """The LOFOP subclass that opens ``model``.
 
@@ -647,6 +655,14 @@ def _model_class(model: Any) -> type[LOFOP]:
                 "load the .onnx export (ONNX Runtime's TensorRT provider gives "
                 "TensorRT speed: providers=['TensorrtExecutionProvider', "
                 "'CUDAExecutionProvider'])",
+                context={"model": str(model)},
+            )
+        if suffix in _RUNTIME_ONLY_SUFFIXES:
+            runtime = _RUNTIME_ONLY_SUFFIXES[suffix]
+            raise LofopError(
+                f"LOFOP(...) opens .pt checkpoints and .onnx exports; a {suffix} file runs "
+                f"in {runtime}. Open the .onnx export of the same model with LOFOP(...), or "
+                f"load this file with {runtime}",
                 context={"model": str(model)},
             )
         from lofop.ocr import is_ocr_name, ocr_class

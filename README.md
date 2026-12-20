@@ -707,7 +707,18 @@ LOFOP is licensed under the Apache License 2.0. See [LICENSE](LICENSE) and [NOTI
 | LOFOP code: core, SDK, runtime, C++ SDK, LOFOP-Detect, LF-DETR, OCR, the LF-BACKV3 code and configs | Apache-2.0 |
 | Grounding DINO (`grounding-dino-tiny`, `-base`) code and weights | Apache-2.0 |
 | RT-DETR, D-FINE, DEIMv2 (`deim-n`), RF-DETR adapter weights | Apache-2.0 |
+| PP-OCR (`rapidocr`, `ppocr-v4`) and docTR (`doctr-mobile`, `doctr-resnet50`) OCR adapters | Apache-2.0 |
+| TrOCR (`trocr-small`, `trocr-base`) OCR adapter weights | MIT |
+| TensorRT (optional `tensorrt` extra) | NVIDIA proprietary |
 | **DINOv3 weights used by LF-BACKV3** (`lf-backv3-t`, `lf-backv3-s`) | **Meta DINOv3 License** (not Apache-2.0) |
+
+Apache-2.0 and MIT are both permissive licences that allow commercial use, modification
+and redistribution, and they combine without conflict. What they ask of you is to keep the
+copyright and licence notices (for Apache-2.0 components, also the [NOTICE](NOTICE) file and
+a note on files you changed). The licence guardrail accepts only these two licences for
+third-party adapters, so `LOFOP(...)` refuses a model that reports any other licence; the one
+exception, LF-BACKV3, is opt-in and named for it. Datasets you train on keep their own
+licences, which LOFOP's dataset hub logs on download.
 
 **Built with DINOv3.** LF-BACKV3 uses Meta's DINOv3 backbones. LOFOP does not ship the
 weights: `pretrained: true` downloads them from the gated Hugging Face repositories, where

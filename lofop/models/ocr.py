@@ -306,7 +306,16 @@ class LofopOCRModel(OCRModel):
 def _load_checkpoint(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise ModelError("OCR checkpoint not found", context={"path": str(path)})
-    checkpoint = torch.load(str(path), map_location="cpu", weights_only=False)
+    # weights_only=True: a checkpoint holds tensors and plain data only, so a
+    # crafted file cannot run code while it is read.
+    try:
+        checkpoint = torch.load(str(path), map_location="cpu", weights_only=True)
+    except Exception as exc:  # pickle.UnpicklingError and friends
+        raise ModelError(
+            "Refused to load the OCR checkpoint: it holds objects other than tensors "
+            "and plain data, so it is not a LOFOP OCR checkpoint",
+            context={"path": str(path), "reason": str(exc).splitlines()[0][:200]},
+        ) from exc
     if not isinstance(checkpoint, dict) or checkpoint.get("format") != CHECKPOINT_MARKER:
         raise ModelError("Not a LOFOP OCR checkpoint", context={"path": str(path)})
     return checkpoint

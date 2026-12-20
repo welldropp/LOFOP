@@ -40,7 +40,8 @@ from lofop.core.exceptions import ModelError
 
 __all__ = [
     "AdapterSpec", "ADAPTER_MODELS", "EXCLUDED_MODELS", "NATIVE_MODELS",
-    "adapter_spec", "list_models", "native_variant", "public_name", "is_adapter_name",
+    "PERMISSIVE_LICENSES", "is_permissive_license", "adapter_spec", "list_models",
+    "native_variant", "public_name", "is_adapter_name",
 ]
 
 CONFIG_DIR = Path(__file__).resolve().parent / "configs" / "lofop-detect"
@@ -157,6 +158,22 @@ _ADAPTER_ALIASES = {
     "grounding-dino-t": "grounding-dino-tiny", "grounding-dino-b": "grounding-dino-base",
     "groundingdino-tiny": "grounding-dino-tiny", "groundingdino-base": "grounding-dino-base",
 }
+
+# Licences LOFOP's adapters accept: permissive, commercial-use-safe licences
+# whose only condition is keeping the copyright and licence notice.
+PERMISSIVE_LICENSES: frozenset[str] = frozenset({"Apache-2.0", "MIT"})
+_LICENSE_ALIASES = {
+    "apache-2.0": "Apache-2.0", "apache 2.0": "Apache-2.0", "apache2": "Apache-2.0",
+    "apache-2": "Apache-2.0", "apache license 2.0": "Apache-2.0",
+    "apache license, version 2.0": "Apache-2.0", "mit": "MIT", "mit license": "MIT",
+}
+
+
+def is_permissive_license(license: object) -> bool:
+    """True when ``license`` names Apache-2.0 or MIT (SPDX id or common spelling)."""
+    text = str(license).strip()
+    return _LICENSE_ALIASES.get(text.lower(), text) in PERMISSIVE_LICENSES
+
 
 # Models deliberately not offered, with the reason shown to the user.
 _PLUS_REASON = (

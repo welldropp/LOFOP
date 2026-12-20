@@ -29,7 +29,8 @@ the same ``predict`` / ``track`` / ``export`` API and the same
   zero-shot (``model.predict("site.jpg", text_prompts=["helmet", "vest"])``).
   Apache-2.0 code and weights, through ``transformers``.
 
-**Licence guardrail.** Only Apache-2.0 models are offered. The rfdetr[plus]
+**Licence guardrail.** Only permissively licensed models are offered:
+Apache-2.0 or MIT (:data:`lofop.zoo.PERMISSIVE_LICENSES`). The rfdetr[plus]
 models (``rfdetr-atto``, ``-femto``, ``-pico``, ``-xl``, ``-2xl``) are under
 Roboflow's Platform Model License, and the DEIMv2 sizes built on DINOv3
 backbones (``deim-s|m|l|x``) under Meta's DINOv3 License; both are refused with a
@@ -53,7 +54,13 @@ from lofop.core.exceptions import LofopError, ModelError, missing_dependency
 from lofop.core.logging import get_logger
 from lofop.deploy.postprocess import Results, as_pil_image, postprocess_query
 from lofop.version import __version__
-from lofop.zoo import EXCLUDED_RFDETR_CLASSES, AdapterSpec, adapter_spec
+from lofop.zoo import (
+    EXCLUDED_RFDETR_CLASSES,
+    PERMISSIVE_LICENSES,
+    AdapterSpec,
+    adapter_spec,
+    is_permissive_license,
+)
 
 __all__ = ["DetrModel", "RTDETRModel", "DFINEModel", "DEIMModel", "RFDETRModel",
            "GroundingDINOModel", "adapter_class", "IMAGENET_MEAN", "IMAGENET_STD"]
@@ -618,7 +625,7 @@ class RFDETRModel(DetrModel):
         super().__init__(model, weights=weights, score_threshold=score_threshold,
                          max_detections=max_detections, class_names=class_names, device=device)
         if self.spec.source in EXCLUDED_RFDETR_CLASSES:  # defence in depth
-            raise ModelError(f"{self.spec.source} is not Apache-2.0 licensed")
+            raise ModelError(f"{self.spec.source} is not Apache-2.0 or MIT licensed")
         if rf_model is None:
             rfdetr = _require("rfdetr", "rfdetr")
             cls = getattr(rfdetr, self.spec.source, None)
@@ -634,11 +641,11 @@ class RFDETRModel(DetrModel):
             rf_model = cls(**model_kwargs)
         model_class = type(rf_model).__name__
         licence = getattr(getattr(rf_model, "model_config", None), "license", _APACHE)
-        if model_class in EXCLUDED_RFDETR_CLASSES or str(licence) != _APACHE:
+        if model_class in EXCLUDED_RFDETR_CLASSES or not is_permissive_license(licence):
             raise ModelError(
-                f"{model_class} is licensed {licence!r}, not Apache-2.0; LOFOP loads "
-                "Apache-2.0 models only, to stay safe for commercial use",
-                context={"model": self.name},
+                f"{model_class} is licensed {licence!r}, not Apache-2.0 or MIT; LOFOP "
+                "loads permissively licensed models only, to stay safe for commercial use",
+                context={"model": self.name, "allowed": sorted(PERMISSIVE_LICENSES)},
             )
         self.rf_model = rf_model
         self.class_names = self._class_override or _rfdetr_class_names(rf_model)
