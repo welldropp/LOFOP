@@ -7,6 +7,7 @@ nothing is downloaded.
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -218,3 +219,24 @@ def test_unknown_export_format_is_refused(trained, tmp_path):
     model, _, _ = trained
     with pytest.raises(LofopError):
         model.export(tmp_path / "ocr.xyz", format="coreml")
+
+
+class _RunsCodeWhenUnpickled:
+    """Pickles to a call of Path.touch: loading it unsafely creates a file."""
+
+    def __init__(self, marker):
+        self.marker = marker
+
+    def __reduce__(self):
+        return (Path.touch, (self.marker,))
+
+
+def test_crafted_ocr_checkpoint_is_refused_without_running_code(tmp_path):
+    marker = tmp_path / "code-ran"
+    path = tmp_path / "crafted.pt"
+    torch.save({"format": "lofop-ocr-checkpoint", "payload": _RunsCodeWhenUnpickled(marker)},
+               str(path))
+    assert is_ocr_checkpoint(path)  # routed to the OCR loader by its marker
+    with pytest.raises(LofopError, match="Refused to load the OCR checkpoint"):
+        LOFOP(str(path))
+    assert not marker.exists()

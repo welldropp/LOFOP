@@ -231,3 +231,32 @@ def test_detector_evaluate_scores_with_the_evaluation_threshold(tmp_path):
         detector.evaluate(val, batch_size=2)
     assert seen and all(value == 0.05 for value in seen)
     assert detector.model.score_threshold == 0.25
+
+
+def test_detector_evaluate_takes_conf_and_verbose_like_every_family(tmp_path):
+    torch = pytest.importorskip("torch")
+    import inspect
+
+    from lofop import Detector
+    from lofop.data.synthetic import generate_shapes_dataset
+    from lofop.models.adapters import DetrModel
+    from lofop.models.ocr import LofopOCRModel
+
+    shared = {"data", "split", "conf", "batch_size", "verbose"}
+    for cls in (Detector, DetrModel, LofopOCRModel):
+        assert shared <= set(inspect.signature(cls.evaluate).parameters), cls.__name__
+
+    val = generate_shapes_dataset(tmp_path / "val", num_images=2, image_size=64, seed=1)
+    detector = Detector("lofop-detect-n", num_classes=3, image_size=64, device="cpu")
+    seen = []
+    predict = detector.model.predict
+
+    def spy(images):
+        seen.append(detector.model.score_threshold)
+        return predict(images)
+
+    detector.model.predict = spy
+    with torch.inference_mode():
+        detector.evaluate(data=val, batch_size=2, conf=0.4, verbose=False)
+    assert seen and all(value == pytest.approx(0.4) for value in seen)
+    assert detector.model.score_threshold == 0.25

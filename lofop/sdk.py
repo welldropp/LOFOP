@@ -26,6 +26,7 @@ lower-level API remains public for users who need more control. Requires the
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import time
 from collections.abc import Sequence
@@ -989,13 +990,16 @@ class Detector(LOFOP):
         return path
 
     def evaluate(self, val_data: Any = None, *, batch_size: int = 8, split: str = "val",
-                 data: Any = None):
+                 data: Any = None, conf: float | None = None, verbose: bool = True):
         """COCO-protocol evaluation on a canonical dataset.
 
         ``val_data`` (or ``data=``, the keyword every LOFOP model family
         takes) is a :class:`~lofop.data.Dataset`, a dataset-hub name
         (``"coco"`` evaluates on its ``val`` split; see ``split``) or a
-        ``data:`` mapping / YAML, as for :meth:`train`.
+        ``data:`` mapping / YAML, as for :meth:`train`. ``conf`` is the
+        lowest score kept (default: the model's threshold, capped at 0.05,
+        as for every family); ``verbose`` logs a one-line summary. Both match
+        the adapter and OCR models' ``evaluate``, so one call works for all.
 
         Returns:
             :class:`~lofop.training.DetectionMetrics` (``map50``,
@@ -1021,13 +1025,22 @@ class Detector(LOFOP):
             batch_size=batch_size, collate_fn=detection_collate,
         )
         predictions, targets = [], []
+        start = time.perf_counter()
         # mAP needs the low-confidence tail; see EVAL_SCORE_THRESHOLD.
-        with torch.inference_mode(), evaluation_threshold(self.model):
+        threshold = (evaluation_threshold(self.model) if conf is None
+                     else _score_threshold(self.model, float(conf)))
+        with torch.inference_mode(), threshold:
             for images, batch_targets in loader:
                 for result in self.model.predict(images.to(self.device, dtype=self.dtype)):
                     predictions.append({k: v.cpu() for k, v in _as_float32(result).items()})
                 targets.extend(batch_targets)
-        return evaluate_detections(predictions, targets)
+        metrics = evaluate_detections(predictions, targets)
+        if verbose:
+            logger.info("%s on %s (%d images, %.1fs): mAP50-95 %.4f  mAP50 %.4f  P %.3f  R %.3f",
+                        self.name, getattr(val_data, "name", "dataset"),
+                        len(val_data.samples), time.perf_counter() - start,
+                        metrics.map50_95, metrics.map50, metrics.precision, metrics.recall)
+        return metrics
 
     # -- deployment ----------------------------------------------------------
 
@@ -1289,6 +1302,20 @@ class Detector(LOFOP):
             f"parameters={self.num_parameters:,}, device={self.device.type}, "
             f"image_size={self.image_size}{precision}{compiled})"
         )
+
+
+@contextlib.contextmanager
+def _score_threshold(model: Any, value: float) -> Any:
+    """Set ``model.score_threshold`` to ``value`` for a block, then restore it."""
+    original = getattr(model, "score_threshold", None)
+    if original is None:
+        yield
+        return
+    model.score_threshold = value
+    try:
+        yield
+    finally:
+        model.score_threshold = original
 
 
 def _as_float32(result: dict[str, Any]) -> dict[str, Any]:

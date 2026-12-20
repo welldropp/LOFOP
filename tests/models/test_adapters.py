@@ -22,7 +22,12 @@ from lofop import LOFOP, Results  # noqa: E402
 from lofop.api import OnnxModel  # noqa: E402
 from lofop.core.exceptions import LofopError, ModelError  # noqa: E402
 from lofop.models.adapters import RFDETRModel, RTDETRModel  # noqa: E402
-from lofop.zoo import ADAPTER_MODELS, adapter_spec  # noqa: E402
+from lofop.zoo import (  # noqa: E402
+    ADAPTER_MODELS,
+    PERMISSIVE_LICENSES,
+    adapter_spec,
+    is_permissive_license,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PLUS_MODELS = ["rfdetr-atto", "rfdetr-femto", "rfdetr-pico", "rfdetr-xl", "rfdetr-2xl"]
@@ -75,6 +80,7 @@ def test_unknown_adapter_names_list_known_models():
 
 def test_every_offered_adapter_is_apache():
     assert all(spec.license == "Apache-2.0" for spec in ADAPTER_MODELS.values())
+    assert all(is_permissive_license(spec.license) for spec in ADAPTER_MODELS.values())
     assert {"rtdetr-l", "rtdetr-x", "rtdetr-v2-s", "rtdetr-v2-m", "rtdetr-v2-l",
             "rfdetr-nano", "rfdetr-small", "rfdetr-medium", "rfdetr-large",
             "rfdetr-seg-nano", "rfdetr-seg-small", "rfdetr-seg-medium",
@@ -83,13 +89,32 @@ def test_every_offered_adapter_is_apache():
 
 def test_rfdetr_model_reporting_another_licence_is_refused():
     stand_in = FakeRF(licence="PML-1.0")
-    with pytest.raises(ModelError, match="not Apache-2.0"):
+    with pytest.raises(ModelError, match="not Apache-2.0 or MIT"):
         LOFOP("rfdetr-nano", rf_model=stand_in, device="cpu")
 
 
+@pytest.mark.parametrize("licence", ["MIT", "mit", "MIT License", "Apache-2.0",
+                                     "Apache 2.0"])
+def test_rfdetr_model_reporting_a_permissive_licence_loads(licence):
+    model = LOFOP("rfdetr-nano", rf_model=FakeRF(licence=licence), device="cpu")
+    assert model.rf_model.model_config.license == licence
+
+
+@pytest.mark.parametrize("licence", ["PML-1.0", "GPL-3.0", "AGPL-3.0", "DINOv3 License",
+                                     "CC-BY-NC-4.0", "", "None"])
+def test_non_permissive_licences_are_refused(licence):
+    assert not is_permissive_license(licence)
+    with pytest.raises(ModelError, match="not Apache-2.0 or MIT"):
+        LOFOP("rfdetr-nano", rf_model=FakeRF(licence=licence), device="cpu")
+
+
+def test_permissive_licence_set_is_apache_and_mit():
+    assert PERMISSIVE_LICENSES == {"Apache-2.0", "MIT"}
+
+
 def test_rfdetr_plus_class_is_refused_even_when_passed_in():
-    plus = type("RFDETRPico", (FakeRF,), {})()
-    with pytest.raises(ModelError, match="not Apache-2.0"):
+    plus = type("RFDETRPico", (FakeRF,), {})(licence="MIT")
+    with pytest.raises(ModelError, match="not Apache-2.0 or MIT"):
         LOFOP("rfdetr-nano", rf_model=plus, device="cpu")
 
 

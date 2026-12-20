@@ -2,7 +2,7 @@
 
 **A complete guide to the LOFOP Python SDK, from your first detection to extending the framework.**
 
-LOFOP 1.3.0 &middot; Python 3.10+ &middot; Apache-2.0
+LOFOP 1.3.2 &middot; Python 3.10+ &middot; Apache-2.0
 
 ---
 
@@ -705,7 +705,9 @@ training needs an explicit `device="cpu"`.
 `rfdetr-pico`, `rfdetr-xl`, `rfdetr-2xl` &mdash; are distributed under Roboflow's
 Platform Model License, not Apache-2.0. LOFOP refuses them with a `ModelError` that
 says why, *before* importing any model library, and refuses any RF-DETR class whose
-own configuration reports a non-Apache licence. The DEIMv2 sizes built on
+own configuration reports a licence other than Apache-2.0 or MIT (the two permissive
+licences in `lofop.zoo.PERMISSIVE_LICENSES`; `lofop.zoo.is_permissive_license()` checks a
+licence string). The DEIMv2 sizes built on
 DINOv3-derived backbones (`deim-s`, `deim-m`, `deim-l`, `deim-x`) are refused the same
 way: those weights fall under Meta's DINOv3 License. YOLOv9 is not offered at all: its
 original code and weights are GPL-3.0, and no MIT-licensed package with verifiable
@@ -805,10 +807,16 @@ to deploy, label a few images with it and train a LOFOP detector. On the command
 |---|---|
 | LOFOP: core, SDK, runtime, C++ SDK, LOFOP-Detect, LF-DETR, OCR, LF-BACKV3 code and configs | Apache-2.0 |
 | Grounding DINO, RT-DETR, D-FINE, DEIMv2 `deim-n`, RF-DETR (non-plus) | Apache-2.0 |
+| PP-OCR (`rapidocr`, `ppocr-v4`), docTR (`doctr-mobile`, `doctr-resnet50`) | Apache-2.0 |
 | TrOCR | MIT |
 | DINOv3 weights used by `lf-backv3-t` / `lf-backv3-s` | Meta DINOv3 License + Acceptable Use Policy; "Built with DINOv3" |
+| TensorRT (optional `tensorrt` extra) | NVIDIA proprietary |
 
-`NOTICE` in the distribution has the full statement.
+Apache-2.0 and MIT are both permissive: commercial use, modification and redistribution
+are allowed, and the two combine without conflict. Keep the copyright and licence notices
+(and, for Apache-2.0 parts, the `NOTICE` file and a note on files you changed). Datasets
+keep their own licences; the dataset hub logs each one on download. `NOTICE` in the
+distribution has the full statement.
 
 ### Reading text: OCR models
 
@@ -2155,6 +2163,15 @@ on pass through.
 An option the format cannot honour raises `LofopError` before any work starts, and the
 error lists the formats that can. ONNX FP16/INT8 conversion is not built in yet.
 
+The `openvino` package sends its own anonymous usage telemetry when its tools run; LOFOP
+sends none. To switch OpenVINO's off, set `OPENVINO_TELEMETRY_OPTOUT=1` in the
+environment (or run `opt_in_out --opt_out` once) before exporting.
+
+OpenVINO's CPU plugin may run an FP32 IR at reduced precision (bf16 or fp16) on CPUs
+that support it, which moves box coordinates by a fraction of a pixel. For results that
+match the ONNX export to float tolerance, compile with
+`core.compile_model(path, "CPU", {"INFERENCE_PRECISION_HINT": "f32"})`.
+
 `nms_free=True` makes the NMS-free requirement explicit: the export goes ahead only for a
 model whose graph needs no NMS (`lofop-n/s/m/ex`, `lofop-mb-n/s`, `lf-detr-*`,
 `lf-detr-*-seg`, `lofop-q-*`, RT-DETR, RF-DETR), and a dense model raises `LofopError`
@@ -2919,7 +2936,7 @@ Detector.load(path, **kwargs) -> Detector
 .to(device) / .cuda(index=None) / .cpu() / .half() / .float() / .eval() -> Detector
 .compile(**torch_compile_kwargs) -> Detector      # .compiled says whether it ran
 .train(config: TrainConfig | None = None, /, **kwargs)   # TrainConfig fields or aliases
-.evaluate(val_data, *, batch_size=8, split="val") -> DetectionMetrics
+.evaluate(val_data, *, batch_size=8, split="val", data=None, conf=None, verbose=True) -> DetectionMetrics
 .export(path=None, *, format=None, half=None, int8=None, dynamic=None,
         config: ExportConfig | None = None, **kwargs) -> Path
 .save(path) -> Path
