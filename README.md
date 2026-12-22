@@ -455,6 +455,7 @@ model = LOFOP("lofop-s", num_classes=80)
 model.train(data="coco", epochs=300, imgsz=640, batch=32, strong_augment=True)
 model.evaluate("coco")                         # the val2017 split
 model.evaluate("coco", protocol="coco")        # official protocol: AP, AP50, AP75, APs/m/l
+                                               # segmentation models: the same six for masks
 ```
 
 The other hub datasets work the same way: `--name voc` (20 classes, VOC2007+2012) and

@@ -3,11 +3,15 @@
 ``model.evaluate(data, protocol="coco")`` scores what the COCO leaderboard
 scores: detections down to a confidence of 0.001, the best 100 per image, in
 the pixels of the original image, summarised as AP (IoU 0.50:0.95), AP50,
-AP75 and the AP of small, medium and large objects.
+AP75 and the AP of small, medium and large objects. A segmentation model gets
+the same six numbers for its masks (``mask_map50_95``, ...), as COCO's
+instance segmentation leaderboard has them.
 
 pycocotools computes the numbers when it is installed
 (``pip install "lofop[coco]"``); without it LOFOP's own evaluator does, by the
-same rules. ``DetectionMetrics.evaluator`` says which one it was. Use
+same rules. ``DetectionMetrics.evaluator`` says which one it was. The two agree
+on boxes and on run-length masks; LOFOP's fills a polygon by the centres of its
+pixels, which can differ along the edge from what pycocotools draws. Use
 pycocotools for every number you publish; ``benchmarks/coco_eval.py`` insists
 on it.
 """
@@ -23,6 +27,14 @@ from typing import TYPE_CHECKING, Any
 from lofop.core.exceptions import DependencyError, LofopError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import Dataset
+from lofop.data.masks import (
+    encode_masks,
+    has_outlines,
+    outline_polygons,
+    outline_rle,
+    rle_area,
+    rle_iou,
+)
 from lofop.training.evaluator import DetectionMetrics, evaluate_detections
 from lofop.training.matching import (
     IOU_THRESHOLDS,
@@ -30,6 +42,7 @@ from lofop.training.matching import (
     UNMATCHED,
     Matcher,
     average_precision,
+    table_measure,
 )
 
 if TYPE_CHECKING:
@@ -66,6 +79,10 @@ class _Boxes:
     area: np.ndarray
     score: np.ndarray
     crowd: np.ndarray
+    #: One run-length mask each, when masks are scored.
+    masks: list[dict[str, Any]] | None = None
+    #: What pycocotools is given as an object's outline: polygons or run lengths.
+    outlines: list[Any] | None = None
 
 
 def pycocotools_version() -> str | None:
@@ -92,7 +109,10 @@ def evaluate_coco(
         predictions: One dict per sample of ``dataset``, in order: ``boxes``
             (K, 4) xyxy in original image pixels, ``scores`` (K,) and
             ``labels`` (K,), the class's position in ``dataset.categories``.
-            The best :data:`COCO_MAX_DETECTIONS` of an image count.
+            ``masks``, for mask AP: (K, H, W) booleans in original image
+            pixels or their run lengths
+            (:func:`lofop.data.masks.encode_masks`). The best
+            :data:`COCO_MAX_DETECTIONS` of an image count.
         dataset: The dataset, with its crowd regions and object areas.
         evaluator: ``"pycocotools"`` or ``"lofop"``; default: pycocotools
             when it is installed.
@@ -102,7 +122,8 @@ def evaluate_coco(
     Returns:
         :class:`~lofop.training.DetectionMetrics` with ``map75`` and
         ``map_small`` / ``map_medium`` / ``map_large`` filled in (``None``
-        for a size the dataset has no object of).
+        for a size the dataset has no object of), and their ``mask_``
+        counterparts when every prediction has masks and the dataset does.
     """
     if len(predictions) != len(dataset.samples):
         raise ValueError("predictions must have one entry per sample of the dataset")
@@ -116,14 +137,28 @@ def evaluate_coco(
     if evaluator == "pycocotools" and version is None:
         raise DependencyError('pycocotools is not installed: pip install "lofop[coco]"')
     objects, found = _objects(dataset), _detections(predictions)
-    summary, per_class_ap50 = engines[evaluator](found, objects, dataset)
     base = _at_confidence(found, objects, len(dataset.samples), confidence_threshold)
+    scores, per_class = _named(*engines[evaluator](found, objects, dataset))
+    scores["per_class_ap50"] = per_class
+    if (predictions and has_outlines(dataset)
+            and all(item.get("masks") is not None for item in predictions)):
+        found, objects = _with_masks(found, objects, predictions, dataset)
+        mask_scores, per_class = _named(*engines[evaluator](found, objects, dataset))
+        scores.update({f"mask_{name}": value for name, value in mask_scores.items()})
+        scores["per_class_mask_ap50"] = per_class
     return replace(
-        base, map50=summary["ap50"] or 0.0, map50_95=summary["all"] or 0.0,
-        map75=summary["ap75"], map_small=summary["small"], map_medium=summary["medium"],
-        map_large=summary["large"], per_class_ap50=per_class_ap50, protocol="coco",
+        base, **scores, protocol="coco",
         evaluator=f"pycocotools {version}" if evaluator == "pycocotools" else "lofop",
     )
+
+
+def _named(summary: dict[str, float | None], per_class: dict[int, float]) -> tuple[dict, dict]:
+    """An evaluator's summary under the names of :class:`DetectionMetrics`."""
+    return {
+        "map50": summary["ap50"] or 0.0, "map50_95": summary["all"] or 0.0,
+        "map75": summary["ap75"], "map_small": summary["small"],
+        "map_medium": summary["medium"], "map_large": summary["large"],
+    }, per_class
 
 
 # -- flat arrays ---------------------------------------------------------------------
@@ -161,6 +196,30 @@ def _detections(predictions: list[dict[str, Any]]) -> _Boxes:
                   np.zeros(len(image), dtype=bool))
 
 
+def _with_masks(found: _Boxes, objects: _Boxes, predictions: list[dict[str, Any]],
+                dataset: Dataset) -> tuple[_Boxes, _Boxes]:
+    """The same detections and objects, to be compared and sized by their masks."""
+    import numpy as np
+
+    masks: list[dict[str, Any]] = []
+    outlines: list[Any] = []
+    truth: list[dict[str, Any]] = []
+    areas: list[float] = []
+    for item, sample in zip(predictions, dataset.samples):
+        rles = item["masks"] if isinstance(item["masks"], list) else encode_masks(item["masks"])
+        score = np.asarray(item["scores"], dtype=np.float64).reshape(-1)
+        masks.extend(rles[i] for i in np.argsort(-score, kind="stable")[:COCO_MAX_DETECTIONS])
+        # A rotated photo is upright in the predictions, whatever its file says.
+        height, width = rles[0]["size"] if rles else (sample.height, sample.width)
+        for annotation in sample.annotations:
+            rle = outline_rle(annotation, height, width)
+            truth.append(rle)
+            outlines.append(outline_polygons(annotation) if annotation.mask_rle is None else rle)
+            areas.append(rle_area(rle) if annotation.mask_area is None else annotation.mask_area)
+    return (replace(found, masks=masks, area=np.array([rle_area(rle) for rle in masks])),
+            replace(objects, masks=truth, outlines=outlines, area=np.array(areas)))
+
+
 # -- the two evaluators ----------------------------------------------------------------
 
 
@@ -168,8 +227,18 @@ def _by_lofop(found: _Boxes, objects: _Boxes, dataset: Dataset):
     import numpy as np
 
     classes = max(len(dataset.categories), 1)
+    measure = None
+    if objects.masks is not None:
+        images = np.arange(1, len(dataset.samples))
+        spans = [np.split(np.arange(len(items.image)), np.searchsorted(items.image, images))
+                 for items in (found, objects)]
+        measure = table_measure(
+            [rle_iou([found.masks[i] for i in mine], [objects.masks[i] for i in theirs],
+                     objects.crowd[theirs]) for mine, theirs in zip(*spans)],
+            found.image, objects.image)
     matcher = Matcher(found.box, found.score, found.image * classes + found.label,
-                      objects.box, objects.image * classes + objects.label, objects.crowd)
+                      objects.box, objects.image * classes + objects.label, objects.crowd,
+                      measure=measure)
     # Per class, all images together, by falling score; ties keep the image order.
     order = np.lexsort((found.image, -found.score, found.label))
     first = np.searchsorted(found.label[order], np.arange(classes + 1))
@@ -205,7 +274,19 @@ def _by_pycocotools(found: _Boxes, objects: _Boxes, dataset: Dataset):
     from pycocotools.coco import COCO
     from pycocotools.cocoeval import COCOeval
 
-    images = [{"id": number + 1} for number in range(len(dataset.samples))]
+    by_mask = objects.masks is not None
+    images = [{"id": number + 1, "height": sample.height, "width": sample.width}
+              for number, sample in enumerate(dataset.samples)]
+    if by_mask:
+        from pycocotools import mask as coco_mask
+
+        for items in (found, objects):  # sizes as predicted: photos may be rotated
+            for number, rle in zip(items.image.tolist(), items.masks):
+                images[number]["height"], images[number]["width"] = rle["size"]
+
+        def packed(outline: Any) -> Any:
+            return outline if isinstance(outline, list) else coco_mask.frPyObjects(
+                outline, *outline["size"])
     categories = [{"id": i + 1, "name": c.name} for i, c in enumerate(dataset.categories)]
 
     def record(items: _Boxes) -> Any:
@@ -218,13 +299,16 @@ def _by_pycocotools(found: _Boxes, objects: _Boxes, dataset: Dataset):
                 np.stack([x1, y1, x2 - x1, y2 - y1], axis=1).tolist(), items.area.tolist(),
                 items.crowd.tolist(), items.score.tolist()))
         ]
+        if by_mask:
+            for annotation, outline in zip(annotations, items.outlines or items.masks):
+                annotation["segmentation"] = packed(outline)
         coco = COCO()
         coco.dataset = {"images": images, "categories": categories, "annotations": annotations}
         coco.createIndex()
         return coco
 
     with contextlib.redirect_stdout(io.StringIO()):  # it prints its progress
-        run = COCOeval(record(objects), record(found), "bbox")
+        run = COCOeval(record(objects), record(found), "segm" if by_mask else "bbox")
         run.evaluate()
         run.accumulate()
         run.summarize()

@@ -18,6 +18,7 @@ from lofop.training.evaluator import (
     DetectionMetrics,
     evaluate_detections,
     evaluation_threshold,
+    with_mask_iou,
 )
 from lofop.training.hooks import TensorBoardHook, attach_tensorboard
 from lofop.training.recipes import RECIPES, Recipe, attach_drop_path, resolve_recipe
@@ -52,4 +53,5 @@ __all__ = [
     "DetectionMetrics",
     "evaluate_detections",
     "evaluate_coco",
+    "with_mask_iou",
 ]

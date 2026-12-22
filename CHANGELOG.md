@@ -42,6 +42,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   return its boxes without keypoints.
 
 ### Fixed
+- Evaluating a segmentation model kept the full-size masks of every image in memory until the
+  end, too much for a dataset like COCO. They are now compared and dropped image by image.
 - **RT-DETR and D-FINE trained on phone photos lying on their side**: training ignored the EXIF
   rotation tag that prediction applies, so the boxes did not match the picture. Training now
   opens images like the native models do. RF-DETR gets an upright copy of such photos, because
@@ -91,6 +93,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   CPU (gloo), also while rank 0 saves checkpoints.
 
 ### Added
+- **Mask AP for segmentation models** (`lofop-seg`, `lf-detr-seg`, `rfdetr-seg-*`), which were
+  scored on their boxes only. `evaluate()` and every training epoch return `mask_map50` and
+  `mask_map50_95`; `protocol="coco"` adds `mask_map75` and the three sizes and gives exactly the
+  numbers of pycocotools' `segm` evaluation. The fields are `None` for box models and for
+  datasets without outlines. Run history, TensorBoard, `lofop evaluate` and
+  `benchmarks/coco_eval.py` show them.
+- COCO run-length masks (crowd regions, brushed objects) are read, kept when saving COCO files
+  and used as they are in scoring and training (`BoxAnnotation.mask_rle`, `lofop.data.masks`).
+  Before, such an object trained as if its whole box were the mask.
 - RF-DETR training reports every batch, epoch and checkpoint (`train.batch_end`,
   `train.epoch_end`, `checkpoint.saved`), so `lofop.mlops` records its history, and
   `stop_training()` stops it after the current batch. Before, LOFOP saw only the start and the

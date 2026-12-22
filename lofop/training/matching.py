@@ -45,14 +45,17 @@ class Matcher:
         object_keys: Integer key of each object.
         crowd: Which objects are crowd regions (default: none).
         min_iou: The lowest IoU threshold that will be asked for.
+        measure: ``(detections, objects) -> IoUs`` of index pairs, for
+            overlaps other than those of the boxes, such as those of masks
+            (:func:`table_measure`). The boxes are not read then.
     """
 
     def __init__(self, boxes, scores, keys, object_boxes, object_keys, crowd=None,
-                 *, min_iou: float = 0.5) -> None:
+                 *, min_iou: float = 0.5, measure=None) -> None:
         import numpy as np
 
-        self.count = len(boxes)
-        self.crowd = (np.zeros(len(object_boxes), dtype=bool) if crowd is None
+        self.count = len(scores)
+        self.crowd = (np.zeros(len(object_keys), dtype=bool) if crowd is None
                       else np.asarray(crowd, dtype=bool))
         #: Detection indices by key, then by falling score: the greedy order.
         self.order = np.lexsort((-scores, keys))
@@ -68,7 +71,7 @@ class Matcher:
             done = ends[start - 1] if start else 0
             stop = max(int(np.searchsorted(ends, done + _CHUNK, side="right")), start + 1)
             found.append(self._overlaps(
-                boxes, object_boxes, by_key, np.arange(start, stop),
+                measure or self._of_boxes(boxes, object_boxes), by_key, np.arange(start, stop),
                 first[start:stop], counts[start:stop], min_iou,
             ))
             start = stop
@@ -78,25 +81,34 @@ class Matcher:
         best = np.lexsort((-item, -iou, rank))
         self._rank, self._object, self._iou = rank[best], item[best], iou[best]
 
-    def _overlaps(self, boxes, object_boxes, by_key, ranks, first, counts, min_iou):
+    def _overlaps(self, measure, by_key, ranks, first, counts, min_iou):
         """``(rank, object, iou)`` of the pairs of some detections that overlap enough."""
         import numpy as np
 
         rank = np.repeat(ranks, counts)
         within = np.arange(len(rank)) - np.repeat(np.cumsum(counts) - counts, counts)
         item = by_key[np.repeat(first, counts) + within]
-        found, truth = boxes[self.order[rank]], object_boxes[item]
-        size = np.clip(np.minimum(found[:, 2:], truth[:, 2:])
-                       - np.maximum(found[:, :2], truth[:, :2]), 0, None)
-        inside = size[:, 0] * size[:, 1]
-        area, truth_area = _areas(found), _areas(truth)
-        crowd = self.crowd[item]
-        # A crowd's IoU is the share of the detection's own area inside it.
-        union = np.clip(np.where(crowd, area, area + truth_area - inside),
-                        np.where(crowd, 1e-12, 1e-7).astype(area.dtype), None)
-        iou = inside / union
+        iou = measure(self.order[rank], item)
         keep = iou >= min_iou
         return rank[keep], item[keep], iou[keep]
+
+    def _of_boxes(self, boxes, object_boxes):
+        """The :class:`Matcher` measure of plain boxes."""
+        import numpy as np
+
+        def measure(detections, objects):
+            found, truth = boxes[detections], object_boxes[objects]
+            size = np.clip(np.minimum(found[:, 2:], truth[:, 2:])
+                           - np.maximum(found[:, :2], truth[:, :2]), 0, None)
+            inside = size[:, 0] * size[:, 1]
+            area, truth_area = _areas(found), _areas(truth)
+            crowd = self.crowd[objects]
+            # A crowd's IoU is the share of the detection's own area inside it.
+            union = np.clip(np.where(crowd, area, area + truth_area - inside),
+                            np.where(crowd, 1e-12, 1e-7).astype(area.dtype), None)
+            return inside / union
+
+        return measure
 
     def match(self, iou_threshold: float, ignored=None) -> tuple[np.ndarray, np.ndarray]:
         """Match greedily at one IoU threshold.
@@ -150,6 +162,42 @@ class Matcher:
         near = self.crowd[self._object] & (self._iou >= share)
         inside[self.order[self._rank[near]]] = True
         return inside
+
+
+def table_measure(tables, images, object_images):
+    """A :class:`Matcher` measure that looks the IoUs up in one table per image.
+
+    Args:
+        tables: Per image, the IoU of each of its detections (rows) with each
+            of its objects (columns).
+        images: The image of each detection.
+        object_images: The image of each object. Within an image, rows and
+            columns follow the order of these two arrays.
+    """
+    import numpy as np
+
+    widths = np.array([table.shape[1] for table in tables], dtype=np.int64)
+    sizes = np.array([table.size for table in tables], dtype=np.int64)
+    offsets = np.cumsum(sizes) - sizes
+    values = np.concatenate([np.asarray(table).ravel() for table in tables]) if tables else None
+    row, column = _place_within(images), _place_within(object_images)
+
+    def measure(detections, objects):
+        image = images[detections]
+        return values[offsets[image] + row[detections] * widths[image] + column[objects]]
+
+    return measure
+
+
+def _place_within(groups: np.ndarray) -> np.ndarray:
+    """The position of each entry among those of its own group."""
+    import numpy as np
+
+    order = np.argsort(groups, kind="stable")
+    ordered = groups[order]
+    place = np.empty(len(groups), dtype=np.int64)
+    place[order] = np.arange(len(groups)) - np.searchsorted(ordered, ordered)
+    return place
 
 
 def _areas(boxes: np.ndarray) -> np.ndarray:

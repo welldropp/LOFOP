@@ -3,8 +3,8 @@
 Layout: a single JSON file (``instances_*.json`` style) with ``images``,
 ``annotations``, and ``categories`` arrays. COCO boxes are ``[x, y, w, h]``
 absolute pixels and convert losslessly to the canonical xyxy form. COCO
-category ids, image ids, object areas and ``iscrowd`` flags survive a
-round-trip.
+category ids, image ids, object areas, ``iscrowd`` flags and run-length masks
+survive a round-trip.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from lofop.core.exceptions import DataError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample
 from lofop.data.formats.base import FORMATS, DatasetAdapter
+from lofop.data.masks import valid_rle
 
 logger = get_logger(__name__)
 
@@ -75,7 +76,7 @@ class CocoAdapter(DatasetAdapter):
             dataset.add_sample(sample)
 
         known_categories = {c.id for c in categories}
-        skipped = 0
+        skipped = damaged = 0
         for ann in payload["annotations"]:
             image_id = int(ann["image_id"])
             if image_id not in samples:
@@ -100,6 +101,10 @@ class CocoAdapter(DatasetAdapter):
             raw_seg = ann.get("segmentation")
             if isinstance(raw_seg, list) and raw_seg and isinstance(raw_seg[0], list):
                 segmentation = [[float(v) for v in poly] for poly in raw_seg]
+            mask_rle = None
+            if isinstance(raw_seg, dict):  # run lengths: crowd regions, brushed masks
+                mask_rle = valid_rle(raw_seg, sample.height, sample.width)
+                damaged += mask_rle is None
             keypoints = None
             raw_kp = ann.get("keypoints")
             if isinstance(raw_kp, list) and raw_kp and len(raw_kp) % 3 == 0:
@@ -110,11 +115,14 @@ class CocoAdapter(DatasetAdapter):
             sample.annotations.append(
                 BoxAnnotation(bbox=(x, y, x + w, y + h), category_id=category_id,
                               attributes=attributes, segmentation=segmentation,
-                              keypoints=keypoints,
+                              keypoints=keypoints, mask_rle=mask_rle,
                               mask_area=float(ann["area"]) if ann.get("area") else None)
             )
         if skipped:
             logger.warning("Skipped %d annotations referencing unknown images", skipped)
+        if damaged:
+            logger.warning("Ignored %d run-length masks that do not fit their image; "
+                           "those objects keep their box only", damaged)
         return dataset
 
     def save(self, dataset: Dataset, target: str | Path) -> None:
@@ -140,6 +148,11 @@ class CocoAdapter(DatasetAdapter):
                     record["text"] = box.attributes["text"]
                 if box.segmentation is not None:
                     record["segmentation"] = box.segmentation
+                elif box.mask_rle is not None:
+                    counts = box.mask_rle["counts"]  # an array when LOFOP made it
+                    record["segmentation"] = {
+                        "size": list(box.mask_rle["size"]),
+                        "counts": counts.tolist() if hasattr(counts, "tolist") else counts}
                 if box.keypoints is not None:
                     record["keypoints"] = [v for kp in box.keypoints for v in kp]
                     record["num_keypoints"] = sum(1 for kp in box.keypoints if kp[2] > 0)

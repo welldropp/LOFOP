@@ -518,7 +518,7 @@ formats.
 | `yolo` | dataset root directory | `classes.txt`, `images/`, `labels/*.txt` (normalized cxcywh) |
 | `voc` | dataset root directory | `Annotations/*.xml`, `JPEGImages/` |
 
-Round-trip caveats: COCO preserves category/image ids and `iscrowd`; YOLO reassigns contiguous
+Round-trip caveats: COCO preserves category/image ids, `iscrowd` and masks; YOLO reassigns contiguous
 class indices (inherent to the format) and reads image sizes from the files; VOC preserves the
 `difficult` flag. Full reference: [`docs/data.md`](docs/data.md).
 
@@ -629,7 +629,8 @@ interpolated AP, mAP@50:95, and micro precision/recall. COCO crowd regions are i
 COCO's crowd IoU rule (targets may carry `crowd_boxes` and `crowd_labels`). It also returns F1 (the harmonic mean
 of the micro precision/recall), per-class precision/recall, and a class confusion matrix
 (cross-class matching, with a trailing background row/column for spurious detections and missed
-ground truths). Use it directly via `lofop.training.evaluate_detections` (section 11), or through
+ground truths). Segmentation models also get the mAP of their masks (`mask_map50`,
+`mask_map50_95`), when the dataset has outlines. Use it directly via `lofop.training.evaluate_detections` (section 11), or through
 `lofop evaluate` for a dataset on disk.
 
 ## 9. Export and deployment

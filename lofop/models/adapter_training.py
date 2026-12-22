@@ -139,15 +139,21 @@ def match_classes(model_names: list[str], dataset_names: list[str]) -> dict[int,
     return dict(sorted(matched.items()))
 
 
-def _image_boxes(dataset: Dataset, sample: Any, *,
-                 crowd: bool = False) -> tuple[list[list[float]], list[int]]:
-    """A sample's valid boxes (xyxy pixels, clipped) and contiguous labels.
+def _image_boxes(dataset: Dataset, sample: Any) -> tuple[list[list[float]], list[int]]:
+    """A sample's valid boxes (xyxy pixels, clipped) and contiguous labels, without crowds."""
+    boxes, labels, _ = _image_objects(dataset, sample)
+    return boxes, labels
+
+
+def _image_objects(dataset: Dataset, sample: Any, *, crowd: bool = False,
+                   ) -> tuple[list[list[float]], list[int], list[Any]]:
+    """A sample's valid boxes, their labels and the annotations they come from.
 
     COCO crowd regions are no objects: they are left out, or with ``crowd``
     returned alone.
     """
     index = dataset.category_index()
-    boxes, labels = [], []
+    boxes, labels, annotations = [], [], []
     for annotation in sample.annotations:
         if annotation.is_crowd != crowd:
             continue
@@ -158,7 +164,8 @@ def _image_boxes(dataset: Dataset, sample: Any, *,
             continue  # flat or unknown boxes carry no signal
         boxes.append([x1, y1, x2, y2])
         labels.append(index[annotation.category_id])
-    return boxes, labels
+        annotations.append(annotation)
+    return boxes, labels, annotations
 
 
 # -- evaluation ------------------------------------------------------------------------
@@ -201,14 +208,16 @@ def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
     Predictions are matched to the dataset's classes by name, so a COCO
     model scores on any dataset whose class names it knows ("person", "car",
     ...) and a fine-tuned model on its own dataset. Boxes are compared in
-    original image pixels. ``protocol="coco"`` scores by the official COCO
+    original image pixels, and so are the masks of a segmentation model when
+    the dataset has outlines. ``protocol="coco"`` scores by the official COCO
     protocol (:mod:`lofop.training.coco`). ``workers`` processes read the
     image files (``None``: up to 4 for 64 images or more, where that is safe).
     """
     import torch
 
+    from lofop.data.masks import encode_masks, has_outlines, outline_rle
     from lofop.training.coco import evaluate_coco
-    from lofop.training.evaluator import evaluate_detections, score_floor
+    from lofop.training.evaluator import evaluate_detections, score_floor, with_mask_iou
 
     names = dataset_class_names(dataset)
     mapping = match_classes(list(model.class_names), names)
@@ -226,22 +235,32 @@ def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
     predictions, targets = [], []
     start = time.perf_counter()
     images = _images(dataset, workers)
+    outlined = has_outlines(dataset)
     for number, (sample, image) in enumerate(zip(dataset.samples, images), 1):
-        target = {}
-        for prefix, crowd in (("", False), ("crowd_", True)):
-            boxes, labels = _image_boxes(dataset, sample, crowd=crowd)
-            target[f"{prefix}boxes"] = torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4)
-            target[f"{prefix}labels"] = torch.tensor(labels, dtype=torch.long)
-        targets.append(target)
         [result] = model.predict(image, conf=threshold)
         keep = [i for i, label in enumerate(result.labels) if int(label) in mapping]
-        predictions.append({
+        masks = getattr(result, "masks", None) if outlined else None
+        masks = None if masks is None else masks[keep]
+        target: dict[str, Any] = {}
+        for prefix, crowd in (("", False), ("crowd_", True)):
+            boxes, labels, annotations = _image_objects(dataset, sample, crowd=crowd)
+            target[f"{prefix}boxes"] = torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4)
+            target[f"{prefix}labels"] = torch.tensor(labels, dtype=torch.long)
+            if masks is not None and protocol == "lofop":
+                target[f"{prefix}masks"] = [outline_rle(annotation, *masks.shape[1:])
+                                            for annotation in annotations]
+        targets.append(target)
+        prediction: dict[str, Any] = {
             "boxes": torch.tensor([result.boxes[i] for i in keep],
                                   dtype=torch.float32).reshape(-1, 4),
             "scores": torch.tensor([result.scores[i] for i in keep], dtype=torch.float32),
             "labels": torch.tensor([mapping[int(result.labels[i])] for i in keep],
                                    dtype=torch.long),
-        })
+        }
+        if masks is not None:
+            prediction["masks"] = encode_masks(masks) if protocol == "coco" else masks
+        predictions.append(with_mask_iou(prediction, target) if protocol == "lofop"
+                           else prediction)
         if verbose and number % 200 == 0:
             logger.info("evaluated %d/%d images", number, len(dataset.samples))
     metrics = (evaluate_coco(predictions, dataset) if protocol == "coco"
@@ -556,7 +575,7 @@ def _coco_split(dataset: Dataset, segment: bool, copies: Path) -> dict[str, Any]
                     "iscrowd": int(annotation.attributes.get("iscrowd", 0) or 0)}
             if annotation.segmentation:
                 item["segmentation"] = annotation.segmentation
-            elif segment:  # a crowd's run-length mask is not loaded: its box stands in
+            elif segment:  # a crowd's run lengths break rfdetr before 1.8: its box stands in
                 item["segmentation"] = [[x1, y1, x2, y1, x2, y2, x1, y2]]
             annotations.append(item)
     return {
@@ -593,6 +612,7 @@ def write_rfdetr_dataset(train: Dataset, val: Dataset, root: Path, *,
 _RFDETR_METRICS = {
     "map50_95": "val/mAP_50_95", "map50": "val/mAP_50", "map75": "val/mAP_75",
     "precision": "val/precision", "recall": "val/recall", "f1": "val/F1",
+    "mask_map50_95": "val/segm_mAP_50_95", "mask_map50": "val/segm_mAP_50",
 }
 
 

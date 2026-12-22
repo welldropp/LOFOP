@@ -61,6 +61,9 @@ class BoxAnnotation:
         mask_area: Area of the object's own outline in pixels (COCO ``area``),
             when the dataset records it. COCO sorts objects into small, medium
             and large by it.
+        mask_rle: Instance mask as COCO run lengths, ``{"size": [height,
+            width], "counts": ...}``, for an object drawn as pixels instead of
+            polygons (COCO crowd regions, brush annotations).
     """
 
     bbox: tuple[float, float, float, float]
@@ -69,6 +72,7 @@ class BoxAnnotation:
     segmentation: list[list[float]] | None = None
     keypoints: list[tuple[float, float, int]] | None = None
     mask_area: float | None = None
+    mask_rle: dict[str, Any] | None = None
 
     @property
     def width(self) -> float:

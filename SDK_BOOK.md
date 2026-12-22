@@ -1665,10 +1665,28 @@ python benchmarks/coco_eval.py runs/train/best.pt dfine-n -o results/coco.json
 
 Evaluation follows the COCO protocol. Crowd regions (`iscrowd`) are ignored as COCO defines
 it: they are no missed objects, and a detection inside one of its class is not counted as an
-error. Training never uses them as targets. Note a current limit: the evaluator scores
-**boxes only**. Mask mAP and keypoint OKS are not implemented yet, so segmentation and
-pose quality cannot be measured natively &mdash; this is on the roadmap and this book will
-not pretend otherwise.
+error. Training never uses them as targets.
+
+**Masks.** Segmentation models (`lofop-seg`, `lf-detr-seg`, their sizes, and
+`rfdetr-seg-*`) are scored on their masks as well as their boxes, whenever the dataset has
+outlines (COCO polygons or run-length masks):
+
+```python
+metrics = model.evaluate("coco", protocol="coco")     # a segmentation model
+metrics.mask_map50_95, metrics.mask_map50, metrics.mask_map75
+metrics.mask_map_small, metrics.mask_map_medium, metrics.mask_map_large
+```
+
+They are `None` for a box model or a box-only dataset. With pycocotools installed the COCO
+protocol gives exactly the numbers of its `segm` evaluation. Without it, LOFOP's evaluator
+fills polygons by pixel centres, which differs from pycocotools by a few pixels along an edge.
+The default protocol compares masks at the model's input size (`rfdetr-seg-*`: in the original
+image). Every training epoch reports `mask_map50` and `mask_map50_95` too, but the best
+checkpoint is still chosen by the boxes' mAP@50:95. Precision, recall, F1 and the confusion
+matrix are those of the boxes.
+
+A current limit: keypoint OKS is not implemented, so pose models are scored on their
+**boxes only**.
 
 ### Benchmarking models
 

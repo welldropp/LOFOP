@@ -61,6 +61,7 @@ from lofop.training.evaluator import (
     DetectionMetrics,
     evaluate_detections,
     evaluation_threshold,
+    with_mask_iou,
 )
 from lofop.training.schedulers import build_scheduler
 from lofop.training.torch_data import DetectionTorchDataset, detection_collate
@@ -667,8 +668,10 @@ class Trainer:
         predictions, targets = [], []
         with evaluation_threshold(model):
             for images, batch_targets in loader:
-                for result in model.predict(images.to(self.device)):
-                    predictions.append({key: value.cpu() for key, value in result.items()})
+                for result, target in zip(model.predict(images.to(self.device)), batch_targets):
+                    result = with_mask_iou(result, target)
+                    predictions.append({key: value.cpu() if torch.is_tensor(value) else value
+                                        for key, value in result.items()})
                 targets.extend(batch_targets)
         metrics = evaluate_detections(predictions, targets)
         logger.info(

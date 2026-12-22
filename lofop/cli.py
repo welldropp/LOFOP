@@ -354,7 +354,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
     if "val_source" in data:
         val_ds = DetectionTorchDataset(
             load_dataset(data.format, data.val_source, **load_kwargs("val")),
-            image_size=image_size,
+            image_size=image_size, evaluation_masks=hasattr(model, "mask_head"),
         )
     record = {
         "format": 1,
@@ -562,6 +562,11 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     sizes = {"map75": metrics.map75, "map_small": metrics.map_small,
              "map_medium": metrics.map_medium, "map_large": metrics.map_large}
     result.update(sizes)
+    masks = {key: getattr(metrics, key) for key in (
+        "mask_map50_95", "mask_map50", "mask_map75", "mask_map_small", "mask_map_medium",
+        "mask_map_large")}
+    if metrics.mask_map50 is not None:
+        result.update(masks, per_class_mask_ap50=metrics.per_class_mask_ap50)
     if args.json:
         print(json.dumps(result, indent=2))
     else:
@@ -572,6 +577,9 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
                 label = {"map75": "mAP@75"}.get(key, key.replace("map_", "mAP "))
                 print(f"{label:10s}: {'-' if value is None else format(value, '.4f')}")
             print(f"evaluator : {metrics.evaluator}")
+        if metrics.mask_map50 is not None:
+            print(f"mask mAP@50    : {metrics.mask_map50:.4f}")
+            print(f"mask mAP@50:95 : {metrics.mask_map50_95:.4f}")
         print(f"precision : {metrics.precision:.4f}")
         print(f"recall    : {metrics.recall:.4f}")
         print(f"F1        : {metrics.f1:.4f}")

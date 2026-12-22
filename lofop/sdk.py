@@ -637,17 +637,9 @@ class Detector(LOFOP):
         scores = raw["scores"].cpu()[index].tolist()
         labels = raw["labels"].cpu()[index].tolist()
         width, height = meta.width, meta.height
-        _, new_w, new_h, pad_left, pad_top = letterbox_geometry(width, height, self.image_size)
         masks = None
-        if "masks" in raw:  # segmentation: crop the padding, resize to original pixels
-            masks = raw["masks"].cpu()[index]
-            if masks.shape[0]:
-                content = masks[:, pad_top:pad_top + new_h, pad_left:pad_left + new_w]
-                masks = torch.nn.functional.interpolate(
-                    content.unsqueeze(1).float(), size=(height, width), mode="nearest"
-                ).squeeze(1) > 0.5
-            else:
-                masks = torch.zeros((0, height, width), dtype=torch.bool)
+        if "masks" in raw:
+            masks = _masks_in_original_pixels(raw["masks"].cpu()[index], meta, self.image_size)
         keypoints = None
         if "keypoints" in raw:  # pose: undo padding and scale
             keypoints = raw["keypoints"].cpu()[index].clone()
@@ -770,7 +762,8 @@ class Detector(LOFOP):
         )
         self._adopt_dataset_classes(train_ds, train_data)
         val_ds = (
-            DetectionTorchDataset(val_data, image_size=self.image_size)
+            DetectionTorchDataset(val_data, image_size=self.image_size,
+                                  evaluation_masks=extras["include_masks"])
             if val_data is not None else None
         )
         trainer_kwargs = cfg.trainer_kwargs()
@@ -1013,6 +1006,8 @@ class Detector(LOFOP):
         to compare with published ones: scores from 0.001, the best 100
         detections per image, boxes in original pixels, and AP by object
         size (``map75``, ``map_small``, ``map_medium``, ``map_large``).
+        A segmentation model is scored on its masks too (``mask_map50_95``,
+        ``mask_map50``, ...), when the dataset has outlines.
         pycocotools computes it when it is installed
         (``pip install "lofop[coco]"``); see :mod:`lofop.training.coco`.
 
@@ -1031,6 +1026,7 @@ class Detector(LOFOP):
             evaluate_coco,
             evaluate_detections,
             evaluation_threshold,
+            with_mask_iou,
         )
         from lofop.training.evaluator import score_floor
         from lofop.training.torch_data import (
@@ -1047,7 +1043,9 @@ class Detector(LOFOP):
         if not isinstance(val_data, Dataset):
             val_data = _load_split(val_data, split)
         coco = protocol == "coco"
-        samples = DetectionTorchDataset(val_data, image_size=self.image_size)
+        segment = self._task_extras()["include_masks"]
+        samples = DetectionTorchDataset(val_data, image_size=self.image_size,
+                                        evaluation_masks=segment and not coco)
         if workers is None:
             workers = evaluation_workers(len(samples), batch_size, self.image_size)
         loader = DataLoader(
@@ -1062,16 +1060,17 @@ class Detector(LOFOP):
                      else _score_threshold(self.model, float(conf)))
         with torch.inference_mode(), threshold:
             for images, batch_targets in loader:
-                for result in self.model.predict(images.to(self.device, dtype=self.dtype)):
-                    predictions.append({
-                        k: v.cpu() for k, v in _as_float32(result).items()
-                        if not coco or k in ("boxes", "scores", "labels")
-                    })
+                results = self.model.predict(images.to(self.device, dtype=self.dtype))
+                for result, target in zip(results, batch_targets):
+                    result = _as_float32(result)
+                    # COCO: the letterbox geometry came in place of the target.
+                    result = (_in_original_pixels(result, target, self.image_size) if coco
+                              else with_mask_iou(result, target))
+                    predictions.append({k: v.cpu() if torch.is_tensor(v) else v
+                                        for k, v in result.items()})
                 targets.extend(batch_targets)
-        if coco:  # the letterbox geometry came in place of targets
-            metrics = evaluate_coco(
-                [_in_original_pixels(*pair) for pair in zip(predictions, targets)], val_data
-            )
+        if coco:
+            metrics = evaluate_coco(predictions, val_data)
         else:
             metrics = evaluate_detections(predictions, targets)
         if verbose:
@@ -1355,12 +1354,41 @@ def _score_threshold(model: Any, value: float) -> Any:
         model.score_threshold = original
 
 
-def _in_original_pixels(result: dict[str, Any], meta: LetterboxMeta) -> dict[str, Any]:
-    """The boxes, scores and labels ``predict()`` reports for one letterboxed image."""
+def _in_original_pixels(result: dict[str, Any], meta: LetterboxMeta,
+                        size: int) -> dict[str, Any]:
+    """What ``predict()`` reports for one letterboxed image: boxes, scores, labels, masks.
+
+    Masks come as run lengths, and with them only the detections the COCO
+    protocol counts.
+    """
     boxes = unletterbox_boxes(result["boxes"].tolist(), meta)
     keep = nonempty_boxes(boxes)
+    masks = {}
+    if "masks" in result:
+        from lofop.data.masks import encode_masks
+        from lofop.training.coco import COCO_MAX_DETECTIONS
+
+        scores = result["scores"].tolist()
+        keep = sorted(keep, key=lambda i: -scores[i])[:COCO_MAX_DETECTIONS]
+        # A few at a time: 100 masks of a large photo are more than a gigabyte.
+        step = max(1, 2**25 // (meta.width * meta.height))
+        masks["masks"] = [
+            rle for start in range(0, len(keep), step) for rle in encode_masks(
+                _masks_in_original_pixels(result["masks"][keep[start:start + step]], meta, size))
+        ]
     return {"boxes": [boxes[i] for i in keep], "scores": result["scores"][keep],
-            "labels": result["labels"][keep]}
+            "labels": result["labels"][keep], **masks}
+
+
+def _masks_in_original_pixels(masks: torch.Tensor, meta: LetterboxMeta, size: int) -> torch.Tensor:
+    """Masks of a letterboxed image without its padding, at the original size."""
+    if not masks.shape[0]:
+        return torch.zeros((0, meta.height, meta.width), dtype=torch.bool)
+    _, width, height, left, top = letterbox_geometry(meta.width, meta.height, size)
+    content = masks[:, top:top + height, left:left + width]
+    return torch.nn.functional.interpolate(
+        content.unsqueeze(1).float(), size=(meta.height, meta.width), mode="nearest"
+    ).squeeze(1) > 0.5
 
 
 def _as_float32(result: dict[str, Any]) -> dict[str, Any]:

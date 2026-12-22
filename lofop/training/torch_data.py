@@ -24,6 +24,7 @@ from torch.utils.data import Dataset as TorchDataset
 
 from lofop.core.exceptions import DataError
 from lofop.data.dataset import BoxAnnotation, Dataset, Sample
+from lofop.data.masks import decode_rle, has_outlines, outline_rle
 from lofop.data.orientation import open_sample_image
 from lofop.ops.native import load_native
 from lofop.ops.preprocess import (
@@ -167,8 +168,8 @@ class DetectionTorchDataset(TorchDataset):
         mosaic_probability: Chance of building a mosaic per fetched item
             when ``strong_augment`` is enabled.
         include_masks: Add ``"masks"`` targets -- (M, S/4, S/4) binary
-            instance masks rasterized from each annotation's polygons (or its
-            box when polygons are absent). For ``LofopSegment`` training.
+            instance masks rasterized from each annotation's polygons or
+            run-length mask (or its box without either). For ``LofopSegment`` training.
         include_keypoints: Add ``"keypoints"`` targets -- (M, K, 3)
             ``(x, y, visibility)`` in letterboxed pixels (annotations without
             keypoints get all-zero rows). For ``LofopPose`` training.
@@ -188,8 +189,13 @@ class DetectionTorchDataset(TorchDataset):
         copy_paste_probability: Chance of pasting instances of another image,
             cut out by their masks, onto a segmentation item (needs
             ``include_masks``).
+        evaluation_masks: Without augmentation, give ``"masks"`` (and
+            ``"crowd_masks"``) as run lengths at the full image size instead,
+            for scoring predicted masks
+            (:func:`~lofop.training.with_mask_iou`). Left out for a dataset
+            that has only boxes.
 
-    The last four are off by default; with them off an item is built exactly
+    The four before it are off by default; with them off an item is built exactly
     as before. The training recipes (``Detector.train(recipe=...)``) turn
     them on.
 
@@ -219,6 +225,7 @@ class DetectionTorchDataset(TorchDataset):
         affine_translate: float = 0.0,
         mixup_probability: float = 0.0,
         copy_paste_probability: float = 0.0,
+        evaluation_masks: bool = False,
     ) -> None:
         self.dataset = dataset
         self.image_size = image_size
@@ -228,6 +235,7 @@ class DetectionTorchDataset(TorchDataset):
         self.mosaic_probability = mosaic_probability
         self.include_masks = include_masks
         self.include_keypoints = include_keypoints
+        self.evaluation_masks = evaluation_masks and not self.augment and has_outlines(dataset)
         self.class_index = dataset.category_index()
         if flip_index is None and include_keypoints:
             flip_index = _flip_index_from_names(dataset)
@@ -255,7 +263,8 @@ class DetectionTorchDataset(TorchDataset):
             return self._task_item(index)
         image, boxes, labels, meta = self._load_letterboxed(index)
         if not self.augment:
-            return image, {"boxes": boxes, "labels": labels, **self._crowds(index, meta)}
+            return image, {"boxes": boxes, "labels": labels, **self._crowds(index, meta),
+                           **self._outlines(index, meta)}
         if self.strong_augment:
             if random.random() < self.mosaic_probability:
                 others = [random.randrange(len(self)) for _ in range(3)]
@@ -325,6 +334,7 @@ class DetectionTorchDataset(TorchDataset):
             target["keypoints"] = self._scaled_keypoints(sample, meta)
         if not self.augment:
             target.update(self._crowds(index, meta))
+            target.update(self._outlines(index, meta))
         return image, target
 
     def _load_letterboxed(self, index: int) -> tuple[Tensor, Tensor, Tensor, LetterboxMeta]:
@@ -348,6 +358,18 @@ class DetectionTorchDataset(TorchDataset):
             return {}
         boxes, labels = self._scaled_boxes(crowds, meta)
         return {"crowd_boxes": boxes, "crowd_labels": labels}
+
+    def _outlines(self, index: int, meta: LetterboxMeta) -> dict[str, list[dict]]:
+        """The run-length masks evaluation compares with, when it asked for them."""
+        if not self.evaluation_masks:
+            return {}
+        size = self.image_size
+        sample = self.dataset.samples[index]
+        return {
+            "masks": [outline_rle(ann, size, size, meta) for ann in _objects(sample)],
+            "crowd_masks": [outline_rle(ann, size, size, meta)
+                            for ann in sample.annotations if ann.is_crowd],
+        }
 
     def _scaled_boxes(
         self, annotations: list[BoxAnnotation], meta: LetterboxMeta
@@ -387,6 +409,9 @@ class DetectionTorchDataset(TorchDataset):
                     ]
                     if len(points) >= 3:
                         draw.polygon(points, fill=1)
+            elif ann.mask_rle is not None:
+                masks.append(self._small_mask(ann, meta, mask_size))
+                continue
             else:  # box-only annotation: the box itself is the best mask known
                 x1, y1, x2, y2 = ann.bbox
                 draw.rectangle([*to_mask(x1, y1), *to_mask(x2, y2)], fill=1)
@@ -395,6 +420,12 @@ class DetectionTorchDataset(TorchDataset):
         if not masks:
             return torch.zeros((0, mask_size, mask_size))
         return torch.stack(masks)
+
+    def _small_mask(self, ann: BoxAnnotation, meta: LetterboxMeta, size: int) -> Tensor:
+        """A run-length mask at ``size``: on where it covers half a pixel or more."""
+        side = self.image_size
+        mask = torch.from_numpy(decode_rle(outline_rle(ann, side, side, meta)).copy()).float()
+        return (F.adaptive_avg_pool2d(mask[None], size)[0] >= 0.5).float()
 
     def _scaled_keypoints(self, sample: Sample, meta: LetterboxMeta) -> Tensor:
         objects = _objects(sample)

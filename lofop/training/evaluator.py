@@ -13,6 +13,11 @@ no object but lies inside a crowd region of its class -- the share of the
 detection's own area inside it reaches the IoU threshold -- counts neither as
 correct nor as wrong, and the region itself is no missed object.
 
+Segmentation models are also scored on their masks: ``mask_map50`` and
+``mask_map50_95`` follow the same rules with the IoU of the masks in place of
+the boxes. Precision, recall, F1 and the confusion matrix stay those of the
+boxes.
+
 The matching runs on the whole dataset at once (:mod:`lofop.training.matching`).
 """
 
@@ -34,6 +39,7 @@ from lofop.training.matching import (
     UNMATCHED,
     Matcher,
     average_precision,
+    table_measure,
 )
 
 if TYPE_CHECKING:
@@ -127,17 +133,32 @@ class DetectionMetrics:
     map_small: float | None = None
     map_medium: float | None = None
     map_large: float | None = None
+    #: The same scores for instance masks; ``None`` when the model predicts no
+    #: masks or the dataset has none to compare with.
+    mask_map50: float | None = None
+    mask_map50_95: float | None = None
+    mask_map75: float | None = None
+    mask_map_small: float | None = None
+    mask_map_medium: float | None = None
+    mask_map_large: float | None = None
+    per_class_mask_ap50: dict[int, float] = field(default_factory=dict)
     protocol: str = "lofop"
     evaluator: str = "lofop"
 
     def summary(self) -> str:
         """The metrics on one line."""
-        parts = [f"mAP50-95 {self.map50_95:.4f}", f"mAP50 {self.map50:.4f}"]
-        if self.protocol == "coco":
-            parts += [f"{label} {'-' if value is None else format(value, '.4f')}"
-                      for label, value in (("mAP75", self.map75), ("small", self.map_small),
-                                           ("medium", self.map_medium),
-                                           ("large", self.map_large))]
+        parts = []
+        for prefix, title in (("", ""), ("mask_", "mask ")):
+            if getattr(self, f"{prefix}map50_95") is None:
+                continue
+            names = [("mAP50-95", "map50_95"), ("mAP50", "map50")]
+            if self.protocol == "coco":
+                names += [("mAP75", "map75"), ("small", "map_small"), ("medium", "map_medium"),
+                          ("large", "map_large")]
+            values = [(label, getattr(self, prefix + name)) for label, name in names]
+            parts += [f"{title if label.startswith('mAP') else ''}{label} "
+                      f"{'-' if value is None else format(value, '.4f')}"
+                      for label, value in values]
         parts += [f"P {self.precision:.3f}", f"R {self.recall:.3f}"]
         if self.protocol == "coco":
             parts.append(f"({self.protocol} protocol, {self.evaluator})")
@@ -154,7 +175,8 @@ def evaluate_detections(
 
     Args:
         predictions: Per image: ``{"boxes": (K,4), "scores": (K,),
-            "labels": (K,)}``.
+            "labels": (K,)}``, plus ``"mask_iou"`` for mask AP, which
+            :func:`with_mask_iou` adds.
         targets: Per image: ``{"boxes": (M,4), "labels": (M,)}``, plus
             ``"crowd_boxes"`` (C,4) and ``"crowd_labels"`` (C,) for an image
             with COCO crowd regions, which are ignored (see the module docs).
@@ -167,36 +189,33 @@ def evaluate_detections(
         raise ValueError("predictions and targets must have equal length")
     found = _Items.of(predictions, scores=True)
     objects, crowds = _Items.of(targets), _Items.of(targets, "crowd_")
-    classes = np.unique(objects.labels)
     stride = max(int(items.labels.max(initial=0)) for items in (found, objects, crowds)) + 1
-    matcher = Matcher(
-        found.boxes.astype(np.float64), found.scores, found.images * stride + found.labels,
-        np.concatenate([objects.boxes, crowds.boxes]).astype(np.float64),
-        np.concatenate([objects.images * stride + objects.labels,
-                        crowds.images * stride + crowds.labels]),
-        np.arange(len(objects.labels) + len(crowds.labels)) >= len(objects.labels),
-    )
-    # Per class, all images together, by falling score; equal scores keep their order.
-    order = np.lexsort((-found.scores, found.labels))
-    first = np.searchsorted(found.labels[order], classes, side="left")
-    last = np.searchsorted(found.labels[order], classes, side="right")
-    totals = [int((objects.labels == c).sum()) for c in classes]
-    aps: list[dict[int, float]] = []
-    for threshold in IOU_THRESHOLDS:
-        state = matcher.match(threshold)[0]
-        if not aps:  # IoU 0.5
-            confident = found.scores >= confidence_threshold
-            tp = int((confident & (state == MATCHED)).sum())
-            fp = int((confident & (state == UNMATCHED)).sum())
-        ranked = state[order]
-        by_class = {}
-        for c, start, stop, total in zip(classes.tolist(), first, last, totals):
-            of_class = ranked[start:stop]
-            by_class[c] = average_precision(of_class[of_class != IGNORED] == MATCHED, total)
-        aps.append(by_class)
+
+    def matcher_by(measure: Any = None) -> Matcher:
+        return Matcher(
+            found.boxes.astype(np.float64), found.scores, found.images * stride + found.labels,
+            np.concatenate([objects.boxes, crowds.boxes]).astype(np.float64),
+            np.concatenate([objects.images * stride + objects.labels,
+                            crowds.images * stride + crowds.labels]),
+            np.arange(len(objects.labels) + len(crowds.labels)) >= len(objects.labels),
+            measure=measure,
+        )
+
+    matcher = matcher_by()
+    aps, state = _class_aps(matcher, found, objects)
+    confident = found.scores >= confidence_threshold
+    tp = int((confident & (state == MATCHED)).sum())
+    fp = int((confident & (state == UNMATCHED)).sum())
+    masks: dict[str, Any] = {}
+    if predictions and all("mask_iou" in prediction for prediction in predictions):
+        by_mask, _ = _class_aps(matcher_by(table_measure(
+            [prediction["mask_iou"] for prediction in predictions], found.images,
+            np.concatenate([objects.images, crowds.images]),
+        )), found, objects)
+        masks = {"mask_map50": _mean(by_mask[0]) or 0.0, "mask_map50_95": _overall(by_mask),
+                 "mask_map75": _mean(by_mask[5]), "per_class_mask_ap50": by_mask[0]}
 
     num_gt = len(objects.labels)
-    all_aps = [ap for by_class in aps for ap in by_class.values()]
     precision = tp / (tp + fp) if tp + fp else 0.0
     recall = tp / num_gt if num_gt else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
@@ -205,7 +224,7 @@ def evaluate_detections(
     )
     return DetectionMetrics(
         map50=_mean(aps[0]) or 0.0,
-        map50_95=sum(all_aps) / len(all_aps) if all_aps else 0.0,
+        map50_95=_overall(aps),
         precision=precision,
         recall=recall,
         per_class_ap50=aps[0],
@@ -215,7 +234,65 @@ def evaluate_detections(
         confusion_classes=confusion_classes,
         confusion_matrix=confusion_matrix,
         map75=_mean(aps[5]),
+        **masks,
     )
+
+
+def with_mask_iou(prediction: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
+    """A prediction for :func:`evaluate_detections`, its masks compared with the target's.
+
+    The masks themselves are dropped: those of a whole dataset would not fit
+    in memory.
+
+    Args:
+        prediction: One image's result. ``"masks"``, if it has them, is a
+            (K, H, W) boolean tensor or array.
+        target: The image's target. ``"masks"`` and ``"crowd_masks"`` hold the
+            objects' and the crowd regions' run-length masks of the same size
+            (:func:`lofop.data.masks.outline_rle`), as
+            ``DetectionTorchDataset(evaluation_masks=True)`` makes them.
+            Without them the masks go unscored.
+    """
+    import numpy as np
+
+    from lofop.data.masks import encode_masks, rle_iou
+
+    kept = {key: value for key, value in prediction.items() if key != "masks"}
+    masks, objects = prediction.get("masks"), target.get("masks")
+    if masks is not None and isinstance(objects, list):
+        crowds = target.get("crowd_masks") or []
+        kept["mask_iou"] = rle_iou(encode_masks(masks), objects + crowds,
+                                   np.arange(len(objects) + len(crowds)) >= len(objects))
+    return kept
+
+
+def _class_aps(matcher: Matcher, found: _Items,
+               objects: _Items) -> tuple[list[dict[int, float]], np.ndarray]:
+    """The AP of each class at each IoU threshold, and the match states at IoU 0.5."""
+    import numpy as np
+
+    classes, totals = np.unique(objects.labels, return_counts=True)
+    # Per class, all images together, by falling score; equal scores keep their order.
+    order = np.lexsort((-found.scores, found.labels))
+    first = np.searchsorted(found.labels[order], classes, side="left")
+    last = np.searchsorted(found.labels[order], classes, side="right")
+    aps: list[dict[int, float]] = []
+    for threshold in IOU_THRESHOLDS:
+        state = matcher.match(threshold)[0]
+        if not aps:
+            at_half = state
+        ranked = state[order]
+        by_class = {}
+        for c, start, stop, total in zip(classes.tolist(), first, last, totals.tolist()):
+            of_class = ranked[start:stop]
+            by_class[c] = average_precision(of_class[of_class != IGNORED] == MATCHED, total)
+        aps.append(by_class)
+    return aps, at_half
+
+
+def _overall(aps: list[dict[int, float]]) -> float:
+    every = [ap for by_class in aps for ap in by_class.values()]
+    return sum(every) / len(every) if every else 0.0
 
 
 def _mean(by_class: dict[int, float]) -> float | None:

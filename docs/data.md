@@ -23,7 +23,7 @@ Adapters live in the `dataset_format` registry group; plugins can add more.
 | `yolo` | dataset root dir | `classes.txt`, `images/`, `labels/*.txt` (normalized cxcywh) |
 | `voc`  | dataset root dir | `Annotations/*.xml`, `JPEGImages/` |
 
-Round-trip notes: COCO preserves category/image ids and `iscrowd`; YOLO reassigns ids to
+Round-trip notes: COCO preserves category/image ids, `iscrowd` and masks (polygons or run lengths); YOLO reassigns ids to
 contiguous 0..N-1 indices (inherent to the format) and reads image sizes from the files; VOC
 preserves the `difficult` flag and assigns ids in first-seen order.
 

@@ -3,7 +3,8 @@
 The one way to a LOFOP accuracy number that gets published: every model runs
 through ``evaluate(protocol="coco")`` (scores from 0.001, the best 100
 detections per image, original pixels) and pycocotools computes AP, AP50,
-AP75 and the AP of small, medium and large objects. Without pycocotools the
+AP75 and the AP of small, medium and large objects, for a segmentation model
+also those of its masks. Without pycocotools the
 script stops instead of falling back to LOFOP's own evaluator. The JSON
 records what is needed to repeat the measurement.
 
@@ -65,15 +66,21 @@ def _dataset(args: argparse.Namespace) -> Dataset:
     return dataset
 
 
+def _numbers(metrics, prefix: str = "") -> dict:
+    values = {column: getattr(metrics, prefix + key) for column, key in COLUMNS.items()}
+    return {column: None if value is None else round(value, 4)
+            for column, value in values.items()}
+
+
 def score(name: str, dataset: Dataset, device: str | None = None) -> dict:
-    """One model's row: its AP numbers and how they were measured."""
+    """One model's row: its AP numbers (``masks``: those of its masks) and how measured."""
     model = LOFOP(name, **({"device": device} if device else {}))
     start = time.perf_counter()
     metrics = model.evaluate(dataset, protocol="coco")
     return {
         "model": str(name),
-        **{column: None if getattr(metrics, key) is None else round(getattr(metrics, key), 4)
-           for column, key in COLUMNS.items()},
+        **_numbers(metrics),
+        **({} if metrics.mask_map50 is None else {"masks": _numbers(metrics, "mask_")}),
         "evaluator": metrics.evaluator, "image_size": getattr(model, "image_size", None),
         "device": str(getattr(model, "device", "cpu")),
         "seconds": round(time.perf_counter() - start, 1),
@@ -84,8 +91,10 @@ def render(result: dict) -> str:
     """The rows as a markdown table, in points of AP as papers print them."""
     lines = ["| Model | " + " | ".join(COLUMNS) + " |", "|---|" + "---:|" * len(COLUMNS)]
     for row in result["models"]:
-        cells = ["-" if row[c] is None else f"{row[c] * 100:.1f}" for c in COLUMNS]
-        lines.append(f"| {row['model']} | " + " | ".join(cells) + " |")
+        for name, scores in ((row["model"], row), (f"{row['model']} (masks)", row.get("masks"))):
+            if scores:
+                cells = ["-" if scores[c] is None else f"{scores[c] * 100:.1f}" for c in COLUMNS]
+                lines.append(f"| {name} | " + " | ".join(cells) + " |")
     return "\n".join(lines) + (
         f"\n\n{result['images']} images of {result['dataset']}; "
         f"{result['models'][0]['evaluator']}; scores from {COCO_SCORE_THRESHOLD}, "
