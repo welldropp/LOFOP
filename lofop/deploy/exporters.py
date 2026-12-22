@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, replace
@@ -224,6 +225,42 @@ class OpenVinoExporter(Exporter):
         return path
 
 
+@contextlib.contextmanager
+def _litert_operations() -> Iterator[None]:
+    """Keep out of the graph two things LiteRT cannot run; both occur in D-FINE.
+
+    transformers compares feature sizes while the model runs. An exported graph has
+    fixed sizes, and the variable is transformers' documented switch. A top-k of which
+    only the values are used becomes a sort, which the LiteRT runtime lacks; taken
+    through its indices, the same values come from an operation it has.
+    """
+    import torch
+    from torch.overrides import TorchFunctionMode
+
+    class TopKByIndex(TorchFunctionMode):
+        def __torch_function__(self, func: Any, types: Any, args: Any = (),
+                               kwargs: Any = None) -> Any:
+            result = func(*args, **(kwargs or {}))
+            if func not in (torch.topk, torch.Tensor.topk):
+                return result
+            options = dict(zip(("input", "k", "dim"), args), **(kwargs or {}))
+            values = options.get("input", options.get("self"))
+            taken = values.gather(options.get("dim", -1), result.indices)
+            return type(result)((taken, result.indices))
+
+    name = "TRANSFORMERS_DISABLE_TORCH_CHECK"
+    before = os.environ.get(name)
+    os.environ[name] = "1"
+    try:
+        with TopKByIndex():
+            yield
+    finally:
+        if before is None:
+            del os.environ[name]
+        else:
+            os.environ[name] = before
+
+
 @EXPORTERS.register(name="litert", aliases=("tflite",))
 class LiteRTExporter(Exporter):
     """LiteRT (TensorFlow Lite) flatbuffer for Android, iOS and ARM NPUs.
@@ -247,7 +284,8 @@ class LiteRTExporter(Exporter):
         module, full = _contract(model, metadata)
         example = module.example(config.image_size or 640)
         try:
-            converter.convert(module, (example,)).export(str(path))
+            with _litert_operations():
+                converter.convert(module, (example,)).export(str(path))
         except Exception as exc:
             raise LofopError(f"LiteRT conversion failed: {exc}",
                              context={"target": str(path)}) from exc

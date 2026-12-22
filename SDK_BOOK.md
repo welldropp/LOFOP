@@ -162,8 +162,8 @@ with the same inference interface either way:
 | a LOFOP or LF-DETR name, config YAML, Config/dict, or built module | `Detector` (PyTorch) | everything |
 | a `.pt` checkpoint (LOFOP 1.3+) | `Detector`, rebuilt from the file | everything |
 | an exported `.onnx` file | `OnnxModel` (torch-free runtime) | predict, track, summary |
-| an RT-DETR name (`rtdetr-l`, ...) | `RTDETRModel` (via `transformers`) | predict, track, export |
-| an RF-DETR name (`rfdetr-nano`, ...) | `RFDETRModel` (via `rfdetr`) | predict, track, export |
+| an RT-DETR name (`rtdetr-l`, ...) | `RTDETRModel` (via `transformers`) | train, evaluate, predict, track, export |
+| an RF-DETR name (`rfdetr-nano`, ...) | `RFDETRModel` (via `rfdetr`) | train, evaluate, predict, track, export |
 
 ```python
 from lofop import LOFOP
@@ -890,6 +890,38 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
 - YOLOv9 is not offered: no MIT-licensed YOLOv9 package with verifiable provenance exists,
   and the original YOLOv9 code and weights are GPL-3.0.
 <!-- zoo-table:end -->
+
+### What each family can do
+
+An action marked "—" raises an error that names an alternative. The table is
+`lofop.capabilities.FAMILIES`; `lofop.capabilities.family_of("dfine-n")` returns one row. After
+changing it, run `python scripts/generate_capability_table.py --write`.
+
+<!-- capabilities:start -->
+| Models | Train | Evaluate | Predict | Track | Export formats | Run tracking | Resume | Multi-GPU | `lofop.runtime` | C++ SDK |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| **LOFOP** (`lofop-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ | ✓ | ✓ [1] | ✓ | ✓ [2] |
+| **LF-DETR** (`lf-detr`, `lofop-q-*`, `lofop-mbq-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ | ✓ | ✓ [1] | ✓ | ✓ [2] |
+| **RT-DETR** (`rtdetr-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ | — | — | ✓ | — [3] |
+| **D-FINE** (`dfine-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ | — | — | ✓ | — [3] |
+| **RF-DETR** (`rfdetr-*`) | ✓ [4] | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ [5] | ✓ [6] | ✓ [7] | ✓ | — [3] |
+| **Grounding DINO** (`grounding-dino-*`) | — | ✓ | ✓ [8] | ✓ | — | — | — | — | — | — |
+| **LOFOP-OCR** (`lofop-ocr-*`) | ✓ | ✓ | ✓ | — | onnx, openvino, litert, torchscript | ✓ | — | — | ✓ | — [9] |
+| **PP-OCR** (`rapidocr`, `ppocr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [9] |
+| **docTR** (`doctr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [9] |
+| **TrOCR** (`trocr-*`) | ✓ | ✓ | ✓ [10] | — | — | ✓ | — | — | — | — |
+
+[1] `torchrun --nproc_per_node=<GPUs> train.py`.<br>
+[2] From a segmentation or pose model the C++ SDK reads the boxes only.<br>
+[3] The C++ SDK refuses the file with a clear error: these models stretch the image, which it does not do. Use `LOFOP("model.onnx")` in Python.<br>
+[4] Needs `pip install "lofop[detr-train]"`.<br>
+[5] With rfdetr 1.6 or newer.<br>
+[6] `train(..., resume="<output_dir>/last.ckpt")`.<br>
+[7] rfdetr's own options: `train(..., devices=2, strategy="ddp")`. Tested with two CPU processes, not on GPUs.<br>
+[8] Name what to find: `predict(..., text_prompts=[...])`. `evaluate()` uses the dataset's class names.<br>
+[9] Run OCR exports with `LOFOP("model.onnx")` in Python.<br>
+[10] Reads one text line per image; it does not look for lines.<br>
+<!-- capabilities:end -->
 
 ### Inspecting a model: summary()
 

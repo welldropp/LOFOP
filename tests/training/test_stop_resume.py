@@ -159,10 +159,11 @@ def test_old_checkpoints_still_resume(train_ds, tmp_path):
     assert again.resume() == 2 and again.start_batch == 0
 
 
-def test_detector_stop_training_and_resume(shapes, tmp_path):
+@pytest.mark.parametrize("name", ["lofop-n", "lf-detr-n"])
+def test_detector_stop_training_and_resume(shapes, tmp_path, name):
     from lofop import LOFOP
 
-    model = LOFOP("lofop-n", num_classes=2, image_size=64, device="cpu")
+    model = LOFOP(name, num_classes=2, image_size=64, device="cpu")
     model.stop_training()  # nothing running: ignored
     options = dict(train_data=shapes, epochs=3, batch_size=4, workers=0,
                    checkpoint_dir=tmp_path / "run")
@@ -177,7 +178,7 @@ def test_detector_stop_training_and_resume(shapes, tmp_path):
     assert payload["epoch"] in (0, 1)
     model.events.unsubscribe(sub)
 
-    resumed = LOFOP("lofop-n", num_classes=2, image_size=64, device="cpu")
+    resumed = LOFOP(name, num_classes=2, image_size=64, device="cpu")
     resumed.train(**options, resume=True)
     assert resumed.trainer.start_epoch == payload["epoch"] + 1
     assert not resumed.trainer.stopped

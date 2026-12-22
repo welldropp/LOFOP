@@ -28,6 +28,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from lofop.capabilities import check_training
 from lofop.core.exceptions import LofopError, ModelError, missing_dependency
 from lofop.core.logging import get_logger
 from lofop.ocr import (
@@ -219,6 +220,7 @@ class LofopOCRModel(OCRModel):
         max_lines: int = 64,
         freeze_detector: bool = False,
         freeze_recognizer: bool = False,
+        **kwargs: Any,
     ) -> Any:
         """Train detector and recognizer together on an OCR dataset::
 
@@ -242,6 +244,10 @@ class LofopOCRModel(OCRModel):
         """
         from lofop.models.adapter_training import load_splits
 
+        check_training("LOFOP-OCR", kwargs, device)
+        unknown = sorted(set(kwargs) - {"resume", "devices"})
+        if unknown:
+            raise LofopError(f"Unknown train() option(s) for {self.name}: {', '.join(unknown)}")
         batch_size = int(batch if batch is not None else batch_size)
         if epochs < 1 or batch_size < 1:
             raise LofopError("epochs and batch must be at least 1",
@@ -949,7 +955,7 @@ class TrOCRModel(OCRModel):
               weight_decay: float = 1e-4, device: Any = None, amp: bool = True,
               project: str | Path = "runs/trocr", name: str | None = None,
               output_dir: str | Path | None = None, train_data: Any = None,
-              val_data: Any = None, seed: int = 0, **_: Any) -> Any:
+              val_data: Any = None, seed: int = 0, **kwargs: Any) -> Any:
         """Fine-tune on the text lines of an OCR dataset (crops of its boxes).
 
         Saves ``best/`` and ``last/`` folders (``save_pretrained``) that
@@ -964,6 +970,11 @@ class TrOCRModel(OCRModel):
         from lofop.runtime.ocr import as_array
         from lofop.training.ocr_metrics import evaluate_ocr, line_crop, ocr_samples
 
+        check_training("TrOCR", kwargs, device)
+        ignored = sorted(set(kwargs) - {"resume", "devices", "workers"})
+        if ignored:
+            logger.warning("%s: train() has no option %s here; ignored", self.name,
+                           ", ".join(ignored))
         batch_size = int(batch if batch is not None else batch_size)
         target = _resolve_device(self, device)
         train, val = load_splits(data, train_data, val_data)
@@ -1026,9 +1037,11 @@ class TrOCRModel(OCRModel):
                 best_value, best_metrics = value, metrics
                 self.hf_model.save_pretrained(str(output / "best"))
                 self.processor.save_pretrained(str(output / "best"))
+                self.events.emit("checkpoint.saved", path=str(output / "best"), epoch=epoch)
             self.events.emit("train.epoch_end", epoch=epoch, loss=running / max(count, 1),
                              metrics=metrics.__dict__ if metrics else None)
             if self._stop_requested:
+                self.events.emit("train.stopped", epoch=epoch)
                 break
         self.events.emit("train.end", metrics=best_metrics.__dict__ if best_metrics else None)
         return best_metrics if best_metrics is not None else metrics

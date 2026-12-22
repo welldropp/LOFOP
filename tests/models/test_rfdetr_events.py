@@ -3,6 +3,9 @@
 The runs are real rfdetr runs with random weights, on the CPU.
 """
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -16,6 +19,7 @@ from test_adapter_training import TrainableRF  # noqa: E402
 from lofop import LOFOP  # noqa: E402
 from lofop.core.events import EventBus  # noqa: E402
 from lofop.core.exceptions import LofopError  # noqa: E402
+from lofop.data import save_dataset  # noqa: E402
 from lofop.data.synthetic import generate_shapes_dataset  # noqa: E402
 from lofop.mlops import load_run, track  # noqa: E402
 from lofop.mlops.lightning import active_callbacks, can_follow, follow  # noqa: E402
@@ -145,6 +149,54 @@ def test_an_rfdetr_run_is_recorded_and_can_be_stopped(shapes, tmp_path):
     topics = [topic for topic, _ in seen]
     assert topics[0] == "train.start" and topics[-2:] == ["train.stopped", "train.end"]
     assert metrics is not None and model.class_names == ["box", "disc"]
+
+
+def test_a_stopped_rfdetr_run_resumes(shapes, tmp_path):
+    options = {"train_data": shapes[0], "val_data": shapes[1], "epochs": 2, "batch_size": 4,
+               "workers": 0, "device": "cpu", "output_dir": tmp_path, "progress_bar": None,
+               "tensorboard": False}
+    reported = []
+    for resume in (None, str(tmp_path / "last.ckpt")):
+        model = LOFOP("rfdetr-nano", device="cpu", rf_model=rfdetr.RFDETRNano(
+            pretrain_weights=None, num_classes=2, resolution=64, dec_layers=1, device="cpu"))
+        model.events.subscribe("train.epoch_end", lambda event: reported.append(event["epoch"]))
+        if resume is None:
+            model.events.subscribe("train.batch_end", lambda event, m=model: m.stop_training())
+        model.train(**options, resume=resume)
+    assert reported == [0, 1]  # one epoch each: the second run went on after the first
+
+
+TWO_PROCESSES = """
+import os, sys
+import rfdetr
+from lofop import LOFOP
+from lofop.data import load_dataset
+if __name__ == "__main__":
+    root = sys.argv[1]
+    data = load_dataset("coco", f"{root}/data.json", image_root=f"{root}/images")
+    model = LOFOP("rfdetr-nano", device="cpu", rf_model=rfdetr.RFDETRNano(
+        pretrain_weights=None, num_classes=2, resolution=64, dec_layers=1, device="cpu"))
+    epochs = []
+    model.events.subscribe("train.epoch_end", lambda event: epochs.append(event["epoch"]))
+    model.train(train_data=data, val_data=data, epochs=1, batch_size=2, workers=0, device="cpu",
+                output_dir=f"{root}/out", progress_bar=None, tensorboard=False,
+                devices=2, strategy="ddp")
+    import torch.distributed as dist
+    with open(f"{root}/rank{os.environ.get('LOCAL_RANK', 0)}.txt", "w") as file:
+        file.write(f"{dist.get_world_size()} {epochs}")
+"""
+
+
+def test_rfdetr_trains_in_two_processes_and_reports_once(tmp_path):
+    data = generate_shapes_dataset(tmp_path / "images", num_images=4, image_size=64)
+    save_dataset(data, "coco", tmp_path / "data.json")
+    script = tmp_path / "train.py"
+    script.write_text(TWO_PROCESSES)
+    done = subprocess.run([sys.executable, str(script), str(tmp_path)], capture_output=True,
+                          text=True, timeout=300, env={**os.environ, "OMP_NUM_THREADS": "1"})
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert (tmp_path / "rank0.txt").read_text() == "2 [0]"
+    assert (tmp_path / "rank1.txt").read_text() == "2 []"  # the main process tells
 
 
 # -- when rfdetr cannot be followed --------------------------------------------------

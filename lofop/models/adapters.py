@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from lofop.api import LOFOP
+from lofop.capabilities import check_training
 from lofop.core.exceptions import LofopError, ModelError, missing_dependency
 from lofop.core.logging import get_logger
 from lofop.deploy.postprocess import Results, as_pil_image, postprocess_query
@@ -191,8 +192,10 @@ class DetrModel(LOFOP):
         ``patience`` epochs without a better val mAP (``0`` = never);
         ``eval_interval=5`` evaluates every fifth epoch (and after the last)
         instead of every one. ``freeze_backbone`` trains only the encoder and
-        decoder. Extra keywords
-        go to rfdetr's trainer for RF-DETR.
+        decoder. Extra keywords go to rfdetr's trainer for RF-DETR, so
+        ``resume="<output_dir>/last.ckpt"`` continues a run and
+        ``devices=2, strategy="ddp"`` uses two GPUs; RT-DETR and D-FINE have
+        neither (:mod:`lofop.capabilities`).
 
         Returns:
             The best :class:`~lofop.training.DetectionMetrics` on the val
@@ -200,6 +203,7 @@ class DetrModel(LOFOP):
         """
         from lofop.models import adapter_training as training
 
+        check_training(self.label, kwargs, device)
         self._stop_requested = False
         if batch is not None:
             batch_size = int(batch)
@@ -375,7 +379,8 @@ class RTDETRModel(DetrModel):
                **kwargs: Any) -> Any:
         from lofop.models.adapter_training import train_rtdetr
 
-        if kwargs:
+        kwargs = {k: v for k, v in kwargs.items() if k not in ("resume", "devices")}
+        if kwargs:  # those two are off, or check_training() had refused them
             raise LofopError(
                 f"Unknown train() option(s) for {self.label}: {', '.join(sorted(kwargs))}")
         if imgsz is not None:
@@ -613,6 +618,7 @@ class RFDETRModel(DetrModel):
     """
 
     family = "rfdetr"
+    label = "RF-DETR"
 
     def __init__(self, model: str = "rfdetr-small", *, rf_model: Any = None,
                  weights: str | Path | None = None, score_threshold: float = 0.25,

@@ -47,6 +47,7 @@ from PIL import Image
 
 import lofop.models  # noqa: F401  (registers model components)
 from lofop.api import LOFOP, OnnxModel, write_new_image
+from lofop.capabilities import check_training
 from lofop.core.config import Config
 from lofop.core.exceptions import LofopError, ModelError
 from lofop.core.logging import get_logger
@@ -696,6 +697,8 @@ class Detector(LOFOP):
             The final :class:`~lofop.training.DetectionMetrics`, or ``None``
             when no validation data was provided.
         """
+        check_training("LOFOP", kwargs, kwargs.get("device", getattr(config, "device", None)))
+        kwargs.pop("devices", None)  # one: the Trainer's only way outside torchrun
         _refuse_fused_training(self.model)
         self.trainer = None  # this run's Trainer, once built (stop_training)
         self._training, self._stop_request = True, None

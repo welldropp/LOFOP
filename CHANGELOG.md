@@ -42,6 +42,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   return its boxes without keypoints.
 
 ### Fixed
+- Training options a model does not have gave a raw Python error or nothing at all: TrOCR ignored
+  `resume=` and `devices=`, and under `torchrun` RT-DETR, D-FINE and the OCR models trained one
+  separate copy per process into the same folder. `resume`, `devices`, `device="0,1"` and
+  `torchrun` are now refused where they cannot work, with the alternative in the message. TrOCR
+  warns about other options it does not have.
+- **D-FINE could not be exported to LiteRT**, although the tables listed it: the converter has no
+  counterpart for a size check inside the model, and the LiteRT runtime none for a sort. Both are
+  now left out of the graph; the file returns the numbers of PyTorch.
+- TrOCR training did not report its checkpoints or an early stop (`checkpoint.saved`,
+  `train.stopped`), so `lofop.mlops` recorded none.
 - Evaluating a segmentation model kept the full-size masks of every image in memory until the
   end, too much for a dataset like COCO. They are now compared and dropped image by image.
 - **RT-DETR and D-FINE trained on phone photos lying on their side**: training ignored the EXIF
@@ -93,6 +103,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   CPU (gloo), also while rank 0 saves checkpoints.
 
 ### Added
+- **A table of what each model family can do** (`lofop.capabilities`, in the README and the SDK
+  Book): train, evaluate, predict, track, export formats, run tracking, resume, multi-GPU,
+  `lofop.runtime` and the C++ SDK. The tests run every claim on small random models, the export
+  formats with their real converters where those are installed.
 - **Mask AP for segmentation models** (`lofop-seg`, `lf-detr-seg`, `rfdetr-seg-*`), which were
   scored on their boxes only. `evaluate()` and every training epoch return `mask_map50` and
   `mask_map50_95`; `protocol="coco"` adds `mask_map75` and the three sizes and gives exactly the

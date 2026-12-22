@@ -44,7 +44,8 @@ public:
         }
         if (session_.GetOutputCount() < 2) {
             throw Error("Model does not expose LOFOP's (boxes, scores) outputs: " +
-                        model_path);
+                        model_path + ". An OCR export runs with LOFOP(\"" + model_path +
+                        "\") in Python.");
         }
 
         Ort::AllocatorWithDefaultOptions allocator;
