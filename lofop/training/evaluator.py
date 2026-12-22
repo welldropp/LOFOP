@@ -12,6 +12,8 @@ COCO crowd regions are ignored as COCO defines it: a detection that matches
 no object but lies inside a crowd region of its class -- the share of the
 detection's own area inside it reaches the IoU threshold -- counts neither as
 correct nor as wrong, and the region itself is no missed object.
+
+The matching runs on the whole dataset at once (:mod:`lofop.training.matching`).
 """
 
 from __future__ import annotations
@@ -19,18 +21,23 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import torch
 from torch import Tensor
 
 from lofop.core.exceptions import LofopError
-from lofop.models.losses import pairwise_iou
+from lofop.training.matching import (
+    IGNORED,
+    IOU_THRESHOLDS,
+    MATCHED,
+    UNMATCHED,
+    Matcher,
+    average_precision,
+)
 
-# The exact floats pycocotools uses (its np.linspace grids): a recall of 7/10
-# does not reach its 0.7000000000000001 point, so rounder values would differ.
-_IOU_THRESHOLDS = [0.5 + i * ((0.95 - 0.5) / 9) for i in range(9)] + [0.95]
-_RECALL_POINTS = [i * 0.01 for i in range(101)]
+if TYPE_CHECKING:
+    import numpy as np
 
 #: Score threshold used while *evaluating* a model. mAP integrates precision
 #: over the whole confidence range, so it needs low-confidence detections that
@@ -154,40 +161,60 @@ def evaluate_detections(
         confidence_threshold: Score cut used for the precision/recall
             numbers (not for AP, which sweeps all scores).
     """
+    import numpy as np
+
     if len(predictions) != len(targets):
         raise ValueError("predictions and targets must have equal length")
-    classes = sorted(
-        {int(c) for t in targets for c in t["labels"].tolist()}
+    found = _Items.of(predictions, scores=True)
+    objects, crowds = _Items.of(targets), _Items.of(targets, "crowd_")
+    classes = np.unique(objects.labels)
+    stride = max(int(items.labels.max(initial=0)) for items in (found, objects, crowds)) + 1
+    matcher = Matcher(
+        found.boxes.astype(np.float64), found.scores, found.images * stride + found.labels,
+        np.concatenate([objects.boxes, crowds.boxes]).astype(np.float64),
+        np.concatenate([objects.images * stride + objects.labels,
+                        crowds.images * stride + crowds.labels]),
+        np.arange(len(objects.labels) + len(crowds.labels)) >= len(objects.labels),
     )
-    ap_per_threshold: dict[float, dict[int, float]] = {t: {} for t in _IOU_THRESHOLDS}
-    for class_index in classes:
-        for threshold in _IOU_THRESHOLDS:
-            ap_per_threshold[threshold][class_index] = _average_precision(
-                predictions, targets, class_index, threshold
-            )
+    # Per class, all images together, by falling score; equal scores keep their order.
+    order = np.lexsort((-found.scores, found.labels))
+    first = np.searchsorted(found.labels[order], classes, side="left")
+    last = np.searchsorted(found.labels[order], classes, side="right")
+    totals = [int((objects.labels == c).sum()) for c in classes]
+    aps: list[dict[int, float]] = []
+    for threshold in IOU_THRESHOLDS:
+        state = matcher.match(threshold)[0]
+        if not aps:  # IoU 0.5
+            confident = found.scores >= confidence_threshold
+            tp = int((confident & (state == MATCHED)).sum())
+            fp = int((confident & (state == UNMATCHED)).sum())
+        ranked = state[order]
+        by_class = {}
+        for c, start, stop, total in zip(classes.tolist(), first, last, totals):
+            of_class = ranked[start:stop]
+            by_class[c] = average_precision(of_class[of_class != IGNORED] == MATCHED, total)
+        aps.append(by_class)
 
-    tp, fp, num_gt = _counts_at(predictions, targets, confidence_threshold, iou_threshold=0.5)
-    ap50 = ap_per_threshold[0.5]
-    map50 = sum(ap50.values()) / len(ap50) if ap50 else 0.0
-    all_aps = [ap for by_class in ap_per_threshold.values() for ap in by_class.values()]
+    num_gt = len(objects.labels)
+    all_aps = [ap for by_class in aps for ap in by_class.values()]
     precision = tp / (tp + fp) if tp + fp else 0.0
     recall = tp / num_gt if num_gt else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     per_class_precision, per_class_recall, confusion_classes, confusion_matrix = (
-        _confusion_and_per_class(predictions, targets, confidence_threshold, iou_threshold=0.5)
+        _confusion_and_per_class(found, objects, confident, matcher.inside_crowd(0.5), 0.5)
     )
     return DetectionMetrics(
-        map50=map50,
+        map50=_mean(aps[0]) or 0.0,
         map50_95=sum(all_aps) / len(all_aps) if all_aps else 0.0,
         precision=precision,
         recall=recall,
-        per_class_ap50=ap50,
+        per_class_ap50=aps[0],
         f1=f1,
         per_class_precision=per_class_precision,
         per_class_recall=per_class_recall,
         confusion_classes=confusion_classes,
         confusion_matrix=confusion_matrix,
-        map75=_mean(ap_per_threshold[_IOU_THRESHOLDS[5]]),
+        map75=_mean(aps[5]),
     )
 
 
@@ -195,34 +222,31 @@ def _mean(by_class: dict[int, float]) -> float | None:
     return sum(by_class.values()) / len(by_class) if by_class else None
 
 
-def _match_image(
-    pred_boxes: Tensor, gt_boxes: Tensor, iou_threshold: float,
-    crowd_boxes: Tensor | None = None,
-) -> list[bool | None]:
-    """Greedy per-image matching; predictions must arrive score-sorted.
+@dataclass
+class _Items:
+    """The boxes of all images in one array each; ``images`` numbers the images."""
 
-    ``True`` for a match, ``False`` for a false positive, ``None`` for an
-    unmatched detection inside one of ``crowd_boxes``, which does not count.
-    """
-    matched_gt: set[int] = set()
-    hits: list[bool | None] = []
-    ious = pairwise_iou(pred_boxes.double(), gt_boxes.double()) if len(gt_boxes) else None
-    in_crowd = _crowd_share(pred_boxes, crowd_boxes)
-    for pred_index in range(len(pred_boxes)):
-        best_iou, best_gt = iou_threshold, -1
-        if ious is not None:
-            for gt_index in range(len(gt_boxes)):
-                if gt_index in matched_gt:
-                    continue
-                iou = float(ious[pred_index, gt_index])
-                if iou >= best_iou:
-                    best_iou, best_gt = iou, gt_index
-        if best_gt >= 0:
-            matched_gt.add(best_gt)
-            hits.append(True)
-        else:
-            hits.append(None if in_crowd[pred_index] >= iou_threshold else False)
-    return hits
+    images: np.ndarray
+    boxes: np.ndarray
+    labels: np.ndarray
+    scores: np.ndarray
+
+    @classmethod
+    def of(cls, per_image: list[dict[str, Tensor]], prefix: str = "", *,
+           scores: bool = False) -> _Items:
+        import numpy as np
+
+        def joined(name: str, empty: Tensor) -> np.ndarray:
+            parts = [item[name] for item in per_image if len(item.get(name, ()))]
+            return (torch.cat(parts) if parts else empty).detach().cpu().numpy()
+
+        labels = joined(f"{prefix}labels", torch.zeros(0, dtype=torch.long))
+        counts = [len(item.get(f"{prefix}labels", ())) for item in per_image]
+        return cls(
+            np.repeat(np.arange(len(per_image)), counts),
+            joined(f"{prefix}boxes", torch.zeros((0, 4))), labels.astype(np.int64),
+            joined("scores", torch.zeros(0)) if scores else np.zeros(len(labels)),
+        )
 
 
 def _crowd_share(boxes: Tensor, crowd_boxes: Tensor | None) -> list[float]:
@@ -237,96 +261,8 @@ def _crowd_share(boxes: Tensor, crowd_boxes: Tensor | None) -> list[float]:
     return (inside / area[:, None].clamp(min=1e-12)).amax(dim=1).tolist()
 
 
-def _crowds_of(target: dict[str, Tensor], class_index: int) -> Tensor | None:
-    """The crowd regions of one class in an image's target."""
-    crowds = target.get("crowd_boxes")
-    return None if crowds is None else crowds[target["crowd_labels"] == class_index]
-
-
-def _class_detections(
-    predictions: list[dict[str, Tensor]],
-    targets: list[dict[str, Tensor]],
-    class_index: int,
-    iou_threshold: float,
-) -> tuple[list[tuple[float, bool]], int]:
-    """All (score, is_tp) pairs that count for one class, plus its ground-truth count."""
-    scored: list[tuple[float, bool]] = []
-    total_gt = 0
-    for prediction, target in zip(predictions, targets):
-        gt_mask = target["labels"] == class_index
-        gt_boxes = target["boxes"][gt_mask]
-        total_gt += int(gt_mask.sum())
-        pred_mask = prediction["labels"] == class_index
-        boxes = prediction["boxes"][pred_mask]
-        scores = prediction["scores"][pred_mask]
-        order = torch.argsort(scores, descending=True, stable=True)
-        boxes, scores = boxes[order], scores[order]
-        hits = _match_image(boxes, gt_boxes, iou_threshold, _crowds_of(target, class_index))
-        scored.extend((float(s), hit) for s, hit in zip(scores.tolist(), hits)
-                      if hit is not None)
-    return scored, total_gt
-
-
-def _average_precision(
-    predictions: list[dict[str, Tensor]],
-    targets: list[dict[str, Tensor]],
-    class_index: int,
-    iou_threshold: float,
-) -> float:
-    scored, total_gt = _class_detections(predictions, targets, class_index, iou_threshold)
-    if total_gt == 0:
-        return 0.0
-    if not scored:
-        return 0.0
-    scored.sort(key=lambda pair: -pair[0])
-    tp_cum, fp_cum = 0, 0
-    precisions, recalls = [], []
-    for _, is_tp in scored:
-        tp_cum += int(is_tp)
-        fp_cum += int(not is_tp)
-        precisions.append(tp_cum / (tp_cum + fp_cum))
-        recalls.append(tp_cum / total_gt)
-    # 101-point interpolation with monotone precision envelope.
-    for i in range(len(precisions) - 2, -1, -1):
-        precisions[i] = max(precisions[i], precisions[i + 1])
-    ap, point_index = 0.0, 0
-    for recall_point in _RECALL_POINTS:
-        while point_index < len(recalls) and recalls[point_index] < recall_point:
-            point_index += 1
-        ap += precisions[point_index] if point_index < len(precisions) else 0.0
-    return ap / 101.0
-
-
-def _counts_at(
-    predictions: list[dict[str, Tensor]],
-    targets: list[dict[str, Tensor]],
-    confidence_threshold: float,
-    iou_threshold: float,
-) -> tuple[int, int, int]:
-    """Micro TP/FP over confident detections, plus total ground truths."""
-    tp = fp = num_gt = 0
-    for prediction, target in zip(predictions, targets):
-        num_gt += int(target["labels"].numel())
-        keep = prediction["scores"] >= confidence_threshold
-        boxes = prediction["boxes"][keep]
-        scores = prediction["scores"][keep]
-        labels = prediction["labels"][keep]
-        order = torch.argsort(scores, descending=True, stable=True)
-        for class_index in labels.unique().tolist():
-            class_mask = labels[order] == class_index
-            class_boxes = boxes[order][class_mask]
-            gt_boxes = target["boxes"][target["labels"] == class_index]
-            hits = _match_image(class_boxes, gt_boxes, iou_threshold,
-                                _crowds_of(target, class_index))
-            tp += hits.count(True)
-            fp += hits.count(False)
-    return tp, fp, num_gt
-
-
 def _confusion_and_per_class(
-    predictions: list[dict[str, Tensor]],
-    targets: list[dict[str, Tensor]],
-    confidence_threshold: float,
+    found: _Items, objects: _Items, confident: np.ndarray, in_crowd: np.ndarray,
     iou_threshold: float,
 ) -> tuple[dict[int, float], dict[int, float], list[int], list[list[int]]]:
     """Cross-class confusion matrix and per-class precision/recall.
@@ -338,52 +274,29 @@ def _confusion_and_per_class(
     in the background row; unmatched ground truths in the background column.
     Unmatched detections inside a crowd region of their class are left out.
     """
-    classes = sorted(
-        {int(c) for t in targets for c in t["labels"].tolist()}
-        | {int(c) for p in predictions for c in p["labels"].tolist()}
-    )
-    index_of = {c: i for i, c in enumerate(classes)}
+    import numpy as np
+
+    classes = np.union1d(objects.labels, found.labels)
     background = len(classes)
-    matrix = [[0] * (background + 1) for _ in range(background + 1)]
-    for prediction, target in zip(predictions, targets):
-        keep = prediction["scores"] >= confidence_threshold
-        boxes = prediction["boxes"][keep]
-        scores = prediction["scores"][keep]
-        labels = prediction["labels"][keep]
-        order = torch.argsort(scores, descending=True, stable=True)
-        boxes = boxes[order]
-        labels = labels[order].tolist()
-        crowd_boxes = target.get("crowd_boxes")
-        gt_boxes = target["boxes"]
-        gt_labels = target["labels"].tolist()
-        ious = pairwise_iou(boxes, gt_boxes) if len(gt_boxes) and len(boxes) else None
-        matched_gt: set[int] = set()
-        for pred_index in range(len(boxes)):
-            best_iou, best_gt = iou_threshold, -1
-            if ious is not None:
-                for gt_index in range(len(gt_labels)):
-                    if gt_index in matched_gt:
-                        continue
-                    iou = float(ious[pred_index, gt_index])
-                    if iou >= best_iou:
-                        best_iou, best_gt = iou, gt_index
-            pred_class = index_of[int(labels[pred_index])]
-            if best_gt >= 0:
-                matched_gt.add(best_gt)
-                matrix[index_of[int(gt_labels[best_gt])]][pred_class] += 1
-            elif crowd_boxes is None or _crowd_share(
-                boxes[pred_index:pred_index + 1], _crowds_of(target, int(labels[pred_index]))
-            )[0] < iou_threshold:
-                matrix[background][pred_class] += 1
-        for gt_index in range(len(gt_labels)):
-            if gt_index not in matched_gt:
-                matrix[index_of[int(gt_labels[gt_index])]][background] += 1
+    matcher = Matcher(found.boxes[confident], found.scores[confident], found.images[confident],
+                      objects.boxes, objects.images, min_iou=iou_threshold)
+    _, taken = matcher.match(iou_threshold)
+    predicted = np.searchsorted(classes, found.labels[confident])
+    actual = np.searchsorted(classes, objects.labels)
+    hit = taken >= 0
+    spurious = ~hit & ~in_crowd[confident]
+    missed = np.ones(len(actual), dtype=bool)
+    missed[taken[hit]] = False
+    table = np.zeros((background + 1, background + 1), dtype=np.int64)
+    np.add.at(table, (actual[taken[hit]], predicted[hit]), 1)
+    np.add.at(table[background], predicted[spurious], 1)
+    np.add.at(table[:, background], actual[missed], 1)
+    matrix = table.tolist()
     per_class_precision: dict[int, float] = {}
     per_class_recall: dict[int, float] = {}
-    for class_index, i in index_of.items():
+    for i, class_index in enumerate(classes.tolist()):
         hits = matrix[i][i]
-        predicted = sum(matrix[row][i] for row in range(background + 1))
-        actual = sum(matrix[i][col] for col in range(background + 1))
-        per_class_precision[class_index] = hits / predicted if predicted else 0.0
-        per_class_recall[class_index] = hits / actual if actual else 0.0
-    return per_class_precision, per_class_recall, classes + [-1], matrix
+        found_count, true_count = int(table[:, i].sum()), int(table[i].sum())
+        per_class_precision[class_index] = hits / found_count if found_count else 0.0
+        per_class_recall[class_index] = hits / true_count if true_count else 0.0
+    return per_class_precision, per_class_recall, classes.tolist() + [-1], matrix

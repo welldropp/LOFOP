@@ -66,7 +66,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   match, also when fine-tuning keeps the pretrained rows of shared classes. On 500 val2017
   images `dfine-n` moves up by about 5 points of AP.
 
+- **Multi-GPU training failed when the evaluation on rank 0 took over 10 minutes.** The other
+  processes waited in an NCCL operation, which gives up after that time. They now wait over the
+  CPU (gloo), also while rank 0 saves checkpoints.
+
 ### Added
+- **`eval_interval`** for `train()` of native models, RT-DETR, D-FINE and RF-DETR, for `Trainer`
+  and `lofop train --eval-interval`: evaluate every N epochs, and always after the last one.
+- **Faster validation, same results.** The matching runs on the whole dataset at once: 5,000
+  images with 300 detections each take 2 s instead of 234 s (one CPU thread). Images load in
+  worker processes: the trainer uses its `workers`, and `evaluate()` has a `workers` option
+  that defaults to up to 4 for 64 images or more, where that is safe.
 - **The official COCO protocol**: `evaluate(data, protocol="coco")` for native models and
   adapters, and `lofop evaluate --protocol coco`. Scores count from 0.001, at most 100
   detections per image, in original pixels; the result adds `map75`, `map_small`,

@@ -31,6 +31,7 @@ import json
 import math
 import random
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -160,15 +161,46 @@ def _image_boxes(dataset: Dataset, sample: Any, *,
 # -- evaluation ------------------------------------------------------------------------
 
 
+class _Files:
+    """The images of some files, opened as ``predict()`` opens a path."""
+
+    def __init__(self, paths: list[str]) -> None:
+        self.paths = paths
+
+    def __len__(self) -> int:
+        return len(self.paths)
+
+    def __getitem__(self, index: int) -> Any:
+        from lofop.deploy.postprocess import as_pil_image
+
+        return as_pil_image(self.paths[index])
+
+
+def _images(dataset: Dataset, workers: int | None) -> Iterable[Any]:
+    """What to call ``predict()`` with per sample: images read ahead, or their paths."""
+    from torch.utils.data import DataLoader
+
+    from lofop.training.torch_data import evaluation_workers
+
+    paths = [str(dataset.image_path(sample)) for sample in dataset.samples]
+    if workers is None:  # opened images come through a pipe and need no shared memory
+        workers = evaluation_workers(len(paths), 1, 1)
+    if not workers:
+        return paths
+    return DataLoader(_Files(paths), batch_size=None, num_workers=workers)
+
+
 def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
-                     verbose: bool = True, protocol: str = "lofop") -> DetectionMetrics:
+                     verbose: bool = True, protocol: str = "lofop",
+                     workers: int | None = None) -> DetectionMetrics:
     """COCO-protocol metrics of a DETR adapter on ``dataset``.
 
     Predictions are matched to the dataset's classes by name, so a COCO
     model scores on any dataset whose class names it knows ("person", "car",
     ...) and a fine-tuned model on its own dataset. Boxes are compared in
     original image pixels. ``protocol="coco"`` scores by the official COCO
-    protocol (:mod:`lofop.training.coco`).
+    protocol (:mod:`lofop.training.coco`). ``workers`` processes read the
+    image files (``None``: up to 4 for 64 images or more, where that is safe).
     """
     import torch
 
@@ -190,14 +222,15 @@ def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
     threshold = score_floor(protocol) if conf is None else float(conf)
     predictions, targets = [], []
     start = time.perf_counter()
-    for number, sample in enumerate(dataset.samples, 1):
+    images = _images(dataset, workers)
+    for number, (sample, image) in enumerate(zip(dataset.samples, images), 1):
         target = {}
         for prefix, crowd in (("", False), ("crowd_", True)):
             boxes, labels = _image_boxes(dataset, sample, crowd=crowd)
             target[f"{prefix}boxes"] = torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4)
             target[f"{prefix}labels"] = torch.tensor(labels, dtype=torch.long)
         targets.append(target)
-        [result] = model.predict(str(dataset.image_path(sample)), conf=threshold)
+        [result] = model.predict(image, conf=threshold)
         keep = [i for i, label in enumerate(result.labels) if int(label) in mapping]
         predictions.append({
             "boxes": torch.tensor([result.boxes[i] for i in keep],
@@ -234,6 +267,7 @@ class DetrTrainSettings:
     freeze_backbone: bool = False
     patience: int = 0
     seed: int = 0
+    eval_interval: int = 1
 
 
 def resolve_device(model: Any, device: Any) -> Any:
@@ -439,10 +473,13 @@ def train_rtdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
                                   batches=len(loader), loss=loss.item())
         model.hf_model.eval()
         epoch_loss = running / max(count, 1)
-        metrics = evaluate_adapter(model, val, verbose=False) if val is not None else None
+        judged = (val is None or (epoch + 1) % settings.eval_interval == 0
+                  or epoch + 1 == settings.epochs or model._stop_requested)
+        metrics = (evaluate_adapter(model, val, verbose=False, workers=settings.workers)
+                   if val is not None and judged else None)
         _save_rtdetr(model, output / "last")
         value = metrics.map50_95 if metrics is not None else -epoch_loss
-        if value > best_value:
+        if judged and value > best_value:
             best_value, best_metrics, best_epoch, stale = value, metrics, epoch, 0
             _save_rtdetr(model, output / "best")
             model.events.emit("checkpoint.saved", path=str(output / "best"), epoch=epoch)
@@ -456,7 +493,7 @@ def train_rtdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
         if model._stop_requested:
             model.events.emit("train.stopped", epoch=epoch)
             break
-        if settings.patience and stale >= settings.patience:
+        if judged and settings.patience and stale >= settings.patience:
             model.events.emit("train.early_stop", epoch=epoch, best=best_value)
             break
     if best_epoch >= 0 and best_epoch != epoch:
@@ -546,6 +583,8 @@ def train_rfdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
         options.update(early_stopping=True, early_stopping_patience=settings.patience)
     if not settings.amp:
         options["amp_dtype"] = "fp32"
+    if settings.eval_interval > 1:
+        options["eval_interval"] = settings.eval_interval
     options.update(rfdetr_kwargs)
     model.events.emit("train.start", epochs=settings.epochs, device=str(device))
     try:
@@ -558,7 +597,7 @@ def train_rfdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
     from lofop.models.adapters import _rfdetr_class_names
 
     model.class_names = model._class_override or _rfdetr_class_names(model.rf_model)
-    metrics = evaluate_adapter(model, val, verbose=True)
+    metrics = evaluate_adapter(model, val, verbose=True, workers=settings.workers)
     model.events.emit("train.end", metrics=metrics.__dict__)
     best = output / "checkpoint_best_total.pth"
     logger.info("rfdetr saved its checkpoints in %s; reload with LOFOP(%r, weights=%r)",

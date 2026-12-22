@@ -142,6 +142,16 @@ class Matcher:
         return result
 
 
+    def inside_crowd(self, share: float) -> np.ndarray:
+        """Which detections have at least ``share`` of their area in one crowd region."""
+        import numpy as np
+
+        inside = np.zeros(self.count, dtype=bool)
+        near = self.crowd[self._object] & (self._iou >= share)
+        inside[self.order[self._rank[near]]] = True
+        return inside
+
+
 def _areas(boxes: np.ndarray) -> np.ndarray:
     import numpy as np
 

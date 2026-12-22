@@ -1208,6 +1208,7 @@ det.train(
     amp=True,                        # mixed precision
     workers=8,                       # dataloader workers
     patience=30, min_delta=0.001,    # early stopping
+    eval_interval=5,                 # evaluate every 5 epochs and after the last (default 1)
     device="cuda",
 )
 ```
@@ -1631,7 +1632,10 @@ metrics.map_small, metrics.map_medium, metrics.map_large   # None without such o
 metrics.evaluator                                  # "pycocotools 2.0.11"
 ```
 
-It counts scores from 0.001 (the default protocol stops at 0.05), at most 100 detections per
+`evaluate()` loads images in up to 4 worker processes for 64 images or more, where that is
+safe; `workers=0` or another number overrides it. The result is the same either way.
+
+The official protocol counts scores from 0.001 (the default protocol stops at 0.05), at most 100 detections per
 image, and boxes in original pixels. pycocotools computes the numbers when it is installed
 (`pip install "lofop[coco]"`); without it LOFOP's own evaluator does, by the same rules, and
 says so in `metrics.evaluator`. Publish only pycocotools numbers. `benchmarks/coco_eval.py`
@@ -2905,7 +2909,7 @@ Detector.load(path, **kwargs) -> Detector
 .compile(**torch_compile_kwargs) -> Detector      # .compiled says whether it ran
 .train(config: TrainConfig | None = None, /, **kwargs)   # TrainConfig fields or aliases
 .evaluate(val_data, *, batch_size=8, split="val", data=None, conf=None, verbose=True,
-          protocol="lofop") -> DetectionMetrics       # protocol="coco": section 8
+          protocol="lofop", workers=None) -> DetectionMetrics       # protocol="coco": section 8
 .export(path=None, *, format=None, half=None, int8=None, dynamic=None,
         config: ExportConfig | None = None, **kwargs) -> Path
 .save(path) -> Path

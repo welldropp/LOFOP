@@ -456,6 +456,29 @@ class LetterboxedImages(TorchDataset):
         return torch.stack([image for image, _ in batch]), [meta for _, meta in batch]
 
 
+def evaluation_workers(images: int, batch_size: int, image_size: int) -> int:
+    """How many loader processes an evaluation uses when nobody says.
+
+    None for a small dataset, where starting them costs more than it saves;
+    where processes are not forked (Windows, macOS), since a script without
+    an ``if __name__ == "__main__"`` guard would fail; and when the shared
+    memory, 64 MB in a default container, cannot hold the waiting batches.
+    """
+    import multiprocessing
+    import os
+    import shutil
+
+    if images < 64 or multiprocessing.get_start_method() != "fork":
+        return 0
+    workers = min(4, os.cpu_count() or 1)
+    waiting = workers * 2 * batch_size * 3 * image_size**2 * 4  # bytes, 2 batches each
+    try:
+        free = shutil.disk_usage("/dev/shm").free
+    except OSError:
+        return 0
+    return workers if free > 2 * waiting else 0
+
+
 def detection_collate(
     batch: list[tuple[Tensor, dict[str, Tensor]]],
 ) -> tuple[Tensor, list[dict[str, Tensor]]]:

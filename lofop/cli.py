@@ -124,6 +124,8 @@ def build_parser() -> argparse.ArgumentParser:
     detr.add_argument("--output-dir", default=None, help="checkpoint folder")
     detr.add_argument("--patience", type=int, default=0,
                       help="stop after this many epochs without a better val mAP (RT-DETR)")
+    detr.add_argument("--eval-interval", type=int, default=1,
+                      help="evaluate every this many epochs, and after the last one")
     detr.add_argument("--freeze-backbone", action="store_true",
                       help="train only the encoder and decoder")
 
@@ -195,6 +197,8 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--image-root", default=None, help="image directory (COCO sources)")
     evaluate.add_argument("--size", type=int, default=640, help="evaluation resolution")
     evaluate.add_argument("--batch-size", type=int, default=8, help="evaluation batch size")
+    evaluate.add_argument("--workers", type=int, default=None,
+                          help="image-loading processes (default: chosen by the dataset size)")
     evaluate.add_argument("--protocol", choices=["lofop", "coco"], default="lofop",
                           help="coco: the official COCO protocol, with AP by object size")
     evaluate.add_argument("--json", action="store_true", help="print JSON instead of text")
@@ -506,6 +510,7 @@ def _cmd_train_detr(args: argparse.Namespace) -> int:
         args.data, epochs=args.epochs, batch_size=args.batch_size, imgsz=args.imgsz,
         lr=args.lr, workers=args.workers, device=args.device, output_dir=args.output_dir,
         patience=args.patience, freeze_backbone=args.freeze_backbone,
+        **({} if args.eval_interval == 1 else {"eval_interval": args.eval_interval}),
     )
     if metrics is not None:
         print(f"best mAP@50:95 {metrics.map50_95:.4f}  mAP@50 {metrics.map50:.4f}")
@@ -520,6 +525,8 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     else:
         raise LofopError("lofop evaluate needs --data, or --format with --source")
     options = {} if args.protocol == "lofop" else {"protocol": args.protocol}
+    if args.workers is not None:
+        options["workers"] = args.workers
     if args.model:
         from lofop import LOFOP
 

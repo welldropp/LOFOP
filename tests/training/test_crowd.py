@@ -281,7 +281,7 @@ def test_adapter_evaluation_matches_pycocotools(tmp_path, seed):
 
 def test_the_grids_are_pycocotools_own():
     np = pytest.importorskip("numpy")
-    from lofop.training import evaluator
+    from lofop.training import matching
 
-    assert evaluator._IOU_THRESHOLDS == np.linspace(0.5, 0.95, 10).tolist()
-    assert evaluator._RECALL_POINTS == np.linspace(0.0, 1.0, 101).tolist()
+    assert matching.IOU_THRESHOLDS == np.linspace(0.5, 0.95, 10).tolist()
+    assert matching.RECALL_POINTS == np.linspace(0.0, 1.0, 101).tolist()

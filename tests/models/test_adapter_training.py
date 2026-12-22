@@ -126,6 +126,28 @@ def test_rtdetr_train_saves_reloadable_checkpoints(shapes, tmp_path):
     assert set(result.names) <= {"box", "disc"}
 
 
+def test_rtdetr_eval_interval(shapes, tmp_path, monkeypatch):
+    """Skipped epochs report no metrics, are never the best, and the last one counts."""
+    from lofop.models import adapter_training
+    from lofop.training import DetectionMetrics
+
+    scores = iter([0.3, 0.2, 0.1])
+    monkeypatch.setattr(adapter_training, "evaluate_adapter", lambda *_, **__:
+                        DetectionMetrics(0.0, next(scores), 0.0, 0.0, {}))
+    train, val = shapes
+    model = rtdetr_adapter()
+    epochs, saved = [], []
+    model.add_callback("train.epoch_end", lambda event: epochs.append(
+        event["metrics"] and event["metrics"]["map50_95"]))
+    model.add_callback("checkpoint.saved", lambda event: saved.append(event["epoch"]))
+    metrics = model.train(train_data=train, val_data=val, epochs=5, eval_interval=2,
+                          batch_size=8, workers=0, device="cpu", output_dir=tmp_path / "run")
+    assert epochs == [None, 0.3, None, 0.2, 0.1] and saved == [1]
+    assert metrics.map50_95 == 0.3
+    with pytest.raises(LofopError, match="eval_interval"):
+        model.train(train_data=train, device="cpu", eval_interval=0)
+
+
 def test_rtdetr_training_reduces_the_loss(shapes, tmp_path):
     train, _ = shapes
     model = rtdetr_adapter(("box", "disc"))

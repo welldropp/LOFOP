@@ -119,7 +119,7 @@ class TrainConfig:
             defaults to the detector's.
         strong_augment: Mosaic + colour jitter on top of the default flip.
         epochs, batch_size, lr, optimizer, weight_decay, warmup_epochs,
-        scheduler, amp, workers, patience, grad_accum_steps,
+        scheduler, amp, workers, patience, eval_interval, grad_accum_steps,
         close_mosaic_epochs, sync_batchnorm, checkpoint_dir: As for
             :class:`~lofop.training.Trainer`.
         resume: Continue an interrupted run: ``True`` for
@@ -164,13 +164,14 @@ class TrainConfig:
     recipe: str | None = None
     recipe_options: dict[str, Any] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
+    eval_interval: int = 1
 
     # Keyword aliases accepted by train() and from_kwargs().
     ALIASES = {"imgsz": "image_size", "batch": "batch_size", "project": "checkpoint_dir"}
     # Fields handed to the Trainer under the same name.
     TRAINER_FIELDS = (
         "epochs", "batch_size", "lr", "optimizer", "weight_decay", "warmup_epochs",
-        "scheduler", "amp", "workers", "patience", "grad_accum_steps",
+        "scheduler", "amp", "workers", "patience", "eval_interval", "grad_accum_steps",
         "close_mosaic_epochs", "sync_batchnorm", "checkpoint_dir",
     )
 
@@ -992,7 +993,7 @@ class Detector(LOFOP):
 
     def evaluate(self, val_data: Any = None, *, batch_size: int = 8, split: str = "val",
                  data: Any = None, conf: float | None = None, verbose: bool = True,
-                 protocol: str = "lofop"):
+                 protocol: str = "lofop", workers: int | None = None):
         """COCO-protocol evaluation on a canonical dataset.
 
         ``val_data`` (or ``data=``, the keyword every LOFOP model family
@@ -1010,6 +1011,10 @@ class Detector(LOFOP):
         pycocotools computes it when it is installed
         (``pip install "lofop[coco]"``); see :mod:`lofop.training.coco`.
 
+        ``workers`` processes load the images (``0``: this process does).
+        The default uses up to 4 for 64 images or more where that is safe;
+        the result does not depend on it.
+
         Returns:
             :class:`~lofop.training.DetectionMetrics` (``map50``,
             ``map50_95``, ``precision``, ``recall``, ``per_class_ap50``).
@@ -1023,7 +1028,11 @@ class Detector(LOFOP):
             evaluation_threshold,
         )
         from lofop.training.evaluator import score_floor
-        from lofop.training.torch_data import LetterboxedImages, detection_collate
+        from lofop.training.torch_data import (
+            LetterboxedImages,
+            detection_collate,
+            evaluation_workers,
+        )
 
         floor = score_floor(protocol)
         if val_data is None:
@@ -1034,8 +1043,11 @@ class Detector(LOFOP):
             val_data = _load_split(val_data, split)
         coco = protocol == "coco"
         samples = DetectionTorchDataset(val_data, image_size=self.image_size)
+        if workers is None:
+            workers = evaluation_workers(len(samples), batch_size, self.image_size)
         loader = DataLoader(
             LetterboxedImages(samples) if coco else samples, batch_size=batch_size,
+            num_workers=workers,
             collate_fn=LetterboxedImages.collate if coco else detection_collate,
         )
         predictions, targets = [], []

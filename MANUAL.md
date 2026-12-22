@@ -498,6 +498,7 @@ training:
   scheduler_kwargs: {min_factor: 0.05}
   patience: 20                     # early stop after N epochs without improvement (omit to disable)
   min_delta: 0.0
+  eval_interval: 1                 # evaluate every N epochs, and always after the last
   amp: true
   workers: 4
   checkpoint_dir: runs/train
@@ -556,6 +557,9 @@ lofop dataset validate --format coco --source instances_train.json --image-root 
   New schedules can be registered in the `scheduler` group.
 - **Early stopping** — set `patience` (epochs without a validation-metric gain beyond `min_delta`)
   to stop a plateaued run and emit `train.early_stop`. Disabled when `patience` is omitted.
+- **Evaluation** — after every epoch, or every `eval_interval` epochs and after the last one.
+  Epochs without an evaluation write `last.pt` only, and `patience` still counts epochs. With
+  several GPUs rank 0 evaluates while the others wait, however long it takes.
 - **Gradient clipping** at norm 10.
 - **Atomic checkpointing** with `--resume` support.
 - **Lifecycle events** on the LOFOP event bus (`train.start`, `train.epoch_end`, `eval.end`,

@@ -161,6 +161,7 @@ class DetrModel(LOFOP):
         output_dir: str | Path | None = None,
         freeze_backbone: bool = False,
         patience: int = 0,
+        eval_interval: int = 1,
         seed: int = 0,
         train_data: Any = None,
         val_data: Any = None,
@@ -188,7 +189,9 @@ class DetrModel(LOFOP):
         object holds the best weights. ``stop_training()`` ends the run after
         the current batch (RT-DETR). RT-DETR also stops early after
         ``patience`` epochs without a better val mAP (``0`` = never);
-        ``freeze_backbone`` trains only the encoder and decoder. Extra keywords
+        ``eval_interval=5`` evaluates every fifth epoch (and after the last)
+        instead of every one. ``freeze_backbone`` trains only the encoder and
+        decoder. Extra keywords
         go to rfdetr's trainer for RF-DETR.
 
         Returns:
@@ -199,9 +202,10 @@ class DetrModel(LOFOP):
 
         if batch is not None:
             batch_size = int(batch)
-        if epochs < 1 or batch_size < 1:
-            raise LofopError("epochs and batch_size must be at least 1",
-                             context={"epochs": epochs, "batch_size": batch_size})
+        if epochs < 1 or batch_size < 1 or eval_interval < 1:
+            raise LofopError("epochs, batch_size and eval_interval must be at least 1",
+                             context={"epochs": epochs, "batch_size": batch_size,
+                                      "eval_interval": eval_interval})
         target = training.resolve_device(self, device)
         train, val = training.load_splits(data, train_data, val_data)
         run = name or f"{self.name}-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -211,7 +215,7 @@ class DetrModel(LOFOP):
             workers=max(0, int(workers)), amp=bool(amp),
             output_dir=Path(output_dir) if output_dir else Path(project) / run,
             freeze_backbone=bool(freeze_backbone), patience=max(0, int(patience)),
-            seed=int(seed),
+            seed=int(seed), eval_interval=int(eval_interval),
         )
         self._stop_requested = False
         self._training = True
@@ -230,7 +234,7 @@ class DetrModel(LOFOP):
 
     def evaluate(self, data: Any = None, *, split: str = "val", conf: float | None = None,
                  batch_size: int | None = None, verbose: bool = True,
-                 protocol: str = "lofop") -> Any:
+                 protocol: str = "lofop", workers: int | None = None) -> Any:
         """Score this model with LOFOP's COCO-protocol evaluator::
 
             metrics = LOFOP("rtdetr-l").evaluate("coco128")
@@ -244,7 +248,9 @@ class DetrModel(LOFOP):
         is the lowest score kept (default 0.05, as for native models).
         ``protocol="coco"`` scores by the official COCO protocol instead
         (scores from 0.001, the best 100 detections per image, AP by object
-        size; pycocotools when it is installed).
+        size; pycocotools when it is installed). ``workers`` processes read
+        the image files (default: up to 4 for 64 images or more, where that
+        is safe).
         ``batch_size`` is accepted for a uniform signature across model
         families; adapters score one image at a time.
 
@@ -260,7 +266,8 @@ class DetrModel(LOFOP):
             from lofop.sdk import _load_split
 
             data = _load_split(data, split)
-        return evaluate_adapter(self, data, conf=conf, verbose=verbose, protocol=protocol)
+        return evaluate_adapter(self, data, conf=conf, verbose=verbose, protocol=protocol,
+                                workers=workers)
 
     def fuse(self) -> DetrModel:
         """No-op: DETR models have no Conv+BN pairs LOFOP folds."""
@@ -1024,7 +1031,7 @@ class GroundingDINOModel(DetrModel):
 
     def evaluate(self, data: Any = None, *, split: str = "val", conf: float | None = None,
                  batch_size: int | None = None, verbose: bool = True,
-                 protocol: str = "lofop") -> Any:
+                 protocol: str = "lofop", workers: int | None = None) -> Any:
         """Score zero-shot on ``data``, prompting with its class names.
 
         Same arguments and result as :meth:`DetrModel.evaluate`. The
@@ -1041,7 +1048,8 @@ class GroundingDINOModel(DetrModel):
 
             data = _load_split(data, split)
         self._set_text_prompts(dataset_class_names(data))
-        return evaluate_adapter(self, data, conf=conf, verbose=verbose, protocol=protocol)
+        return evaluate_adapter(self, data, conf=conf, verbose=verbose, protocol=protocol,
+                                workers=workers)
 
     def train(self, data: Any = None, **kwargs: Any) -> Any:
         raise LofopError(
