@@ -51,6 +51,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   DistributedDataParallel fails on the next step. These loss terms now start from a zero that
   is connected to those outputs (`lofop.models.losses.connected_zero`). Losses and gradients of
   batches with objects are bit-for-bit the same.
+- **The NMS-free (one-to-one) branch learned the wrong class scores.** Its targets are soft (the
+  IoU of the box), but it trained with the focal loss, which is smallest away from a soft
+  target: 0.3 settled at 0.12 and 0.7 at 0.88. Soft targets now train with the Quality Focal
+  Loss (`lofop.models.quality_focal_loss`). Hard targets (the one-to-many branch, the `-v1`
+  configs, LF-DETR) are unchanged. On the small fixed benchmark (6 seeds) mAP stays the same
+  within the noise, 0.848 against 0.856 mAP@50, and F1 at confidence 0.25 drops from 0.714 to
+  0.676 because scores have a new meaning: choose the threshold again after training.
 - mAP uses the exact recall points of pycocotools. A class whose recall lands exactly on a point
   such as 7/10 scored up to 0.009 AP too high.
 

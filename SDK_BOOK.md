@@ -1490,9 +1490,9 @@ counts it, `det.model.inference_parameters()` lists what inference uses, and the
 graph has the same size as before.
 
 The one-to-one branch learns from one positive per object, so it lags the one-to-many
-branch on a short schedule. On the fixed 30-epoch benchmark below it scores 0.865 mAP@50
-and 0.675 mAP@50:95 without NMS, against 0.959 and 0.726 for the one-to-many branch with
-NMS (`docs/lofop-detect.md` section 2.7 has every measurement). Both branches are trained
+branch on a short schedule. On the fixed 30-epoch benchmark below it scores 0.848 mAP@50
+and 0.665 mAP@50:95 without NMS, against 0.916 and 0.701 for the one-to-many branch with
+NMS (means of 6 seeds; `docs/lofop-detect.md` section 2.7 has every measurement). Both branches are trained
 either way, so you can pick at inference:
 
 ```python
@@ -2924,7 +2924,7 @@ PreparedDataset.data_spec() -> dict        # the data: mapping train() reads
 `DeltaFusionV2`, `ApexHead`, `StencilHead`, `VertexHead`, `SlateHead`, `LofopDetect`,
 `LofopSegment`, `LofopPose`, `LofopQuery`, `DynamicTopKAssigner`, `TaskAlignedAssigner`,
 `PivotMatcher`, `RepConv`, `reparameterize`, `fuse_modules`, `fuse_conv_bn`,
-`sigmoid_focal_loss`, `giou_loss`, `ciou_loss`, `dfl_loss`, `pairwise_iou`; LF-DETR:
+`sigmoid_focal_loss`, `quality_focal_loss`, `giou_loss`, `ciou_loss`, `dfl_loss`, `pairwise_iou`; LF-DETR:
 `LumenNet`, `LumenEncoder`, `LumenHead`, `LFDETR`, `LofopDETRSegment` (and in
 `lofop.models.lf_detr`: `LumenBlock`, `Attention`, `DecoderOutputs`, `sine_position_2d`,
 `box_sine_embedding`); contrastive denoising in `lofop.models.denoising`:

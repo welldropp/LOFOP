@@ -25,8 +25,9 @@ def sigmoid_focal_loss(
 
     Args:
         logits: Raw predictions, any shape.
-        targets: Same shape as ``logits``; values in ``[0, 1]`` (soft targets
-            allowed).
+        targets: Same shape as ``logits``, 0 or 1. A value in between is
+            accepted, but the loss is then smallest away from it (a target of
+            0.3 settles at 0.12): use :func:`quality_focal_loss` instead.
         gamma: Down-weighting exponent for easy examples.
         alpha: Positive-class balance factor.
     """
@@ -35,6 +36,24 @@ def sigmoid_focal_loss(
     p_t = prob * targets + (1.0 - prob) * (1.0 - targets)
     alpha_t = alpha * targets + (1.0 - alpha) * (1.0 - targets)
     return alpha_t * (1.0 - p_t) ** gamma * ce
+
+
+def quality_focal_loss(logits: Tensor, targets: Tensor, *, beta: float = 2.0) -> Tensor:
+    """Per-element Quality Focal Loss for soft targets (no reduction).
+
+    ``|target - p| ** beta * BCE(p, target)``, from Generalized Focal Loss (Li
+    et al., 2020). Like the focal loss it fades out on predictions that are
+    already right, but "right" means equal to the target, so the loss is
+    smallest exactly there for every target in ``[0, 1]``.
+
+    Args:
+        logits: Raw predictions, any shape.
+        targets: Same shape as ``logits``; values in ``[0, 1]``, e.g. the IoU
+            of the predicted box.
+        beta: Down-weighting exponent for predictions close to their target.
+    """
+    ce = F.binary_cross_entropy_with_logits(logits, targets, reduction="none")
+    return (targets - torch.sigmoid(logits)).abs() ** beta * ce
 
 
 def connected_zero(*tensors: Tensor) -> Tensor:

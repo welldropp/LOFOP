@@ -143,13 +143,14 @@ classification target of a positive is `t / max_t * max_IoU` per box instead of 
 
 The v2 configs set `soft_labels: false`: the IoU-quality branch already ties confidence to box
 tightness, and soft targets measured about 0.03 mAP@50:95 lower on the fixed benchmark
-(`benchmarks/quality_benchmark.py`). Assigners live in the `assigner` registry, so a config can
+(`benchmarks/quality_benchmark.py`, with the focal loss of LOFOP 1.3.2). Assigners live in the `assigner` registry, so a config can
 swap them with `assigner: {type: assigner/DynamicTopKAssigner}`.
 
 ### 2.5 Losses
 
 - **Classification:** sigmoid focal loss (gamma=2, alpha=0.25) over all locations -- dense heads
   are extremely class-imbalanced and focal weighting is the standard, well-understood fix.
+  Soft targets (the one-to-one branch, section 2.7) use the Quality Focal Loss instead.
 - **Box:** GIoU loss on positives -- scale-invariant (small boxes are not out-shouted by big
   ones) and supplies gradients even for non-overlapping predictions.
 - **Quality:** BCE against the IoU of the predicted box with its assigned GT on positives, plus a
@@ -267,7 +268,10 @@ become the *one-to-many branch*. Training runs both on the same pyramid features
   the assignment as a bipartite matching, so no location serves two boxes. When every box's
   favourite location is distinct, that is already the optimum and the solver is skipped. The
   positive's class target is its box's IoU (`soft_labels=True`), even though the one-to-many
-  branch trains with hard targets.
+  branch trains with hard targets. These soft targets train with the Quality Focal Loss,
+  `|target - p|^2 * BCE` (`lofop.models.quality_focal_loss`), which is smallest exactly at the
+  target. Up to LOFOP 1.3.2 they used the focal loss, which is not: a target of 0.3 settled at
+  0.12 and one of 0.7 at 0.88.
 
 `compute_losses` sums both: the one-to-many terms keep their names and the one-to-one terms
 appear as `o2o_cls`, `o2o_box`, `o2o_quality` (and `o2o_dfl`), all inside `total`.
@@ -323,7 +327,8 @@ lists the parameters the chosen decode uses.
 128px, `n.yaml`, CPU, mAP from 0.05 confidence; duplicates are same-class pairs with IoU > 0.6
 at confidence >= 0.25 over the 32 val images. Each row trains `n` once for 30 epochs (seed 0)
 and scores the one-to-one branch with no NMS. The first row is the shipped design; each other
-row changes what it names.
+row changes what it names. The rows with soft targets were measured with the focal loss of
+LOFOP 1.3.2; the Quality Focal Loss is compared below.
 
 | One-to-one branch | mAP@50 | mAP@50:95 | Duplicates |
 |---|---:|---:|---:|
@@ -349,8 +354,22 @@ The same shipped model decoded other ways:
 | one-to-one branch + greedy NMS | 0.931 | 0.695 | 0.868 |
 | one-to-many branch + greedy NMS (`nms_mode="greedy"`) | 0.959 | 0.726 | 0.902 |
 
-**Reading the numbers honestly.** On this short protocol the NMS-free branch is 9 points of
-mAP@50 and 5 points of mAP@50:95 behind the one-to-many branch with NMS, and it still emits
+**The class loss of the soft targets**, same protocol, mean and standard deviation over 6
+seeds. F1 is at confidence 0.25.
+
+| Loss | mAP@50, no NMS | mAP@50:95, no NMS | F1, no NMS | mAP@50, greedy | mAP@50:95, greedy |
+|---|---:|---:|---:|---:|---:|
+| focal (LOFOP 1.3.2) | 0.856 ± 0.021 | 0.666 ± 0.019 | 0.714 ± 0.024 | 0.935 ± 0.031 | 0.713 ± 0.021 |
+| Quality Focal Loss (now) | 0.848 ± 0.018 | 0.665 ± 0.014 | 0.676 ± 0.027 | 0.916 ± 0.016 | 0.701 ± 0.014 |
+
+The mAP differences are within the noise: the correct loss does not raise mAP on this small
+benchmark. F1 at the fixed 0.25 confidence is lower on every seed, because the scores mean
+something else now (a target of 0.3 is learned as 0.3, no longer as 0.12); choose the
+confidence threshold again for a newly trained model.
+
+**Reading the numbers honestly.** On this short protocol the NMS-free branch is 7 points of
+mAP@50 and 4 points of mAP@50:95 behind the one-to-many branch with NMS (6 seeds; 9 and 5 in
+the single run above, which also gives the rest of this paragraph), and it still emits
 about 0.8 duplicate pairs per image at confidence 0.25. The second branch does not hurt the
 one-to-many branch: 0.959 / 0.726, against 0.968 / 0.714 for the single-branch head in an
 earlier run of the protocol. One positive per object is a slow teacher: three times the epochs cut the

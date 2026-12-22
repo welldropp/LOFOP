@@ -26,6 +26,7 @@ from lofop.models.losses import (
     connected_zero,
     dfl_loss,
     giou_loss,
+    quality_focal_loss,
     sigmoid_focal_loss,
 )
 from lofop.ops import nms, soft_nms
@@ -349,6 +350,10 @@ class LofopDetect(nn.Module):
                 gt_boxes, gt_labels,
             )
             alignment = rest[0] if rest else None
+            # A soft class target (the box's IoU, for the one-to-one branch) needs a
+            # loss that is smallest at the target; the focal loss is only for 0 / 1.
+            soft = alignment is not None and getattr(assigner, "soft_labels", True)
+            cls_loss = quality_focal_loss if soft else sigmoid_focal_loss
             positive = assigned >= 0
             aux.append({"positive": positive, "assigned": assigned})
             cls_targets = torch.zeros_like(cls[image_index])
@@ -391,7 +396,7 @@ class LofopDetect(nn.Module):
             neg_modulation = neg_logits.detach().sigmoid() ** 2
             total_quality = total_quality + background_quality * (
                 neg_modulation * neg_bce).sum()
-            total_cls = total_cls + sigmoid_focal_loss(cls[image_index], cls_targets).sum()
+            total_cls = total_cls + cls_loss(cls[image_index], cls_targets).sum()
 
         norm = max(total_pos, 1)
         losses = {
