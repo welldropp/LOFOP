@@ -542,8 +542,8 @@ lofop doctor   # environment + backend diagnostics
 ```
 
 Measured on the fixed-protocol benchmark (`benchmarks/quality_benchmark.py`, 30 CPU epochs,
-128px shapes): mAP@50 0.92, best F1 0.90, 0.8 false positives/image at conf 0.25, 115 FPS
-end-to-end predict. Accuracy on a real dataset awaits a full GPU training run — the protocol
+128px synthetic shapes, 3 seeds): mAP@50 0.84 ± 0.02 NMS-free (the default) and 0.93 ± 0.02 with
+`nms_mode="greedy"`. Accuracy on a real dataset awaits a full GPU training run — the protocol
 is documented in `docs/lofop-detect.md`, and the table renders `-` until numbers are measured.
 
 **Python SDK** — the one-import path ([full reference](docs/sdk.md)):

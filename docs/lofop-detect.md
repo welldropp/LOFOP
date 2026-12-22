@@ -346,13 +346,32 @@ LOFOP 1.3.2; the Quality Focal Loss is compared below.
 Across these runs the one-to-many branch, which none of the changes touch, scored 0.93 to 0.97
 mAP@50, so differences of a point or two are run-to-run noise; the large gaps are not.
 
-The same shipped model decoded other ways:
+**With or without NMS.** Each seed trains one model and scores the same weights through both
+branches (`python benchmarks/quality_benchmark.py --seeds 0 1 2 --jobs 3`), mean and standard
+deviation over 3 seeds:
 
-| Decode | mAP@50 | mAP@50:95 | Best F1 |
-|---|---:|---:|---:|
-| one-to-one branch, no NMS (`nms_mode="one_to_one"`, the default) | 0.865 | 0.675 | 0.810 |
-| one-to-one branch + greedy NMS | 0.931 | 0.695 | 0.868 |
-| one-to-many branch + greedy NMS (`nms_mode="greedy"`) | 0.959 | 0.726 | 0.902 |
+| | one-to-one branch, no NMS (`nms_mode="one_to_one"`, the default) | one-to-many branch + NMS (`nms_mode="greedy"`) |
+|---|---:|---:|
+| mAP@50 | 0.841 ± 0.019 | 0.926 ± 0.017 |
+| mAP@50:95 | 0.665 ± 0.018 | 0.707 ± 0.007 |
+| best F1 | 0.782 ± 0.027 | 0.902 ± 0.019 |
+| recall at confidence 0.25 | 0.860 ± 0.017 | 0.957 ± 0.025 |
+| precision at confidence 0.25 | 0.564 ± 0.023 | 0.500 ± 0.011 |
+| false positives per image at confidence 0.25 | 1.44 ± 0.16 | 2.06 ± 0.05 |
+
+NMS wins both mAPs on every seed. It does not cost speed here: removing the duplicates among
+1,000 candidate boxes takes about 1 ms on one CPU thread, and `lofop-n` itself about 150 ms at
+640 px.
+
+More data narrows the gap. The same three seeds with 512 training images
+(`--train-images 512`), scored on the same 32 images and on 256 others:
+
+| 512 training images | mAP@50, no NMS | mAP@50, greedy | mAP@50:95, no NMS | mAP@50:95, greedy |
+|---|---:|---:|---:|---:|
+| 32 validation images | 0.938 ± 0.013 | 0.980 ± 0.001 | 0.800 ± 0.012 | 0.823 ± 0.003 |
+| 256 validation images | 0.977 ± 0.002 | 0.991 ± 0.002 | 0.857 ± 0.004 | 0.872 ± 0.006 |
+
+NMS still wins on every seed, by 1.5 points on the larger validation set.
 
 **The class loss of the soft targets**, same protocol, mean and standard deviation over 6
 seeds. F1 is at confidence 0.25.
@@ -368,11 +387,11 @@ something else now (a target of 0.3 is learned as 0.3, no longer as 0.12); choos
 confidence threshold again for a newly trained model.
 
 **Reading the numbers honestly.** On this short protocol the NMS-free branch is 7 points of
-mAP@50 and 4 points of mAP@50:95 behind the one-to-many branch with NMS (6 seeds; 9 and 5 in
-the single run above, which also gives the rest of this paragraph), and it still emits
-about 0.8 duplicate pairs per image at confidence 0.25. The second branch does not hurt the
-one-to-many branch: 0.959 / 0.726, against 0.968 / 0.714 for the single-branch head in an
-earlier run of the protocol. One positive per object is a slow teacher: three times the epochs cut the
+mAP@50 and 4 points of mAP@50:95 behind the one-to-many branch with NMS (6 seeds), and in the
+single run of the first table it still emits about 0.8 duplicate pairs per image at confidence
+0.25. The second branch does not hurt the one-to-many branch: 0.959 / 0.726 in that run,
+against 0.968 / 0.714 for the single-branch head in an earlier run of the protocol. One
+positive per object is a slow teacher: three times the epochs cut the
 duplicates from 43 to 14, while mAP@50 did not rise because 128 training images overfit by then
 (the one-to-many branch fell to 0.931 as well). Published results for consistent dual assignment
 train for hundreds of epochs on COCO-scale data, where the one-to-one branch closes most of the

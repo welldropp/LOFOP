@@ -75,6 +75,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   CPU (gloo), also while rank 0 saves checkpoints.
 
 ### Added
+- **`benchmarks/quality_benchmark.py --seeds 0 1 2 --jobs 3`** trains once per seed and scores
+  the same weights with and without NMS; `--train-images` sets the amount of data. Over 3 seeds
+  `lofop-n` reaches 0.841 ± 0.019 mAP@50 NMS-free and 0.926 ± 0.017 with `nms_mode="greedy"`;
+  with four times the data 0.938 and 0.980 (`docs/lofop-detect.md`, section 2.7).
 - **`eval_interval`** for `train()` of native models, RT-DETR, D-FINE and RF-DETR, for `Trainer`
   and `lofop train --eval-interval`: evaluate every N epochs, and always after the last one.
 - **Faster validation, same results.** The matching runs on the whole dataset at once: 5,000
