@@ -42,6 +42,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   return its boxes without keypoints.
 
 ### Fixed
+- **RT-DETR and D-FINE trained on phone photos lying on their side**: training ignored the EXIF
+  rotation tag that prediction applies, so the boxes did not match the picture. Training now
+  opens images like the native models do. RF-DETR gets an upright copy of such photos, because
+  older rfdetr releases ignore the tag as well (`<output_dir>/dataset/upright`).
 - A dense export did not say which NMS settings its model uses, so a model with its own
   `nms_iou` or `max_detections` returned other detections from `LOFOP("model.onnx")` than from
   PyTorch. The file now records both and the runtime uses them unless you pass your own.

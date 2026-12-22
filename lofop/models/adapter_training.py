@@ -344,13 +344,13 @@ class _RTDETRData:
 
     def __getitem__(self, index: int) -> tuple[Any, dict[str, Any]]:
         import torch
-        from PIL import Image, ImageOps
+        from PIL import ImageOps
 
+        from lofop.data.orientation import open_sample_image
         from lofop.runtime.detector import stretch_image
 
         sample = self.samples[index]
-        with Image.open(self.dataset.image_path(sample)) as opened:
-            image = opened.convert("RGB")
+        image = open_sample_image(self.dataset.image_path(sample), sample.width, sample.height)
         width, height = image.size
         boxes, labels = _image_boxes(self.dataset, sample)
         sx, sy = width / max(sample.width, 1), height / max(sample.height, 1)
@@ -510,10 +510,31 @@ def train_rtdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
 # -- RF-DETR -------------------------------------------------------------------------
 
 
-def _coco_split(dataset: Dataset, segment: bool) -> dict[str, Any]:
+def _upright_copy(path: Path, sample: Any, copy: Path) -> Path:
+    """``path``, or ``copy`` written from it when rfdetr could turn the image the wrong way.
+
+    rfdetr releases differ: older ones ignore the EXIF rotation of a photo,
+    newer ones always apply it. A copy without the tag, in the orientation the
+    annotations use, is right for all of them.
+    """
+    from PIL import Image
+
+    from lofop.data.orientation import has_orientation, open_sample_image
+
+    with Image.open(path) as opened:
+        if not has_orientation(opened):
+            return path
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    open_sample_image(path, sample.width, sample.height).save(copy, quality=95, subsampling=0)
+    return copy
+
+
+def _coco_split(dataset: Dataset, segment: bool, copies: Path) -> dict[str, Any]:
     images, annotations = [], []
-    for sample in dataset.samples:
-        images.append({"id": sample.id, "file_name": str(dataset.image_path(sample).resolve()),
+    for number, sample in enumerate(dataset.samples):
+        path = dataset.image_path(sample).resolve()
+        image = _upright_copy(path, sample, copies / f"{number:06d}_{path.stem}.jpg")
+        images.append({"id": sample.id, "file_name": str(image),
                        "width": sample.width, "height": sample.height})
         index = dataset.category_index()
         for annotation in sample.annotations:
@@ -547,7 +568,9 @@ def write_rfdetr_dataset(train: Dataset, val: Dataset, root: Path, *,
     """Write ``train`` / ``val`` in the COCO folder layout rfdetr trains from.
 
     Only annotation files are written; they point at the original images by
-    absolute path, so nothing is copied. ``test`` repeats ``val``.
+    absolute path. Photos with an EXIF rotation are the exception: they are
+    copied upright, since rfdetr releases disagree on that tag. ``test``
+    repeats ``val``.
     """
     if dataset_class_names(train) != dataset_class_names(val):
         raise LofopError("The train and val splits list different classes",
@@ -558,7 +581,8 @@ def write_rfdetr_dataset(train: Dataset, val: Dataset, root: Path, *,
         target = root / folder
         target.mkdir(parents=True, exist_ok=True)
         (target / "_annotations.coco.json").write_text(
-            json.dumps(_coco_split(split, segment)), encoding="utf-8")
+            json.dumps(_coco_split(split, segment, root.resolve() / "upright" / folder)),
+            encoding="utf-8")
     return root
 
 

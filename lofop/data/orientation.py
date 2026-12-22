@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-__all__ = ["open_image", "open_sample_image", "oriented_size"]
+__all__ = ["has_orientation", "open_image", "open_sample_image", "oriented_size"]
 
 _ORIENTATION_TAG = 0x0112
 # Orientations 5-8 swap width and height.
@@ -24,6 +24,11 @@ def _orientation(image: Image.Image) -> int:
         return int(image.getexif().get(_ORIENTATION_TAG, 1))
     except (AttributeError, OSError, ValueError, TypeError):
         return 1
+
+
+def has_orientation(image: Image.Image) -> bool:
+    """Whether viewers show ``image`` turned or mirrored, read without decoding pixels."""
+    return _orientation(image) in range(2, 9)
 
 
 def open_image(path: str | Path) -> Image.Image:
