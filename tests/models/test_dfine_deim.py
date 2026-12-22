@@ -1,4 +1,5 @@
-"""D-FINE and DEIMv2 behind LOFOP(...), and the lifecycle every family shares.
+"""D-FINE behind LOFOP(...), the refused DEIMv2 and DINOv3 families, and the
+lifecycle every family shares.
 
 Tiny randomly initialised ``transformers`` models stand in for the published
 checkpoints, so nothing is downloaded.
@@ -18,7 +19,7 @@ from lofop import LOFOP, list_models  # noqa: E402
 from lofop.api import OnnxModel  # noqa: E402
 from lofop.core.exceptions import LofopError, ModelError  # noqa: E402
 from lofop.data.synthetic import generate_shapes_dataset  # noqa: E402
-from lofop.models.adapters import DEIMModel, DFINEModel, RTDETRModel  # noqa: E402
+from lofop.models.adapters import DFINEModel, RTDETRModel  # noqa: E402
 from lofop.training import DetectionMetrics  # noqa: E402
 from lofop.zoo import ADAPTER_MODELS, adapter_spec  # noqa: E402
 
@@ -26,8 +27,8 @@ NAMES = ("cat", "box", "car")
 
 
 def tiny(kind, names=NAMES):
-    """A tiny D-FINE or DEIMv2 with an HGNetv2 backbone, weights jittered so the
-    query top-k has no ties (as in any trained model)."""
+    """A tiny D-FINE (or DEIMv2, to check it is refused) with an HGNetv2 backbone,
+    weights jittered so the query top-k has no ties (as in any trained model)."""
     backbone = transformers.HGNetV2Config(
         stem_channels=[3, 8, 8], stage_in_channels=[8, 16, 32, 64],
         stage_mid_channels=[8, 8, 16, 16], stage_out_channels=[16, 32, 64, 128],
@@ -71,7 +72,7 @@ def shapes(tmp_path_factory):
 
 @pytest.mark.parametrize("name, expected", [
     ("dfine-n", "dfine-n"), ("D-FINE-x", "dfine-x"), ("dfine_large", "dfine-l"),
-    ("deim-n", "deim-n"), ("DEIMv2-N", "deim-n"), ("rfdetr-seg-xl", "rfdetr-seg-xlarge"),
+    ("rfdetr-seg-xl", "rfdetr-seg-xlarge"),
 ])
 def test_names_and_aliases(name, expected):
     assert adapter_spec(name).name == expected
@@ -80,24 +81,43 @@ def test_names_and_aliases(name, expected):
 def test_new_families_are_listed_and_apache():
     models = list_models()
     assert models["dfine"] == ["dfine-n", "dfine-s", "dfine-m", "dfine-l", "dfine-x"]
-    assert models["deim"] == ["deim-n"]
+    assert not {"deim", "lf-backv3"} & set(models)
     assert "rfdetr-seg-2xlarge" in models["rfdetr"]
     assert {spec.license for spec in ADAPTER_MODELS.values()} == {"Apache-2.0"}
 
 
-@pytest.mark.parametrize("name", ["deim-s", "deim-m", "deim-l", "deim-x", "DEIMv2-L"])
-def test_dinov3_deim_sizes_are_refused(name):
-    with pytest.raises(ModelError, match="DINOv3 License") as caught:
+@pytest.mark.parametrize("name", ["deim-n", "deim-nano", "deim-s", "deim-x", "DEIMv2-L"])
+def test_deimv2_is_refused(name):
+    with pytest.raises(ModelError, match="non-commercial use only"):
         LOFOP(name)
-    assert "deim-n" in str(caught.value)
 
 
-def test_deim_guardrail_runs_before_any_model_library_loads():
+@pytest.mark.parametrize("name", ["lf-backv3-t", "LF-BACKV3-s", "lfbackv3-t"])
+def test_dinov3_models_are_refused(name):
+    with pytest.raises(ModelError, match="DINOv3 License"):
+        LOFOP(name)
+
+
+def test_a_dinov3_checkpoint_config_says_why_it_cannot_load():
+    config = {"model": {"type": "model/LofopDetect", "backbone": {"type": "backbone/LFBackV3"}}}
+    with pytest.raises(ModelError, match="LOFOP 1.3.2 still opens"):
+        LOFOP(config, num_classes=3, device="cpu")
+
+
+def test_every_model_offered_is_apache_or_mit():
+    from lofop.ocr import OCR_MODELS
+    from lofop.zoo import is_permissive_license
+
+    specs = [*ADAPTER_MODELS.values(), *OCR_MODELS.values()]
+    assert all(is_permissive_license(spec.license) for spec in specs)
+
+
+def test_the_guardrail_runs_before_any_model_library_loads():
     script = (
         "import sys\n"
         "from lofop import LOFOP\n"
         "from lofop.core.exceptions import ModelError\n"
-        "for name in ('deim-s', 'deim-x'):\n"
+        "for name in ('deim-n', 'deim-x', 'lf-backv3-t'):\n"
         "    try:\n"
         "        LOFOP(name)\n"
         "    except ModelError:\n"
@@ -122,8 +142,7 @@ def test_each_family_loads_only_its_own_checkpoints():
 # -- the lifecycle ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name, kind, cls", [("dfine-n", "dfine", DFINEModel),
-                                             ("deim-n", "deim", DEIMModel)])
+@pytest.mark.parametrize("name, kind, cls", [("dfine-n", "dfine", DFINEModel)])
 def test_full_lifecycle(name, kind, cls, shapes, tmp_path):
     train, val = shapes
     model = adapter(name, kind)

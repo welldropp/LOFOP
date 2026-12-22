@@ -32,8 +32,8 @@ V2_FINGERPRINTS = {
 }
 
 
-def _fingerprint(model) -> str:
-    text = "\n".join(f"{k}:{tuple(v.shape)}" for k, v in sorted(model.state_dict().items()))
+def _fingerprint(state) -> str:
+    text = "\n".join(f"{k}:{tuple(v.shape)}" for k, v in sorted(state.items()))
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -59,7 +59,12 @@ def _randomize_norm_stats(model) -> None:
 
 @pytest.mark.parametrize("name", sorted(V2_FINGERPRINTS))
 def test_v2_core_models_keep_their_checkpoint_layout(name):
-    assert _fingerprint(LOFOP(name, num_classes=80).model) == V2_FINGERPRINTS[name]
+    state = LOFOP(name, num_classes=80).model.state_dict()
+    if name == "lofop-seg":  # it only gained the one-to-one branch; the rest is unchanged
+        added = ("head.one_to_one.", "mask_head.o2o_")
+        assert all(any(k.startswith(p) for k in state) for p in added)
+        state = {k: v for k, v in state.items() if not k.startswith(added)}
+    assert _fingerprint(state) == V2_FINGERPRINTS[name]
 
 
 def test_v2_defaults_build_the_group_norm_towers():
@@ -68,7 +73,7 @@ def test_v2_defaults_build_the_group_norm_towers():
     assert any(isinstance(m, torch.nn.GroupNorm) for m in head.cls_tower)
     assert head.norm == "gn" and not head.light_cls and head.o2o_grad_scale == 0.0
     model = LOFOP("lofop-seg").model
-    assert model.nms_mode == "greedy" and not model.mask_head.one_to_one
+    assert model.mask_head.norm == "gn" and model.nms_mode == "one_to_one"
     assert LOFOP("lf-detr-n").model.head.cross_attention_levels is None
 
 

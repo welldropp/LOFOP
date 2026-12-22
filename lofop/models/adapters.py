@@ -17,9 +17,8 @@ the same ``predict`` / ``track`` / ``export`` API and the same
   checkpoints published for ``transformers``. Pre- and post-processing are
   LOFOP's own torch-free functions, so the PyTorch model and its ONNX export
   produce the same detections.
-* **D-FINE** (``dfine-n|s|m|l|x``) and **DEIMv2** (``deim-n``) load their
-  Apache-2.0 ``transformers`` checkpoints through the same code path as
-  RT-DETR (:class:`DFINEModel`, :class:`DEIMModel`): same training,
+* **D-FINE** (``dfine-n|s|m|l|x``) loads its Apache-2.0 ``transformers``
+  checkpoints through the same code path as RT-DETR (:class:`DFINEModel`): same training,
   evaluation, export and torch-free ONNX contract.
 * **RF-DETR** (``rfdetr-nano|small|medium|large``, ``rfdetr-seg-nano|small|
   medium|large``) runs the ``rfdetr`` package; ``export`` uses rfdetr's own
@@ -32,8 +31,8 @@ the same ``predict`` / ``track`` / ``export`` API and the same
 **Licence guardrail.** Only permissively licensed models are offered:
 Apache-2.0 or MIT (:data:`lofop.zoo.PERMISSIVE_LICENSES`). The rfdetr[plus]
 models (``rfdetr-atto``, ``-femto``, ``-pico``, ``-xl``, ``-2xl``) are under
-Roboflow's Platform Model License, and the DEIMv2 sizes built on DINOv3
-backbones (``deim-s|m|l|x``) under Meta's DINOv3 License; both are refused with a
+Roboflow's Platform Model License, and DEIMv2 (``deim-*``) under the
+non-commercial DEIMv2 License; both are refused with a
 :class:`~lofop.core.exceptions.ModelError`, by name (see :mod:`lofop.zoo`)
 and again by class and by the licence an rfdetr model reports, so no route
 loads one.
@@ -62,7 +61,7 @@ from lofop.zoo import (
     is_permissive_license,
 )
 
-__all__ = ["DetrModel", "RTDETRModel", "DFINEModel", "DEIMModel", "RFDETRModel",
+__all__ = ["DetrModel", "RTDETRModel", "DFINEModel", "RFDETRModel",
            "GroundingDINOModel", "adapter_class", "IMAGENET_MEAN", "IMAGENET_STD"]
 
 logger = get_logger(__name__)
@@ -83,7 +82,7 @@ def _require(module: str, package: str, extra: str = "models") -> Any:
 
 def adapter_class(spec: AdapterSpec) -> type[DetrModel]:
     """The LOFOP model class serving ``spec``'s family."""
-    return {"rtdetr": RTDETRModel, "dfine": DFINEModel, "deim": DEIMModel,
+    return {"rtdetr": RTDETRModel, "dfine": DFINEModel,
             "grounding-dino": GroundingDINOModel}.get(spec.family, RFDETRModel)
 
 
@@ -510,20 +509,6 @@ class DFINEModel(RTDETRModel):
     default_model = "dfine-s"
 
 
-class DEIMModel(RTDETRModel):
-    """DEIMv2 (Apache-2.0, HGNetv2 sizes) through ``transformers``.
-
-    Returned by ``LOFOP("deim-n")``. Same arguments, training, evaluation
-    and export as :class:`RTDETRModel`. The DINOv3-based DEIMv2 sizes are
-    refused by the licence guardrail (see :mod:`lofop.zoo`).
-    """
-
-    family = "deim"
-    label = "DEIMv2"
-    model_types = ("deimv2",)
-    default_model = "deim-n"
-
-
 def _rtdetr_export_module(adapter: RTDETRModel) -> Any:
     import torch
 
@@ -535,6 +520,7 @@ def _rtdetr_export_module(adapter: RTDETRModel) -> Any:
         output_names = ("boxes", "scores")
         dynamic_axes = {"images": {0: "batch"}, "boxes": {0: "batch"}, "scores": {0: "batch"}}
         tolerance = 1e-3
+        verify_attempts = 5  # transformers' own top-k flips on near-tied queries
 
         def __init__(self) -> None:
             super().__init__()
@@ -1062,7 +1048,7 @@ class GroundingDINOModel(DetrModel):
         raise LofopError(
             f"{self.label} runs zero-shot from text prompts; LOFOP does not fine-tune it. "
             "Name the classes with predict(..., text_prompts=[...]), or train a LOFOP "
-            "detector (LOFOP('lofop-s'), LOFOP('lf-backv3-t')) on your data",
+            "detector (LOFOP('lofop-s'), LOFOP('lf-detr-s')) on your data",
         )
 
     def export(self, path: str | Path | None = None, **kwargs: Any) -> Path:

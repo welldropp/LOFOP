@@ -7,7 +7,7 @@ dynamic assignment, and inference attaches a cropped, thresholded mask to
 every detection. Variants: ``lofop-seg``, ``lofop-s-seg``,
 ``lofop-ex-seg``.
 
-NMS-free segmentation (v2.1, ``n-seg-v2.1.yaml``): with an NMS-free
+These variants are NMS-free (the ``-v1`` ones are not): with an NMS-free
 :class:`~lofop.models.ApexHead` and a StencilHead built with
 ``one_to_one=True``, the one-to-one branch's kept locations read their mask
 coefficients from the one-to-one coefficient tower, which is trained on the
@@ -97,18 +97,15 @@ class LofopSegment(LofopDetect):
         skip = {id(p) for module in unused for p in module.parameters()}
         return [p for p in used if id(p) not in skip]
 
-    def _coefficient_branch(self) -> str:
-        """The coefficient tower inference reads: one-to-one for NMS-free decoding."""
-        return "one_to_one" if self.nms_mode == "one_to_one" else "one_to_many"
-
     def compute_losses(self, images: Tensor, targets: list[dict[str, Tensor]]) -> dict[str, Tensor]:
         features = self._features(images)
-        losses, aux = self._detection_losses(self.head(features), images, targets)
+        losses, aux = self._detection_losses(
+            self._training_outputs(features), images, targets)
         prototypes, coefficients = self.mask_head(features)
         losses["mask"] = self.mask_weight * self._mask_loss(
             prototypes, coefficients, images, targets, aux, "positive", "assigned")
         losses["total"] = losses["total"] + losses["mask"]
-        if self.head.nms_free and self.mask_head.one_to_one and aux and "o2o_positive" in aux[0]:
+        if self.head.nms_free:
             o2o_features = [self.head._o2o_input(feature) for feature in features]
             o2o_coefficients = self.mask_head.coefficients(o2o_features, "one_to_one")
             losses["o2o_mask"] = self.o2o_weight * self.mask_weight * self._mask_loss(
@@ -167,12 +164,10 @@ class LofopSegment(LofopDetect):
         if self._channels_last:
             images = images.contiguous(memory_format=torch.channels_last)
         features = self._features(images)
-        if self.head.nms_free:
-            outputs = self.head(features, branch=self._coefficient_branch())
-        else:
-            outputs = self.head(features)
+        branch = self._decoded_branch()
+        outputs = self.head(features, branch=branch)
         results = self._decode_batch(outputs, images)
-        prototypes, coefficients = self.mask_head(features, self._coefficient_branch())
+        prototypes, coefficients = self.mask_head(features, branch)
         coeff = flatten_levels(coefficients, self.mask_head.num_prototypes)
         height, width = images.shape[-2:]
         proto_h, proto_w = prototypes.shape[-2:]

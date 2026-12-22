@@ -20,7 +20,7 @@ masks and skeletons for the detections NMS keeps (see
 :mod:`lofop.runtime.detector`). NMS-free models (LF-DETR, ``lofop-q-*``) export through
 :class:`QueryExportWrapper`: the same ``(boxes, scores)`` pair, one row per
 query slot, marked ``output_format: query`` so runtimes skip suppression.
-NMS-free CNN detectors (``lofop-n/s/m/ex``, ``lofop-mb-n/s``: an
+NMS-free CNN models (``lofop-n/s/m/ex``, ``lofop-mb-n/s``, the seg and pose variants: an
 :class:`~lofop.models.ApexHead` with ``nms_free=True``) export their one-to-one
 branch through :class:`DenseExportWrapper`, also marked ``output_format:
 query``: every location is a slot, ranked and capped with no suppression.
@@ -66,6 +66,11 @@ class ExportModule(nn.Module):
     output_names: tuple[str, ...] = ()
     dynamic_axes: dict[str, dict[int, str]] = {}
     tolerance: float = 1e-4
+    #: Random inputs verification may try before it rejects a graph. Above 1
+    #: only for third-party models whose top-k query selection flips on
+    #: near-tied scores and cannot be replayed (see :meth:`reference`); a
+    #: wrong graph still differs on every input.
+    verify_attempts: int = 1
 
     def contract(self) -> dict[str, Any]:
         """Metadata describing how a runtime must feed and read this graph.
@@ -162,11 +167,8 @@ class DenseExportWrapper(ExportModule):
 
     def forward(self, images: Tensor) -> tuple[Tensor, ...]:
         features = self.model._features(images)
-        if self.model.head.nms_free:
-            cls_out, box_out, quality_out = self.model.head(
-                features, branch="one_to_one" if self.one_to_one else "one_to_many")
-        else:
-            cls_out, box_out, quality_out = self.model.head(features)
+        branch = "one_to_one" if self.one_to_one else "one_to_many"
+        cls_out, box_out, quality_out = self.model.head(features, branch=branch)
         points, strides = self.model.head.level_points(cls_out)
         cls, box, quality = self.model._flatten(cls_out, box_out, quality_out)
         scores = (cls.sigmoid() * quality.sigmoid().unsqueeze(-1)).sqrt()
@@ -178,13 +180,12 @@ class DenseExportWrapper(ExportModule):
             [x - box[..., 0], y - box[..., 1], x + box[..., 2], y + box[..., 3]], dim=-1
         )
         if self.task == "segment":
-            prototypes, coefficients = self.model.mask_head(
-                features, "one_to_one" if self.one_to_one else "one_to_many")
+            prototypes, coefficients = self.model.mask_head(features, branch)
             coeff = flatten_levels(coefficients, self.model.mask_head.num_prototypes)
             return decoded, scores, coeff, prototypes
         if self.task == "pose":
             head = self.model.keypoint_head
-            offset_maps, visibility_maps = head(features)
+            offset_maps, visibility_maps = head(features, branch)
             num_kp = head.num_keypoints
             offsets = flatten_levels(offset_maps, 2 * num_kp).reshape(batch, -1, num_kp, 2)
             xy = points[None, :, None, :] + offsets * strides[None, :, None, None]
@@ -544,16 +545,23 @@ def verify_onnx(
     # eval here or BatchNorm would verify against batch statistics.
     wrapper.eval()
     session = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    max_diff = 0.0
-    for example in inputs:
+    def compare(example: Tensor) -> float:
         actual = session.run(None, {"images": example.numpy()})
         with torch.inference_mode():
             expected = wrapper.reference(example, actual)
-        diff = max(
+        return max(
             float(scaled_difference(want, torch.from_numpy(got)))
             if want.numel() else 0.0
             for want, got in zip(expected, actual)
         )
+
+    max_diff = 0.0
+    for example in inputs:
+        diff = compare(example)
+        for _ in range(wrapper.verify_attempts - 1):
+            if diff <= tolerance:
+                break
+            diff = compare(torch.rand_like(example))
         if diff > tolerance:
             raise LofopError(
                 "ONNX outputs diverge from torch outputs",
