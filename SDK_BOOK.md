@@ -803,18 +803,18 @@ published COCO `val2017` numbers. Regenerate it with
 <!-- zoo-table:start -->
 | Model | Task | Input shape | Dataset | AP^val | AP_50^val | Params(M) | FLOPs(G) | Supported Exports |
 |---|---|---|---|---|---|---|---|---|
-| **lofop-mb-n** | detect | 640×640 | COCO val2017 | pending | pending | 0.94 | 5.9 | onnx, openvino, litert, torchscript |
-| **lofop-mb-s** | detect | 640×640 | COCO val2017 | pending | pending | 3.52 | 13.0 | onnx, openvino, litert, torchscript |
+| **lofop-mb-n** | detect | 640×640 | COCO val2017 | pending | pending | 0.94 | 6.0 | onnx, openvino, litert, torchscript |
+| **lofop-mb-s** | detect | 640×640 | COCO val2017 | pending | pending | 3.52 | 13.1 | onnx, openvino, litert, torchscript |
 | **lofop-n** | detect | 640×640 | COCO val2017 | pending | pending | 1.81 | 8.9 | onnx, openvino, litert, torchscript |
 | **lofop-s** | detect | 640×640 | COCO val2017 | pending | pending | 5.18 | 19.8 | onnx, openvino, litert, torchscript |
-| **lofop-m** | detect | 640×640 | COCO val2017 | pending | pending | 11.10 | 45.3 | onnx, openvino, litert, torchscript |
-| **lofop-ex** | detect | 640×640 | COCO val2017 | pending | pending | 21.85 | 82.8 | onnx, openvino, litert, torchscript |
+| **lofop-m** | detect | 640×640 | COCO val2017 | pending | pending | 11.10 | 45.4 | onnx, openvino, litert, torchscript |
+| **lofop-ex** | detect | 640×640 | COCO val2017 | pending | pending | 21.85 | 82.9 | onnx, openvino, litert, torchscript |
 | **lofop-seg** | segment | 640×640 | COCO val2017 | pending | pending | 1.97 | 11.3 | onnx, openvino, litert, torchscript |
-| **lofop-pos** | pose | 640×640 | COCO val2017 (keypoints) | pending | pending | 1.91 | 10.6 | onnx, openvino, litert, torchscript |
-| **lf-detr-n** | detect | 640×640 | COCO val2017 | pending | pending | 2.23 | 6.0 | onnx, openvino, litert, torchscript |
-| **lf-detr-s** | detect | 640×640 | COCO val2017 | pending | pending | 6.17 | 14.4 | onnx, openvino, litert, torchscript |
-| **lf-detr-ex** | detect | 640×640 | COCO val2017 | pending | pending | 23.89 | 62.4 | onnx, openvino, litert, torchscript |
-| **lf-detr-seg** | segment | 640×640 | COCO val2017 | pending | pending | 2.41 | 8.2 | onnx, openvino, litert, torchscript |
+| **lofop-pos** | pose | 640×640 | COCO val2017 (keypoints) | pending | pending | 1.91 | 10.7 | onnx, openvino, litert, torchscript |
+| **lf-detr-n** | detect | 640×640 | COCO val2017 | pending | pending | 2.23 | 9.3 | onnx, openvino, litert, torchscript |
+| **lf-detr-s** | detect | 640×640 | COCO val2017 | pending | pending | 6.17 | 20.3 | onnx, openvino, litert, torchscript |
+| **lf-detr-ex** | detect | 640×640 | COCO val2017 | pending | pending | 23.89 | 95.3 | onnx, openvino, litert, torchscript |
+| **lf-detr-seg** | segment | 640×640 | COCO val2017 | pending | pending | 2.41 | 11.5 | onnx, openvino, litert, torchscript |
 | **lofop-ocr-n** | ocr | 640×640 + 32×320 lines | pending | pending | pending | 1.20 | 2.3 | onnx, openvino, litert, torchscript |
 | **lofop-ocr-s** | ocr | 960×960 + 48×480 lines | pending | pending | pending | 3.49 | 22.2 | onnx, openvino, litert, torchscript |
 | rtdetr-r18 | detect | 640×640 | COCO val2017 | 46.5 | 63.8 | 20 | 60 | onnx, openvino, litert, torchscript |
@@ -849,7 +849,7 @@ published COCO `val2017` numbers. Regenerate it with
 | trocr-base | ocr (lines) | 384×384 line | SROIE (F1 96.34) | — | — | 334 | — | — (PyTorch) |
 
 Native rows: parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
-MACs of convolution and linear layers for one image at the listed input, via
+MACs of convolutions, linear layers and attention for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
 input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` (with their
 seg / pose variants) and `lofop-mb-n/s` are NMS-free (consistent dual assignment) and deploy

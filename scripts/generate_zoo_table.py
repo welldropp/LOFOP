@@ -9,8 +9,8 @@
 
 **Native rows are measured here.** Each native variant is instantiated from
 its config; ``Params(M)`` counts every parameter and ``FLOPs(G)`` is
-:func:`lofop.utils.benchmark.count_flops` (2 x MACs of the convolution and
-linear layers) for one image at the model's input size, run through the same
+:func:`lofop.utils.benchmark.count_flops` (2 x MACs of the convolutions, the
+linear layers and attention) for one image at the model's input size, run through the same
 ``predict`` path :meth:`lofop.Detector.summary` uses. OCR rows add one text
 line at the recognizer's widest input. ``AP^val`` / ``AP_50^val`` read
 ``pending`` until the COCO pretraining runs finish and their weights are
@@ -160,7 +160,7 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
 
 NATIVE_NOTE = """\
 Native rows: parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
-MACs of convolution and linear layers for one image at the listed input, via
+MACs of convolutions, linear layers and attention for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
 input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` (with their
 seg / pose variants) and `lofop-mb-n/s` are NMS-free (consistent dual assignment) and deploy
@@ -170,7 +170,7 @@ neither. AP is `pending` until COCO pretraining completes and the weights are pu
 CORE_NOTE = """\
 Native rows: the Phase 1 core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`)
 and native OCR. Parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
-MACs of convolution and linear layers for one image at the listed input, via
+MACs of convolutions, linear layers and attention for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
 input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `lofop-seg` are
 NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the

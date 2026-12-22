@@ -66,6 +66,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   match, also when fine-tuning keeps the pretrained rows of shared classes. On 500 val2017
   images `dfine-n` moves up by about 5 points of AP.
 
+- **FLOPs left out attention.** `count_flops`, `summary()` and the model tables counted
+  convolutions and linear layers only. They now count the matrix products too: `lf-detr-n` is
+  9.3 G (was 6.0), `lf-detr-s` 20.3 (14.4), `lf-detr-ex` 95.3 (62.4), `lf-detr-seg` 11.5 (8.2).
+  CNN models change by 0.1 G at the most.
 - **Multi-GPU training failed when the evaluation on rank 0 took over 10 minutes.** The other
   processes waited in an NCCL operation, which gives up after that time. They now wait over the
   CPU (gloo), also while rank 0 saves checkpoints.
