@@ -42,6 +42,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   return its boxes without keypoints.
 
 ### Fixed
+- **PyTorch 2.16 removed TorchScript** (`torch.jit.trace`, `save`, `load`), so the TorchScript export
+  and RF-DETR's OpenVINO export failed with it. `format="torchscript"` keeps working up to PyTorch 2.15;
+  on 2.16 its error recommends `torch_export` or `onnx`. RF-DETR reaches OpenVINO through its ONNX
+  export there. All other formats work on 2.16 for every family.
 - **Pose training crashed on an image whose objects have no keypoints** ("Target size must be the
   same as input size"), so one unlabelled person stopped the run. Such objects now train their
   boxes only. A dataset without any keypoints, or with another number of them than the model
@@ -107,6 +111,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   CPU (gloo), also while rank 0 saves checkpoints.
 
 ### Added
+- **`format="torch_export"`** (alias `pt2`): a `.pt2` file written by `torch.export`, for every native
+  model, RT-DETR, D-FINE, RF-DETR and `lofop-ocr-*`. It carries the class names, image size, task and
+  output format, and is reloaded and compared with the model like the other exports.
 - **A table of what each model family can do** (`lofop.capabilities`, in the README and the SDK
   Book): train, evaluate, predict, track, export formats, run tracking, resume, multi-GPU,
   `lofop.runtime` and the C++ SDK. The tests run every claim on small random models, the export

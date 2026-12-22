@@ -184,7 +184,8 @@ class TestEntryPoint:
     @staticmethod
     @pytest.mark.parametrize("path, runtime", [("model.xml", "OpenVINO"),
                                                ("model.tflite", "LiteRT"),
-                                               ("model.torchscript", "LibTorch")])
+                                               ("model.torchscript", "LibTorch"),
+                                               ("model.pt2", r"torch\.export\.load")])
     def test_runtime_only_exports_get_an_actionable_error(path, runtime):
         with pytest.raises(LofopError, match=f"opens .pt checkpoints and .onnx.*{runtime}"):
             LOFOP(path)
@@ -495,7 +496,8 @@ class TestTrainConfig:
 class TestExporters:
     @staticmethod
     def test_builtin_formats_are_registered():
-        assert {"onnx", "openvino", "litert", "tflite", "torchscript"} <= set(EXPORTERS)
+        assert {"onnx", "openvino", "litert", "tflite", "torch_export",
+                "torchscript"} <= set(EXPORTERS)
         assert get_exporter("TFLITE").format == "litert"
         assert exporter_for_path("m.onnx") == "onnx"
         assert exporter_for_path("m.xml") == "openvino"

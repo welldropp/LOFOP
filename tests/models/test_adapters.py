@@ -247,6 +247,7 @@ def test_rfdetr_edge_formats_map_to_rfdetr(tmp_path, fmt, rf_format, extra):
         assert options[key] == value
 
 
+@pytest.mark.torchscript
 def test_rfdetr_torchscript_traces_a_copy_of_the_network(tmp_path):
     class Network(torch.nn.Module):
         """rfdetr's network interface: export() mode and query outputs."""
@@ -279,6 +280,7 @@ def test_rfdetr_torchscript_traces_a_copy_of_the_network(tmp_path):
     assert not rf.model.model.export_mode  # export() ran on a copy, not the live model
 
 
+@pytest.mark.torchscript
 def test_rfdetr_torchscript_needs_a_network(tmp_path):
     model = LOFOP("rfdetr-nano", rf_model=FakeRF(), device="cpu")
     with pytest.raises(LofopError, match="no network to trace"):
@@ -419,6 +421,7 @@ def test_rtdetr_export_rejects_other_resolutions(rtdetr, tmp_path):
         rtdetr.export(tmp_path / "rt.onnx", image_size=128)
 
 
+@pytest.mark.torchscript
 def test_rtdetr_torchscript(rtdetr, tmp_path):
     path = rtdetr.export(tmp_path / "rt.torchscript", verify=False)
     extra = {"lofop.json": ""}

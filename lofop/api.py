@@ -619,6 +619,7 @@ _RUNTIME_ONLY_SUFFIXES = {
     ".xml": "OpenVINO (openvino.Core().read_model)",
     ".tflite": "LiteRT (ai_edge_litert.interpreter.Interpreter)",
     ".torchscript": "LibTorch / torch.jit.load",
+    ".pt2": "PyTorch (torch.export.load(path).module())",
 }
 
 

@@ -688,7 +688,7 @@ model = LOFOP("dfine-s")
 model.train(data="my_data.yaml", epochs=50, imgsz=640, batch=8)   # CUDA + mixed precision
 metrics = model.evaluate(data="my_data.yaml", batch_size=8)
 print(metrics.map50_95, metrics.map50)                            # AP^val, AP_50^val
-model.export(format="torchscript")      # or onnx, openvino, litert
+model.export(format="torch_export")     # or onnx, openvino, litert
 LOFOP("dfine-s", weights="runs/detr/<run>/best")                  # reload the fine-tuned model
 ```
 
@@ -696,7 +696,8 @@ D-FINE shares RT-DETR's code path (`DFINEModel`): the same
 training loop, class-head retargeting that keeps the rows of classes the model already
 knew, and an ONNX export that runs torch-free. RF-DETR trains with rfdetr's own trainer
 (`pip install "lofop[detr-train]"`); its ONNX, OpenVINO and LiteRT exports use
-rfdetr's exporters and its TorchScript export LOFOP's. Training runs on CUDA; CPU
+rfdetr's exporters, `torch_export` and `torchscript` LOFOP's. (On PyTorch 2.16 the OpenVINO file is
+made from rfdetr's ONNX export, because the direct conversion needs TorchScript.) Training runs on CUDA; CPU
 training needs an explicit `device="cpu"`.
 
 LOFOP follows rfdetr's trainer through a PyTorch Lightning callback
@@ -817,43 +818,43 @@ published COCO `val2017` numbers. Regenerate it with
 <!-- zoo-table:start -->
 | Model | Task | Input shape | Dataset | AP^val | AP_50^val | Params(M) | FLOPs(G) | Supported Exports |
 |---|---|---|---|---|---|---|---|---|
-| **lofop-mb-n** | detect | 640×640 | COCO val2017 | pending | pending | 0.94 | 6.0 | onnx, openvino, litert, torchscript |
-| **lofop-mb-s** | detect | 640×640 | COCO val2017 | pending | pending | 3.52 | 13.1 | onnx, openvino, litert, torchscript |
-| **lofop-n** | detect | 640×640 | COCO val2017 | pending | pending | 1.81 | 8.9 | onnx, openvino, litert, torchscript |
-| **lofop-s** | detect | 640×640 | COCO val2017 | pending | pending | 5.18 | 19.8 | onnx, openvino, litert, torchscript |
-| **lofop-m** | detect | 640×640 | COCO val2017 | pending | pending | 11.10 | 45.4 | onnx, openvino, litert, torchscript |
-| **lofop-ex** | detect | 640×640 | COCO val2017 | pending | pending | 21.85 | 82.9 | onnx, openvino, litert, torchscript |
-| **lofop-seg** | segment | 640×640 | COCO val2017 | pending | pending | 1.97 | 11.3 | onnx, openvino, litert, torchscript |
-| **lofop-pos** | pose | 640×640 | COCO val2017 (keypoints) | pending | pending | 1.91 | 10.7 | onnx, openvino, litert, torchscript |
-| **lf-detr-n** | detect | 640×640 | COCO val2017 | pending | pending | 2.23 | 9.3 | onnx, openvino, litert, torchscript |
-| **lf-detr-s** | detect | 640×640 | COCO val2017 | pending | pending | 6.17 | 20.3 | onnx, openvino, litert, torchscript |
-| **lf-detr-ex** | detect | 640×640 | COCO val2017 | pending | pending | 23.89 | 95.3 | onnx, openvino, litert, torchscript |
-| **lf-detr-seg** | segment | 640×640 | COCO val2017 | pending | pending | 2.41 | 11.5 | onnx, openvino, litert, torchscript |
-| **lofop-ocr-n** | ocr | 640×640 + 32×320 lines | pending | pending | pending | 1.20 | 2.3 | onnx, openvino, litert, torchscript |
-| **lofop-ocr-s** | ocr | 960×960 + 48×480 lines | pending | pending | pending | 3.49 | 22.2 | onnx, openvino, litert, torchscript |
-| rtdetr-r18 | detect | 640×640 | COCO val2017 | 46.5 | 63.8 | 20 | 60 | onnx, openvino, litert, torchscript |
-| rtdetr-r34 | detect | 640×640 | COCO val2017 | 48.9 | 66.8 | 31 | 92 | onnx, openvino, litert, torchscript |
-| rtdetr-l (r50) | detect | 640×640 | COCO val2017 | 53.1 | 71.3 | 42 | 136 | onnx, openvino, litert, torchscript |
-| rtdetr-x (r101) | detect | 640×640 | COCO val2017 | 54.3 | 72.7 | 76 | 259 | onnx, openvino, litert, torchscript |
-| rtdetr-v2-s | detect | 640×640 | COCO val2017 | 48.1 | 65.1 | 20 | 60 | onnx, openvino, litert, torchscript |
-| rtdetr-v2-m | detect | 640×640 | COCO val2017 | 49.9 | 67.5 | 31 | 92 | onnx, openvino, litert, torchscript |
-| rtdetr-v2-l | detect | 640×640 | COCO val2017 | 53.4 | 71.6 | 42 | 136 | onnx, openvino, litert, torchscript |
-| rtdetr-v2-x | detect | 640×640 | COCO val2017 | 54.3 | 72.8 | 76 | 259 | onnx, openvino, litert, torchscript |
-| rfdetr-nano | detect | 384×384 | COCO val2017 | 48.4 | 67.6 | 30.5 | — | onnx, openvino, litert, torchscript |
-| rfdetr-small | detect | 512×512 | COCO val2017 | 53.0 | 72.1 | 32.1 | — | onnx, openvino, litert, torchscript |
-| rfdetr-medium | detect | 576×576 | COCO val2017 | 54.7 | 73.6 | 33.7 | — | onnx, openvino, litert, torchscript |
-| rfdetr-large | detect | 704×704 | COCO val2017 | 56.5 | 75.1 | 33.9 | — | onnx, openvino, litert, torchscript |
-| rfdetr-seg-nano | segment | 312×312 | COCO val2017 | 40.3 | 63.0 | 33.6 | — | onnx, openvino, litert, torchscript |
-| rfdetr-seg-small | segment | 384×384 | COCO val2017 | 43.1 | 66.2 | 33.7 | — | onnx, openvino, litert, torchscript |
-| rfdetr-seg-medium | segment | 432×432 | COCO val2017 | 45.3 | 68.4 | 35.7 | — | onnx, openvino, litert, torchscript |
-| rfdetr-seg-large | segment | 504×504 | COCO val2017 | 47.1 | 70.5 | 36.2 | — | onnx, openvino, litert, torchscript |
-| rfdetr-seg-xlarge | segment | 624×624 | COCO val2017 | 48.8 | 72.2 | 38.1 | — | onnx, openvino, litert, torchscript |
-| rfdetr-seg-2xlarge | segment | 768×768 | COCO val2017 | 49.9 | 73.1 | 38.6 | — | onnx, openvino, litert, torchscript |
-| dfine-n | detect | 640×640 | COCO val2017 | 42.8 | 60.3 | 4 | 7 | onnx, openvino, litert, torchscript |
-| dfine-s | detect | 640×640 | COCO val2017 | 48.5 | 65.6 | 10 | 25 | onnx, openvino, litert, torchscript |
-| dfine-m | detect | 640×640 | COCO val2017 | 52.3 | 69.8 | 19 | 57 | onnx, openvino, litert, torchscript |
-| dfine-l | detect | 640×640 | COCO val2017 | 54.0 | 71.6 | 31 | 91 | onnx, openvino, litert, torchscript |
-| dfine-x | detect | 640×640 | COCO val2017 | 55.8 | 73.7 | 62 | 202 | onnx, openvino, litert, torchscript |
+| **lofop-mb-n** | detect | 640×640 | COCO val2017 | pending | pending | 0.94 | 6.0 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-mb-s** | detect | 640×640 | COCO val2017 | pending | pending | 3.52 | 13.1 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-n** | detect | 640×640 | COCO val2017 | pending | pending | 1.81 | 8.9 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-s** | detect | 640×640 | COCO val2017 | pending | pending | 5.18 | 19.8 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-m** | detect | 640×640 | COCO val2017 | pending | pending | 11.10 | 45.4 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-ex** | detect | 640×640 | COCO val2017 | pending | pending | 21.85 | 82.9 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-seg** | segment | 640×640 | COCO val2017 | pending | pending | 1.97 | 11.3 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-pos** | pose | 640×640 | COCO val2017 (keypoints) | pending | pending | 1.91 | 10.7 | onnx, openvino, litert, torch_export, torchscript |
+| **lf-detr-n** | detect | 640×640 | COCO val2017 | pending | pending | 2.23 | 9.3 | onnx, openvino, litert, torch_export, torchscript |
+| **lf-detr-s** | detect | 640×640 | COCO val2017 | pending | pending | 6.17 | 20.3 | onnx, openvino, litert, torch_export, torchscript |
+| **lf-detr-ex** | detect | 640×640 | COCO val2017 | pending | pending | 23.89 | 95.3 | onnx, openvino, litert, torch_export, torchscript |
+| **lf-detr-seg** | segment | 640×640 | COCO val2017 | pending | pending | 2.41 | 11.5 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-ocr-n** | ocr | 640×640 + 32×320 lines | pending | pending | pending | 1.20 | 2.3 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-ocr-s** | ocr | 960×960 + 48×480 lines | pending | pending | pending | 3.49 | 22.2 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-r18 | detect | 640×640 | COCO val2017 | 46.5 | 63.8 | 20 | 60 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-r34 | detect | 640×640 | COCO val2017 | 48.9 | 66.8 | 31 | 92 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-l (r50) | detect | 640×640 | COCO val2017 | 53.1 | 71.3 | 42 | 136 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-x (r101) | detect | 640×640 | COCO val2017 | 54.3 | 72.7 | 76 | 259 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-v2-s | detect | 640×640 | COCO val2017 | 48.1 | 65.1 | 20 | 60 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-v2-m | detect | 640×640 | COCO val2017 | 49.9 | 67.5 | 31 | 92 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-v2-l | detect | 640×640 | COCO val2017 | 53.4 | 71.6 | 42 | 136 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-v2-x | detect | 640×640 | COCO val2017 | 54.3 | 72.8 | 76 | 259 | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-nano | detect | 384×384 | COCO val2017 | 48.4 | 67.6 | 30.5 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-small | detect | 512×512 | COCO val2017 | 53.0 | 72.1 | 32.1 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-medium | detect | 576×576 | COCO val2017 | 54.7 | 73.6 | 33.7 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-large | detect | 704×704 | COCO val2017 | 56.5 | 75.1 | 33.9 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-nano | segment | 312×312 | COCO val2017 | 40.3 | 63.0 | 33.6 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-small | segment | 384×384 | COCO val2017 | 43.1 | 66.2 | 33.7 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-medium | segment | 432×432 | COCO val2017 | 45.3 | 68.4 | 35.7 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-large | segment | 504×504 | COCO val2017 | 47.1 | 70.5 | 36.2 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-xlarge | segment | 624×624 | COCO val2017 | 48.8 | 72.2 | 38.1 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-2xlarge | segment | 768×768 | COCO val2017 | 49.9 | 73.1 | 38.6 | — | onnx, openvino, litert, torch_export, torchscript |
+| dfine-n | detect | 640×640 | COCO val2017 | 42.8 | 60.3 | 4 | 7 | onnx, openvino, litert, torch_export, torchscript |
+| dfine-s | detect | 640×640 | COCO val2017 | 48.5 | 65.6 | 10 | 25 | onnx, openvino, litert, torch_export, torchscript |
+| dfine-m | detect | 640×640 | COCO val2017 | 52.3 | 69.8 | 19 | 57 | onnx, openvino, litert, torch_export, torchscript |
+| dfine-l | detect | 640×640 | COCO val2017 | 54.0 | 71.6 | 31 | 91 | onnx, openvino, litert, torch_export, torchscript |
+| dfine-x | detect | 640×640 | COCO val2017 | 55.8 | 73.7 | 62 | 202 | onnx, openvino, litert, torch_export, torchscript |
 | grounding-dino-tiny | open-vocab | 800 short side | zero-shot, see note | — | — | — | — | — (PyTorch) |
 | grounding-dino-base | open-vocab | 800 short side | zero-shot, see note | — | — | — | — | — (PyTorch) |
 | rapidocr (PP-OCRv3) / ppocr-v4 | ocr | 736 short side + 48×320 lines | see note | — | — | — | — | onnx, openvino |
@@ -900,27 +901,28 @@ changing it, run `python scripts/generate_capability_table.py --write`.
 <!-- capabilities:start -->
 | Models | Train | Evaluate | Predict | Track | Export formats | Run tracking | Resume | Multi-GPU | `lofop.runtime` | C++ SDK |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
-| **LOFOP** (`lofop-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ | ✓ | ✓ [1] | ✓ | ✓ [2] |
-| **LF-DETR** (`lf-detr`, `lofop-q-*`, `lofop-mbq-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ | ✓ | ✓ [1] | ✓ | ✓ [2] |
-| **RT-DETR** (`rtdetr-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ | — | — | ✓ | — [3] |
-| **D-FINE** (`dfine-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ | — | — | ✓ | — [3] |
-| **RF-DETR** (`rfdetr-*`) | ✓ [4] | ✓ | ✓ | ✓ | onnx, openvino, litert, torchscript | ✓ [5] | ✓ [6] | ✓ [7] | ✓ | — [3] |
-| **Grounding DINO** (`grounding-dino-*`) | — | ✓ | ✓ [8] | ✓ | — | — | — | — | — | — |
-| **LOFOP-OCR** (`lofop-ocr-*`) | ✓ | ✓ | ✓ | — | onnx, openvino, litert, torchscript | ✓ | — | — | ✓ | — [9] |
-| **PP-OCR** (`rapidocr`, `ppocr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [9] |
-| **docTR** (`doctr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [9] |
-| **TrOCR** (`trocr-*`) | ✓ | ✓ | ✓ [10] | — | — | ✓ | — | — | — | — |
+| **LOFOP** (`lofop-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | ✓ | ✓ [2] | ✓ | ✓ [3] |
+| **LF-DETR** (`lf-detr`, `lofop-q-*`, `lofop-mbq-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | ✓ | ✓ [2] | ✓ | ✓ [3] |
+| **RT-DETR** (`rtdetr-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | — | — | ✓ | — [4] |
+| **D-FINE** (`dfine-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | — | — | ✓ | — [4] |
+| **RF-DETR** (`rfdetr-*`) | ✓ [5] | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ [6] | ✓ [7] | ✓ [8] | ✓ | — [4] |
+| **Grounding DINO** (`grounding-dino-*`) | — | ✓ | ✓ [9] | ✓ | — | — | — | — | — | — |
+| **LOFOP-OCR** (`lofop-ocr-*`) | ✓ | ✓ | ✓ | — | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | — | — | ✓ | — [10] |
+| **PP-OCR** (`rapidocr`, `ppocr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [10] |
+| **docTR** (`doctr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [10] |
+| **TrOCR** (`trocr-*`) | ✓ | ✓ | ✓ [11] | — | — | ✓ | — | — | — | — |
 
-[1] `torchrun --nproc_per_node=<GPUs> train.py`.<br>
-[2] From a segmentation or pose model the C++ SDK reads the boxes only.<br>
-[3] The C++ SDK refuses the file with a clear error: these models stretch the image, which it does not do. Use `LOFOP("model.onnx")` in Python.<br>
-[4] Needs `pip install "lofop[detr-train]"`.<br>
-[5] With rfdetr 1.6 or newer.<br>
-[6] `train(..., resume="<output_dir>/last.ckpt")`.<br>
-[7] rfdetr's own options: `train(..., devices=2, strategy="ddp")`. Tested with two CPU processes, not on GPUs.<br>
-[8] Name what to find: `predict(..., text_prompts=[...])`. `evaluate()` uses the dataset's class names.<br>
-[9] Run OCR exports with `LOFOP("model.onnx")` in Python.<br>
-[10] Reads one text line per image; it does not look for lines.<br>
+[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place.<br>
+[2] `torchrun --nproc_per_node=<GPUs> train.py`.<br>
+[3] From a segmentation or pose model the C++ SDK reads the boxes only.<br>
+[4] The C++ SDK refuses the file with a clear error: these models stretch the image, which it does not do. Use `LOFOP("model.onnx")` in Python.<br>
+[5] Needs `pip install "lofop[detr-train]"`.<br>
+[6] With rfdetr 1.6 or newer.<br>
+[7] `train(..., resume="<output_dir>/last.ckpt")`.<br>
+[8] rfdetr's own options: `train(..., devices=2, strategy="ddp")`. Tested with two CPU processes, not on GPUs.<br>
+[9] Name what to find: `predict(..., text_prompts=[...])`. `evaluate()` uses the dataset's class names.<br>
+[10] Run OCR exports with `LOFOP("model.onnx")` in Python.<br>
+[11] Reads one text line per image; it does not look for lines.<br>
 <!-- capabilities:end -->
 
 ### Inspecting a model: summary()
@@ -2172,7 +2174,8 @@ det.export(format="onnx")                                 # -> runs/export/model
 det.export("model.onnx", dynamic=True)                    # variable input sizes
 det.export("model.xml", half=True)                        # OpenVINO IR, FP16 weights
 det.export("model.tflite")                                # LiteRT / TFLite
-det.export("model.torchscript")                           # TorchScript for LibTorch C++
+det.export("model.pt2")                                   # torch.export, PyTorch's own format
+det.export("model.torchscript")                           # TorchScript (PyTorch 2.15 or older)
 ```
 
 The signature is `export(path=None, *, format=None, half=None, int8=None, dynamic=None,
@@ -2189,7 +2192,19 @@ pass through.
 | `onnx` | `.onnx` | ONNX Runtime, anything ONNX | &ndash; | &ndash; | yes | (included) |
 | `openvino` | `.xml` + `.bin` | Intel CPU / iGPU / NPU | yes (FP16 weights) | &ndash; | yes | `lofop[openvino]` |
 | `litert` (alias `tflite`) | `.tflite` | Android, iOS, ARM NPUs | &ndash; | &ndash; | &ndash; | `lofop[litert]` |
-| `torchscript` | `.torchscript` | LibTorch (C++), PyTorch | &ndash; | &ndash; | &ndash; | (included) |
+| `torch_export` (alias `pt2`) | `.pt2` | PyTorch; input of ExecuTorch and AOTInductor | &ndash; | &ndash; | &ndash; | (included) |
+| `torchscript` | `.torchscript` | LibTorch (C++), PyTorch | &ndash; | &ndash; | &ndash; | PyTorch 2.15 or older |
+
+**From TorchScript to `torch_export`.** PyTorch 2.16 removed `torch.jit.trace`, `save` and `load`,
+so it neither writes nor reads TorchScript; `format="torchscript"` raises a `LofopError` there that
+names `torch_export` and `onnx`. A `.pt2` file has a fixed input size and a batch of one image:
+
+```python
+files = {"lofop.json": ""}
+program = torch.export.load("model.pt2", extra_files=files)
+contract = json.loads(files["lofop.json"])       # class names, image size, task, output format
+boxes, scores = program.module()(images)         # images: 1x3xHxW in [0, 1], as for ONNX
+```
 
 An option the format cannot honour raises `LofopError` before any work starts, and the
 error lists the formats that can. ONNX FP16/INT8 conversion is not built in yet, and no
@@ -2233,7 +2248,7 @@ and your model stays trainable.
 
 **Self-describing files.** Every export records its contract next to the weights: ONNX
 in the graph's metadata (`lofop.*` entries), OpenVINO in the IR's runtime info,
-TorchScript in an embedded `lofop.json`, LiteRT in a `.lofop.json` file beside the
+`.pt2` and TorchScript in an embedded `lofop.json`, LiteRT in a `.lofop.json` file beside the
 model. The contract holds the class names, image size, task (`detect` / `segment` /
 `pose`), LOFOP version, output layout (`dense` for NMS models, `query` for NMS-free
 ones, with `nms_free: true` on a CNN model's one-to-one graph), the NMS settings of a dense
@@ -2275,8 +2290,8 @@ det.export("model.npu", half=True)            # found by its suffix
 
 ONNX export is **numerically verified** against the torch model at export time, and
 dynamic exports are verified at two resolutions. An export that would silently diverge
-fails instead (pass `verify=False` to keep the file without the check). TorchScript
-exports are verified the same way.
+fails instead (pass `verify=False` to keep the file without the check). `torch_export` and
+TorchScript files are reloaded and verified the same way.
 
 From opset 18 (the default) the ONNX graph comes from PyTorch's `torch.export`-based
 exporter: a smaller graph, and no deprecation warning on every export. If that exporter
@@ -3061,7 +3076,7 @@ The table renderer itself is torch-free: `lofop.core.table.render_summary_table`
 `Results` (alias `Detections`), `postprocess_dense`, `ExportConfig`, `Exporter`,
 `get_exporter`, `export_onnx`, `DenseExportWrapper`; `lofop.registries.EXPORTERS` holds the export formats
 (`OnnxExporter`, `OpenVinoExporter`, `LiteRTExporter`,
-`TorchScriptExporter`; `prepare_export` resolves format and options).
+`TorchExportExporter`, `TorchScriptExporter`; `prepare_export` resolves format and options).
 `lofop.deploy.onnx_export`: `ExportModule`, `DenseExportWrapper`, `QueryExportWrapper`,
 `as_export_module`, `verify_onnx`. `lofop.deploy.postprocess`: `select_dense`,
 `select_slots`, `slot_order`, `postprocess_query`, `assemble_masks`,

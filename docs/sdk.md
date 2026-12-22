@@ -208,7 +208,7 @@ det.export("m.onnx", nms_free=True)            # an NMS-free graph, or an error
 ```
 
 Formats are `Exporter` classes in the `lofop.registries.EXPORTERS` registry (`onnx`,
-`openvino`, `litert`/`tflite`, `torchscript`; plugins add more). The
+`openvino`, `litert`/`tflite`, `torch_export`, `torchscript`; plugins add more). The
 format comes from `format=`, an `ExportConfig`, or the suffix. Options a format cannot
 honour (`half`/`int8` for ONNX, `dynamic` for LiteRT) raise an error naming the formats
 that can. Exports store the class names, image size, task and output contract, which

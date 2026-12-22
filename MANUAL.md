@@ -230,7 +230,7 @@ lofop export --config lofop/configs/lofop-detect/s.yaml --checkpoint runs/train/
 
 | Flag | Meaning |
 |---|---|
-| `--format` | `onnx` (default), `openvino`, `litert` or `torchscript` |
+| `--format` | `onnx` (default), `openvino`, `litert`, `torch_export` or `torchscript` (PyTorch 2.15 or older) |
 | `--size` | input resolution baked into the graph |
 | `--opset` | ONNX opset (default 18) |
 | `--dynamic` | ONNX: symbolic batch/height/width axes for variable input sizes (multiples of 32) |

@@ -28,13 +28,14 @@ format (aliases)          suffix     toolchain
 ``onnx``                  .onnx      onnx + onnxruntime (installed by default)
 ``openvino``              .xml       ``pip install "lofop[openvino]"``
 ``litert`` (``tflite``)   .tflite    ``pip install "lofop[litert]"``
-``torchscript``           .torchscript  PyTorch (LibTorch C++ loads the file)
+``torch_export`` (``pt2``) .pt2      PyTorch (``torch.export.load``)
+``torchscript``           .torchscript  PyTorch before 2.16 (LibTorch C++ loads it)
 ========================  =========  ==========================================
 
 Every format records the model's contract -- task, class names, image size,
 preprocessing, LOFOP version -- where the format can hold it: ONNX
-``metadata_props``, OpenVINO ``rt_info``, a TorchScript extra file
-(``lofop.json``), and a ``<name>.lofop.json`` file next to a LiteRT model.
+``metadata_props``, OpenVINO ``rt_info``, an extra file in a ``.pt2`` or
+TorchScript archive (``lofop.json``), and a ``<name>.lofop.json`` file next to a LiteRT model.
 
 This module is torch-free; each exporter imports its toolchain inside
 :meth:`Exporter.export`.
@@ -56,7 +57,8 @@ from lofop.registries import EXPORTERS
 
 __all__ = [
     "ExportConfig", "Exporter", "OnnxExporter", "OpenVinoExporter",
-    "LiteRTExporter", "TorchScriptExporter", "get_exporter", "exporter_for_path",
+    "LiteRTExporter", "TorchExportExporter", "TorchScriptExporter", "get_exporter",
+    "exporter_for_path",
 ]
 
 
@@ -294,12 +296,53 @@ class LiteRTExporter(Exporter):
         return path
 
 
+@EXPORTERS.register(name="torch_export", aliases=("pt2",))
+class TorchExportExporter(Exporter):
+    """PyTorch's own export format (``torch.export``), a ``.pt2`` file.
+
+    The successor of TorchScript: ``torch.export.load(path).module()`` runs it, and
+    ExecuTorch and AOTInductor take it as their input. The input size and the batch of
+    one image are fixed. The contract is stored in the archive as the extra file
+    ``lofop.json`` (``torch.export.load(path, extra_files={"lofop.json": ""})``).
+    """
+
+    format = "torch_export"
+    suffix = ".pt2"
+
+    def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        module, full = _contract(model, metadata)
+        size = config.image_size or 640
+        save_torch_export(module, module.example(size), path, full)
+        if config.verify:
+            import torch
+
+            _verify_outputs(module, torch.export.load(str(path)).module(), size, config,
+                            "torch_export")
+        return path
+
+
+def save_torch_export(module: Any, example: Any, path: Path, contract: dict[str, Any]) -> None:
+    """Export ``module`` with ``torch.export`` and save it with ``contract`` inside."""
+    import torch
+
+    try:
+        with torch.no_grad():
+            program = torch.export.export(module, (example,), strict=False)
+        torch.export.save(program, str(path), extra_files={"lofop.json": json.dumps(contract)})
+    except Exception as exc:
+        raise LofopError(f"torch.export failed: {exc}", context={"target": str(path)}) from exc
+
+
 @EXPORTERS.register(name="torchscript")
 class TorchScriptExporter(Exporter):
     """TorchScript module for LibTorch (C++) and PyTorch Mobile.
 
-    Traced at a fixed input size and checked against the eager module; the
-    contract is stored in the archive as the extra file ``lofop.json``
+    Only for PyTorch versions that still have ``torch.jit.trace``; 2.16 removed it,
+    and there the error recommends ``torch_export`` or ``onnx``. Traced at a fixed
+    input size and checked against the eager module; the contract is stored in the
+    archive as the extra file ``lofop.json``
     (``torch::jit::load(path, device, extra_files)`` reads it).
     """
 
@@ -307,34 +350,68 @@ class TorchScriptExporter(Exporter):
     suffix = ".torchscript"
 
     def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
-        import torch
-
-        from lofop.deploy.onnx_export import scaled_difference
-
+        require_torchscript()
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         module, full = _contract(model, metadata)
-        example = module.example(config.image_size or 640)
-        try:
-            with torch.no_grad():
-                traced = torch.jit.trace(module, (example,), check_trace=False, strict=False)
-            torch.jit.save(traced, str(path), _extra_files={"lofop.json": json.dumps(full)})
-        except Exception as exc:
-            raise LofopError(f"TorchScript export failed: {exc}",
-                             context={"target": str(path)}) from exc
+        size = config.image_size or 640
+        save_torchscript(module, module.example(size), path, full)
         if config.verify:
-            tolerance = float(config.extra.get("tolerance", module.tolerance))
-            loaded = torch.jit.load(str(path))
-            probe = module.example(config.image_size or 640)
-            with torch.no_grad():
-                expected, actual = module(probe), loaded(probe)
-            expected = expected if isinstance(expected, (tuple, list)) else (expected,)
-            actual = actual if isinstance(actual, (tuple, list)) else (actual,)
-            diff = max(float(scaled_difference(a, b)) for a, b in zip(expected, actual))
-            if diff > tolerance:
-                raise LofopError("TorchScript outputs diverge from eager outputs",
-                                 context={"max_diff": diff, "tolerance": tolerance})
+            import torch
+
+            _verify_outputs(module, torch.jit.load(str(path)), size, config, "TorchScript")
         return path
+
+
+def has_torchscript() -> bool:
+    """Whether this PyTorch can still write TorchScript; 2.16 removed ``torch.jit.trace``."""
+    import torch
+
+    return hasattr(getattr(torch, "jit", None), "trace")
+
+
+def require_torchscript() -> None:
+    """Raise :class:`LofopError` when this PyTorch can no longer write TorchScript."""
+    if not has_torchscript():
+        import torch
+
+        raise LofopError(
+            f"PyTorch {torch.__version__} can no longer write TorchScript: torch.jit.trace was "
+            "removed. Use format='torch_export' (a .pt2 file for PyTorch) or format='onnx' "
+            "(every other runtime)")
+
+
+def save_torchscript(module: Any, example: Any, path: Path, contract: dict[str, Any]) -> None:
+    """Trace ``module`` and save it as TorchScript with ``contract`` inside."""
+    import torch
+
+    require_torchscript()
+    try:
+        with torch.no_grad():
+            traced = torch.jit.trace(module, (example,), check_trace=False, strict=False)
+        torch.jit.save(traced, str(path), _extra_files={"lofop.json": json.dumps(contract)})
+    except Exception as exc:
+        raise LofopError(f"TorchScript export failed: {exc}",
+                         context={"target": str(path)}) from exc
+
+
+def _verify_outputs(module: Any, loaded: Any, image_size: int, config: ExportConfig,
+                    label: str) -> None:
+    """Compare a reloaded export with the PyTorch module it came from, on a new input."""
+    import torch
+
+    from lofop.deploy.onnx_export import scaled_difference
+
+    tolerance = float(config.extra.get("tolerance", module.tolerance))
+    probe = module.example(image_size)
+    with torch.no_grad():
+        expected, actual = module(probe), loaded(probe)
+    expected = expected if isinstance(expected, (tuple, list)) else (expected,)
+    actual = actual if isinstance(actual, (tuple, list)) else (actual,)
+    diff = max(float(scaled_difference(a, b)) for a, b in zip(expected, actual))
+    if diff > tolerance:
+        raise LofopError(f"{label} outputs diverge from eager outputs",
+                         context={"max_diff": diff, "tolerance": tolerance})
 
 
 # TensorRT names and engine suffixes: offered up to 1.3.2, refused with the

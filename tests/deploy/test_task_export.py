@@ -126,14 +126,15 @@ class TestTaskOnnx:
 class TestExporters:
     @staticmethod
     def test_registry_lists_every_format():
-        for name in ("onnx", "openvino", "litert", "tflite", "torchscript"):
+        for name in ("onnx", "openvino", "litert", "tflite", "torch_export", "pt2",
+                     "torchscript"):
             assert name in EXPORTERS
         assert get_exporter("tflite").format == "litert"
 
     @staticmethod
     def test_format_inferred_from_suffix():
         for suffix, fmt in ((".xml", "openvino"), (".tflite", "litert"),
-                            (".torchscript", "torchscript")):
+                            (".torchscript", "torchscript"), (".pt2", "torch_export")):
             exporter, _, target = prepare_export(f"m{suffix}")
             assert exporter.format == fmt and target.suffix == suffix
 
@@ -167,6 +168,7 @@ class TestExporters:
             prepare_export("m.torchscript", half=True)
 
     @staticmethod
+    @pytest.mark.torchscript
     @pytest.mark.parametrize("name", ["lofop-n", "lofop-pos"])
     def test_torchscript_roundtrip(tmp_path, name):
         model = build(name)

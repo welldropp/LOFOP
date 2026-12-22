@@ -593,6 +593,7 @@ def test_dense_export_matches_torch_greedy(exported):
         model.model.nms_mode = "one_to_one"
 
 
+@pytest.mark.torchscript
 def test_torchscript_export_carries_the_query_contract(exported):
     import json
 

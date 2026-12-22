@@ -56,7 +56,7 @@ logger = get_logger(__name__)
 OCR_CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs" / "ocr"
 _LINE_MEAN = (0.5, 0.5, 0.5)
 _LINE_STD = (0.5, 0.5, 0.5)
-_EXPORT_FORMATS = ("onnx", "openvino", "torchscript", "litert")
+_EXPORT_FORMATS = ("onnx", "openvino", "litert", "torch_export", "torchscript")
 
 
 def _resolve_device(model: Any, device: Any) -> torch.device:
@@ -298,7 +298,7 @@ class LofopOCRModel(OCRModel):
         """Export the detector and the recognizer as a pair.
 
         Formats: ``onnx`` (default; dynamic image and line sizes),
-        ``openvino`` (``half``), ``torchscript`` and ``litert`` / ``tflite``
+        ``openvino`` (``half``), ``torch_export``, ``torchscript`` and ``litert`` / ``tflite``
         (fixed sizes). The recognizer is written beside the detector as
         ``<name>.rec.<suffix>``; the detector's metadata (or
         ``<name>.lofop.json`` where the format has no metadata slot) records
@@ -589,16 +589,25 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
                      half: bool, int8: bool, dynamic: bool | None, image_size: int | None,
                      opset: int, verify: bool, **_: Any) -> Path:
     """Export ``model``'s detector and recognizer; see :meth:`LofopOCRModel.export`."""
-    from lofop.deploy.exporters import get_exporter, intermediate_onnx
+    from lofop.deploy.exporters import (
+        get_exporter,
+        intermediate_onnx,
+        require_torchscript,
+        save_torch_export,
+        save_torchscript,
+    )
 
     fmt = get_exporter(format or (Path(path).suffix.lstrip(".") if path and Path(path).suffix
                                   else "onnx")).format
     if fmt not in _EXPORT_FORMATS:
         raise LofopError(f"OCR models export to {', '.join(_EXPORT_FORMATS)}",
                          context={"format": fmt})
+    if fmt == "torchscript":
+        require_torchscript()
     if int8:
         raise LofopError("INT8 OCR export is not offered yet; use half=True (OpenVINO)")
     suffix = {"onnx": ".onnx", "openvino": ".xml", "torchscript": ".torchscript",
+              "torch_export": ".pt2",
               "litert": ".tflite"}[fmt]
     target = Path(path) if path else Path("runs/export") / f"{model.name}{suffix}"
     target = target.with_suffix(suffix)
@@ -632,12 +641,13 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
         rec_target = target.with_name(f"{target.stem}.rec{suffix}")
         contract = _contract(model, rec_target.name, fixed=(size, width))
         det_example, rec_example = torch.rand(1, 3, size, size), torch.rand(1, 3, height, width)
-        if fmt == "torchscript":
+        if fmt in ("torch_export", "torchscript"):
+            save = save_torch_export if fmt == "torch_export" else save_torchscript
             for graph, example, file in ((detector, det_example, target),
                                          (recognizer, rec_example, rec_target)):
-                with torch.no_grad():
-                    traced = torch.jit.trace(graph, (example,), check_trace=False, strict=False)
-                torch.jit.save(traced, str(file), _extra_files={"lofop.json": json.dumps(contract)})
+                save(graph, example, file, contract)
+                if verify:
+                    _verify_file(graph, file, fmt, torch.rand_like(example))
         else:  # litert
             try:
                 converter = __import__("litert_torch")
@@ -657,6 +667,17 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
     finally:
         outputs.close()
         network.to(original)
+
+
+def _verify_file(graph: nn.Module, path: Path, fmt: str, probe: torch.Tensor) -> None:
+    """Compare a reloaded PyTorch export with the graph it came from."""
+    loaded = (torch.export.load(str(path)).module() if fmt == "torch_export"
+              else torch.jit.load(str(path)))
+    with torch.no_grad():
+        difference = float((graph(probe) - loaded(probe)).abs().max())
+    if difference > 1e-3:
+        raise LofopError(f"{fmt} outputs diverge from torch",
+                         context={"file": path.name, "max_diff": difference})
 
 
 def _onnx(graph: nn.Module, path: Path, example: torch.Tensor, opset: int, verify: bool, *,

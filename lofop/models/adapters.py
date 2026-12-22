@@ -607,6 +607,8 @@ def _fixed_position_embeddings(model: Any, image_size: int) -> list[tuple[Any, A
 
 # rfdetr format names for LOFOP's.
 _RFDETR_FORMATS = {"onnx": "onnx", "openvino": "openvino", "litert": "litert"}
+# Formats LOFOP writes from rfdetr's network itself.
+_TRACED_FORMATS = ("torch_export", "torchscript")
 
 
 class RFDETRModel(DetrModel):
@@ -760,16 +762,17 @@ class RFDETRModel(DetrModel):
         Formats: ``onnx`` (default), ``openvino`` (``half``) and
         ``litert``/``tflite``. An ONNX export gets LOFOP's metadata, so
         ``LOFOP("rfdetr.onnx")`` runs it on the torch-free runtime.
-        ``torchscript`` traces rfdetr's network with LOFOP's exporter and
-        stores the same contract in the archive (``lofop.json``).
+        ``torch_export`` and ``torchscript`` take rfdetr's network through
+        LOFOP's exporters, with the same contract in the archive
+        (``lofop.json``).
         """
-        from lofop.deploy.exporters import prepare_export
+        from lofop.deploy.exporters import has_torchscript, prepare_export
 
         exporter, cfg, target = prepare_export(
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
             default_image_size=self.image_size, nms_free_graph=True, **kwargs,
         )
-        if exporter.format == "torchscript":
+        if exporter.format in _TRACED_FORMATS:
             return exporter.export(
                 _rfdetr_export_module(self, cfg.image_size), target, cfg,
                 class_names=list(self.class_names), image_size=cfg.image_size,
@@ -779,7 +782,7 @@ class RFDETRModel(DetrModel):
         if exporter.format not in _RFDETR_FORMATS:
             raise LofopError(
                 "RF-DETR models export to "
-                f"{', '.join(sorted([*_RFDETR_FORMATS, 'torchscript']))}",
+                f"{', '.join([*_RFDETR_FORMATS, *_TRACED_FORMATS])}",
                 context={"format": exporter.format},
             )
         fmt = _RFDETR_FORMATS[exporter.format]
@@ -792,7 +795,14 @@ class RFDETRModel(DetrModel):
             options["openvino_precision"] = "float16" if cfg.half else "float32"
         options.update(cfg.extra)
         target.parent.mkdir(parents=True, exist_ok=True)
-        written = Path(self.rf_model.export(**options) or target)
+        try:
+            written = Path(self.rf_model.export(**options) or target)
+        except Exception as exc:
+            if fmt != "openvino" or has_torchscript() or cfg.extra:
+                raise
+            logger.info("rfdetr's OpenVINO export needs torch.jit.trace (%s); going through ONNX",
+                        type(exc).__name__)
+            written = self._openvino_from_onnx(target, options, half=cfg.half)
         if fmt == "onnx":
             from lofop.deploy.onnx_export import _write_metadata
 
@@ -809,6 +819,22 @@ class RFDETRModel(DetrModel):
                 "version": __version__, "lofop_version": __version__, "model_name": self.name,
             })
         return written
+
+    def _openvino_from_onnx(self, target: Path, options: dict[str, Any], half: bool) -> Path:
+        """An OpenVINO file made from rfdetr's ONNX export: the same inputs and outputs."""
+        import openvino
+
+        from lofop.deploy.exporters import intermediate_onnx
+
+        target = target.with_suffix(".xml")
+        with intermediate_onnx(target) as path:
+            onnx_options = {k: v for k, v in options.items() if k != "openvino_precision"}
+            written = self.rf_model.export(**{**onnx_options, "format": "onnx",
+                                              "output_dir": str(path.parent),
+                                              "output_name": path.stem})
+            openvino.save_model(openvino.convert_model(str(written or path)), str(target),
+                                compress_to_fp16=half)
+        return target
 
     def _num_select(self) -> int:
         """Detections rfdetr itself keeps per image (its ``num_select``)."""

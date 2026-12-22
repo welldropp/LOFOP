@@ -1119,7 +1119,8 @@ class Detector(LOFOP):
         Args:
             path: Output file; defaults to ``runs/export/model<suffix>``.
             format: A registered format -- ``onnx`` (default),
-                ``openvino``, ``litert``/``tflite``, ``torchscript``, or one a
+                ``openvino``, ``litert``/``tflite``, ``torch_export``
+                (``.pt2``), ``torchscript`` (PyTorch before 2.16), or one a
                 plugin added; otherwise
                 ``config.format``, else inferred from the path suffix.
                 Detection, segmentation and pose variants all export.

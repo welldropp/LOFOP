@@ -113,5 +113,5 @@ Nothing requires the C++ path -- it is a pure accelerator. `lofop.ops` and
 
 ## Roadmap
 
-OpenVINO engine builders consume the same ONNX artifact (planned); TorchScript export is planned
-for torch-native serving.
+INT8 export for ONNX Runtime, OpenVINO and LiteRT. For PyTorch-native serving, `format="torch_export"`
+writes a `.pt2` file.

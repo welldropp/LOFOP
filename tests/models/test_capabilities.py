@@ -40,7 +40,7 @@ EACH = pytest.mark.parametrize("family", FAMILIES, ids=lambda family: family.nam
 #: What a refusal must offer: another model, another call, or another way to start.
 ALTERNATIVE = r"LOFOP\('|predict\(|torchrun|exports to|train a LOFOP detector|CTC model"
 CONVERTERS = {"onnx": "onnx", "openvino": "openvino", "litert": "litert_torch",
-              "torchscript": "torch"}
+              "torch_export": "torch", "torchscript": "torch"}
 TESTED_ELSEWHERE = {
     ("LOFOP", "resume"): "training/test_stop_resume.py::test_detector_stop_training_and_resume",
     ("LF-DETR", "resume"): "training/test_stop_resume.py::test_detector_stop_training_and_resume",
@@ -131,9 +131,11 @@ def test_export_formats(family, fmt, built, tmp_path):
     """Listed formats convert with the real tools; others are refused with a way out."""
     if fmt in family.export and importlib.util.find_spec(CONVERTERS[fmt]) is None:
         pytest.skip(f"{CONVERTERS[fmt]} is not installed")
+    if fmt == "torchscript" and not hasattr(torch.jit, "trace"):
+        pytest.skip(f"PyTorch {torch.__version__} has no torch.jit.trace")
     model = built(family)
     suffix = {"onnx": ".onnx", "openvino": ".xml", "litert": ".tflite",
-              "torchscript": ".torchscript"}[fmt]
+              "torch_export": ".pt2", "torchscript": ".torchscript"}[fmt]
     options = {"image_size": 128} if family.name == "docTR" else {}
     if fmt not in family.export:
         with pytest.raises(LofopError, match=ALTERNATIVE):

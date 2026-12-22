@@ -18,7 +18,7 @@ from lofop.core.exceptions import LofopError
 
 __all__ = ["COLUMNS", "FAMILIES", "Family", "capability_table", "check_training", "family_of"]
 
-_ALL_FORMATS = ("onnx", "openvino", "litert", "torchscript")
+_ALL_FORMATS = ("onnx", "openvino", "litert", "torch_export", "torchscript")
 _ONNX_ONLY = ("onnx", "openvino")
 
 #: Column title -> :class:`Family` field, in table order.
@@ -53,25 +53,28 @@ _BOXES_ONLY = "From a segmentation or pose model the C++ SDK reads the boxes onl
 _TORCHRUN = "`torchrun --nproc_per_node=<GPUs> train.py`."
 _STRETCHED = ("The C++ SDK refuses the file with a clear error: these models stretch the image, "
               "which it does not do. Use `LOFOP(\"model.onnx\")` in Python.")
+_TORCHSCRIPT = ("`torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` "
+                "takes its place.")
 _OCR_CPP = "Run OCR exports with `LOFOP(\"model.onnx\")` in Python."
 
 FAMILIES: tuple[Family, ...] = (
     Family("LOFOP", ("lofop-",), train=True, evaluate=True, predict=True, track=True,
            export=_ALL_FORMATS, run_tracking=True, resume=True, multi_gpu=True, runtime=True,
-           cpp=True, notes={"multi_gpu": _TORCHRUN, "cpp": _BOXES_ONLY}),
+           cpp=True, notes={"export": _TORCHSCRIPT, "multi_gpu": _TORCHRUN, "cpp": _BOXES_ONLY}),
     Family("LF-DETR", ("lf-detr", "lfdetr", "lofop-q-", "lofop-mbq-"), train=True, evaluate=True,
            predict=True, track=True, export=_ALL_FORMATS, run_tracking=True, resume=True,
            multi_gpu=True, runtime=True, cpp=True,
-           notes={"multi_gpu": _TORCHRUN, "cpp": _BOXES_ONLY}),
+           notes={"export": _TORCHSCRIPT, "multi_gpu": _TORCHRUN, "cpp": _BOXES_ONLY}),
     Family("RT-DETR", ("rtdetr-",), train=True, evaluate=True, predict=True, track=True,
            export=_ALL_FORMATS, run_tracking=True, resume=False, multi_gpu=False, runtime=True,
-           cpp=False, notes={"cpp": _STRETCHED}),
+           cpp=False, notes={"export": _TORCHSCRIPT, "cpp": _STRETCHED}),
     Family("D-FINE", ("dfine-",), train=True, evaluate=True, predict=True, track=True,
            export=_ALL_FORMATS, run_tracking=True, resume=False, multi_gpu=False, runtime=True,
-           cpp=False, notes={"cpp": _STRETCHED}),
+           cpp=False, notes={"export": _TORCHSCRIPT, "cpp": _STRETCHED}),
     Family("RF-DETR", ("rfdetr-",), train=True, evaluate=True, predict=True, track=True,
            export=_ALL_FORMATS, run_tracking=True, resume=True, multi_gpu=True, runtime=True,
            cpp=False, notes={
+               "export": _TORCHSCRIPT,
                "train": 'Needs `pip install "lofop[detr-train]"`.',
                "run_tracking": "With rfdetr 1.6 or newer.",
                "resume": '`train(..., resume="<output_dir>/last.ckpt")`.',
@@ -85,7 +88,7 @@ FAMILIES: tuple[Family, ...] = (
                           "uses the dataset's class names."}),
     Family("LOFOP-OCR", ("lofop-ocr-",), train=True, evaluate=True, predict=True, track=False,
            export=_ALL_FORMATS, run_tracking=True, resume=False, multi_gpu=False, runtime=True,
-           cpp=False, notes={"cpp": _OCR_CPP}),
+           cpp=False, notes={"export": _TORCHSCRIPT, "cpp": _OCR_CPP}),
     Family("PP-OCR", ("rapidocr", "ppocr-"), train=False, evaluate=True, predict=True,
            track=False, export=_ONNX_ONLY, run_tracking=False, resume=False, multi_gpu=False,
            runtime=True, cpp=False, notes={"cpp": _OCR_CPP}),
