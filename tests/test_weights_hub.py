@@ -38,6 +38,7 @@ class WeightsHub:
         self.files: dict[str, bytes] = {}
         self.etags: dict[str, str] = {}  # override the reported hash
         self.redirect_to: str | None = None  # answer GET with a 302 to this server
+        self.canonical: str | None = None  # the hub's spelling of REPO; others get a 307
         self.requests: list[tuple[str, str, str | None]] = []
         hub = self
 
@@ -45,14 +46,25 @@ class WeightsHub:
             def log_message(self, *args):
                 pass
 
+            def _renamed(self):
+                if not hub.canonical or not self.path.startswith(f"/{REPO}/"):
+                    return False
+                self.send_response(307)
+                self.send_header("Location", self.path.replace(REPO, hub.canonical, 1))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return True
+
             def _lookup(self):
                 hub.requests.append(
                     (self.command, self.path, self.headers.get("Authorization")))
-                prefix = f"/{REPO}/resolve/main/"
+                prefix = f"/{hub.canonical or REPO}/resolve/main/"
                 name = self.path[len(prefix):] if self.path.startswith(prefix) else None
                 return name, hub.files.get(name) if name else None
 
             def do_HEAD(self):  # noqa: N802 - http.server API
+                if self._renamed():
+                    return
                 name, body = self._lookup()
                 if body is None:
                     self.send_error(404)
@@ -64,6 +76,8 @@ class WeightsHub:
                 self.end_headers()
 
             def do_GET(self):  # noqa: N802 - http.server API
+                if self._renamed():
+                    return
                 _, body = self._lookup()
                 if body is not None and hub.redirect_to:
                     self.send_response(302)
@@ -190,6 +204,23 @@ def test_missing_upload_raises_a_clear_error(hub, cache, manifest):
     assert "LOFOP('lofop-s')" in str(info.value)
     assert not (cache / "lofop-s.onnx").exists()
     assert hub.gets() == []
+
+
+def test_the_hub_may_spell_the_repository_in_its_own_way(hub, cache, manifest):
+    """Hugging Face answers /tedo001/LOFOPV1-WEIGHTS with a redirect to its lower-case name.
+
+    That redirect says nothing about the file: a missing one still has to be reported as
+    not uploaded, and the hash of an existing one still has to be compared.
+    """
+    hub.canonical = REPO.lower()
+    with pytest.raises(LofopError, match="has not been uploaded to the LOFOP hub yet"):
+        pretrained_weights("lofop-s")
+
+    hub.files["lofop-n.pt"] = b"real bytes"
+    assert pretrained_weights("lofop-n").read_bytes() == b"real bytes"
+    hub.etags["lofop-s.pt"], hub.files["lofop-s.pt"] = "0" * 64, b"other bytes"
+    with pytest.raises(LofopError, match="Could not download lofop-s.pt"):
+        pretrained_weights("lofop-s")
 
 
 def test_unreachable_hub_raises_a_clear_error(cache, monkeypatch):

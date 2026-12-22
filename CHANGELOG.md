@@ -51,6 +51,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and RF-DETR's OpenVINO export failed with it. `format="torchscript"` keeps working up to PyTorch 2.15;
   on 2.16 its error recommends `torch_export` or `onnx`. RF-DETR reaches OpenVINO through its ONNX
   export there. All other formats work on 2.16 for every family.
+- **The weights hub check stopped at the hub's own redirect.** Hugging Face answers the repository
+  name with a redirect to its lower-case form, so a missing file gave "HTTP 404" instead of "not
+  uploaded yet", and a downloaded file would not have been compared with the SHA-256 the hub reports.
 - **Pose training crashed on an image whose objects have no keypoints** ("Target size must be the
   same as input size"), so one unlabelled person stopped the run. Such objects now train their
   boxes only. A dataset without any keypoints, or with another number of them than the model
