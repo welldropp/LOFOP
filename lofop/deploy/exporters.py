@@ -5,7 +5,7 @@ Every deployment format is an :class:`Exporter` registered in
 ``Detector.export(format=...)`` (and the CLI) reach any target the same way,
 and a plugin adds one without touching LOFOP::
 
-    from lofop.deploy.exporters import Exporter, ExportConfig
+    from lofop.deploy.exporters import Exporter, ExportConfig, intermediate_onnx
     from lofop.registries import EXPORTERS
 
     @EXPORTERS.register(name="openvino")
@@ -15,9 +15,9 @@ and a plugin adds one without touching LOFOP::
         supports_half = True
 
         def export(self, model, path, config, **kwargs):
-            onnx_path = path.with_suffix(".onnx")
-            EXPORTERS.get("onnx")().export(model, onnx_path, config)
-            ...  # convert with OpenVINO, write `path`
+            with intermediate_onnx(path) as onnx_path:  # never touches model.onnx
+                EXPORTERS.get("onnx")().export(model, onnx_path, config)
+                ...  # convert with OpenVINO, write `path`
             return path
 
 Built in:
@@ -43,7 +43,10 @@ This module is torch-free; each exporter imports its toolchain inside
 
 from __future__ import annotations
 
+import contextlib
 import json
+import tempfile
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar
@@ -70,12 +73,13 @@ class ExportConfig:
         image_size: Input resolution; defaults to the detector's.
         opset: ONNX opset for ONNX-based formats.
         verify: Check the exported model numerically against PyTorch.
-        nms_free: ``True`` requires an NMS-free graph (``lofop-n/s/m/ex``,
-            ``lofop-mb-n/s``, LF-DETR, ``lofop-q-*``, RT-DETR, RF-DETR): one
-            box per slot that a runtime only thresholds and sorts, marked
+        nms_free: ``True`` requires an NMS-free graph (``lofop-n/s/m/ex``
+            and their seg / pose variants, ``lofop-mb-n/s``, LF-DETR,
+            ``lofop-q-*``, RT-DETR, RF-DETR): one box per slot that a
+            runtime only thresholds and sorts, marked
             ``output_format: query``. ``False`` requires a dense graph that
             needs NMS. ``None`` (default) exports whichever the model decodes.
-            The NMS-free CNN detectors have both branches, so either request
+            The NMS-free CNN models have both branches, so either request
             picks one (``False``: the one-to-many branch, for NMS); a request
             another model cannot meet raises :class:`LofopError` naming the
             models that can.
@@ -170,6 +174,23 @@ class TensorRTExporter(Exporter):
         )
 
 
+@contextlib.contextmanager
+def intermediate_onnx(target: str | Path, keep: bool = False) -> Iterator[Path]:
+    """The path for the ONNX file a conversion to ``target`` goes through.
+
+    It lives in a scratch folder beside ``target``, removed afterwards, so
+    exporting ``model.xml`` or ``model.engine`` never overwrites or deletes a
+    ``model.onnx`` exported before it. ``keep`` leaves it next to ``target``.
+    """
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if keep:
+        yield target.with_suffix(".onnx")
+        return
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".lofop-export-") as scratch:
+        yield Path(scratch) / f"{target.stem}.onnx"
+
+
 def _import(module: str, package: str, extra: str, fmt: str) -> Any:
     import importlib
 
@@ -205,23 +226,18 @@ class OpenVinoExporter(Exporter):
         from lofop.deploy.onnx_export import export_onnx
 
         path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
         _, full = _contract(model, metadata)
         extra = dict(config.extra)
         keep_onnx = bool(extra.pop("keep_onnx", False))
-        onnx_path = path.with_suffix(".onnx")
-        export_onnx(
-            model, onnx_path, image_size=config.image_size or 640, opset=config.opset,
-            dynamic=config.dynamic, verify=config.verify, metadata=metadata or None, **extra,
-        )
-        try:
+        with intermediate_onnx(path, keep=keep_onnx) as onnx_path:
+            export_onnx(
+                model, onnx_path, image_size=config.image_size or 640, opset=config.opset,
+                dynamic=config.dynamic, verify=config.verify, metadata=metadata or None, **extra,
+            )
             converted = openvino.convert_model(str(onnx_path))
             for key, value in full.items():
                 converted.set_rt_info(json.dumps(value), ["lofop", key])
             openvino.save_model(converted, str(path), compress_to_fp16=config.half)
-        finally:
-            if not keep_onnx:
-                onnx_path.unlink(missing_ok=True)
         return path
 
 
@@ -364,7 +380,8 @@ def _check_nms_free(requested: bool | None, graph_is_nms_free: bool | None) -> N
         raise LofopError(
             "nms_free=True needs an NMS-free model; this one is dense (its boxes go "
             "through NMS)",
-            context={"nms_free_models": "lofop-n/s/m/ex, lofop-mb-n/s, lf-detr-n/s/ex, "
+            context={"nms_free_models": "lofop-n/s/m/ex and their seg / pose variants, "
+                                        "lofop-mb-n/s, lf-detr-n/s/ex, "
                                         "lf-detr-seg/-s-seg/-ex-seg, lofop-q-n/s, "
                                         "lofop-mbq-n, rtdetr-*, rfdetr-*"},
         )

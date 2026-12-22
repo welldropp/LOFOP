@@ -3,9 +3,10 @@ extends: [ex.yaml]
 
 model:
   type: model/LofopSegment
-  head:
-    nms_free: false   # one-to-one masks / keypoints are not trained yet
+  # NMS-free like the detector it extends (head.nms_free in base.yaml): the
+  # one-to-one branch has its own mask-coefficient tower.
   mask_head:
     type: head/StencilHead
     width: 160
     num_prototypes: 16
+    one_to_one: true

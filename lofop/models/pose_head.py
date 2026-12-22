@@ -6,6 +6,11 @@ offset from the location center in stride units plus a visibility logit. A
 detection's skeleton is read off at its winning location -- no heatmaps, no
 second-stage crop, so pose costs one extra tower. Used by
 :class:`~lofop.models.LofopPose` (``lofop-pos``, ``lofop-s-pose``, ``lofop-ex-pose``).
+
+``one_to_one=True`` adds a second keypoint tower for the one-to-one branch of
+an NMS-free :class:`~lofop.models.ApexHead` (consistent dual assignment): it
+trains on the one-location-per-object assignment, and an NMS-free model reads
+each kept location's skeleton from it.
 """
 
 from __future__ import annotations
@@ -13,14 +18,8 @@ from __future__ import annotations
 from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
+from lofop.models.head import BRANCHES, make_tower
 from lofop.registries import HEADS
-
-
-def _group_count(width: int) -> int:
-    for groups in (32, 16, 8, 4, 2):
-        if width % groups == 0:
-            return groups
-    return 1
 
 
 @HEADS.register()
@@ -31,34 +30,51 @@ class VertexHead(nn.Module):
         width: Channel width of the incoming pyramid maps.
         num_keypoints: Keypoints per instance (COCO person = 17).
         num_convs: Depth of the shared keypoint tower.
+        one_to_one: Add the one-to-one keypoint tower for an NMS-free
+            detector. ``False`` (the default here) keeps the layout of
+            checkpoints saved before pose became NMS-free.
 
     Forward takes ``[P3, P4, P5]`` and returns two lists (one entry per
     level): offsets (B, 2*K, H, W) in stride units, interleaved
     ``(dx1, dy1, dx2, dy2, ...)``, and visibility logits (B, K, H, W).
+    ``branch`` picks the tower: ``"one_to_many"`` or ``"one_to_one"``.
     """
 
-    def __init__(self, width: int = 96, num_keypoints: int = 17, num_convs: int = 2) -> None:
+    def __init__(self, width: int = 96, num_keypoints: int = 17, num_convs: int = 2,
+                 one_to_one: bool = False) -> None:
         super().__init__()
         if num_keypoints < 1:
             raise ModelError(
                 "num_keypoints must be >= 1", context={"num_keypoints": num_keypoints}
             )
         self.num_keypoints = num_keypoints
-        layers: list[nn.Module] = []
-        for _ in range(num_convs):
-            layers += [
-                nn.Conv2d(width, width, 3, padding=1, bias=False),
-                nn.GroupNorm(_group_count(width), width),
-                nn.SiLU(inplace=True),
-            ]
-        self.tower = nn.Sequential(*layers)
+        self.one_to_one = bool(one_to_one)
+        self.tower = make_tower(width, width, num_convs)
         self.offset_pred = nn.Conv2d(width, 2 * num_keypoints, 3, padding=1)
         self.visibility_pred = nn.Conv2d(width, num_keypoints, 3, padding=1)
+        if self.one_to_one:
+            self.o2o_tower = make_tower(width, width, num_convs)
+            self.o2o_offset_pred = nn.Conv2d(width, 2 * num_keypoints, 3, padding=1)
+            self.o2o_visibility_pred = nn.Conv2d(width, num_keypoints, 3, padding=1)
 
-    def forward(self, features: list[Tensor]) -> tuple[list[Tensor], list[Tensor]]:
+    def branch_modules(self, branch: str) -> tuple[nn.Module, nn.Module, nn.Module]:
+        """``branch``'s ``(tower, offset_pred, visibility_pred)``."""
+        if branch not in BRANCHES:
+            raise ModelError("Unknown keypoint branch",
+                             context={"got": branch, "known": list(BRANCHES)})
+        if branch == "one_to_many":
+            return self.tower, self.offset_pred, self.visibility_pred
+        if not self.one_to_one:
+            raise ModelError("This VertexHead has no one-to-one keypoint tower; "
+                             "build it with one_to_one=True")
+        return self.o2o_tower, self.o2o_offset_pred, self.o2o_visibility_pred
+
+    def forward(self, features: list[Tensor],
+                branch: str = "one_to_many") -> tuple[list[Tensor], list[Tensor]]:
+        tower, offset_pred, visibility_pred = self.branch_modules(branch)
         offsets, visibilities = [], []
         for level in features:
-            feat = self.tower(level)
-            offsets.append(self.offset_pred(feat))
-            visibilities.append(self.visibility_pred(feat))
+            feat = tower(level)
+            offsets.append(offset_pred(feat))
+            visibilities.append(visibility_pred(feat))
         return offsets, visibilities

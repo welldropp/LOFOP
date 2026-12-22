@@ -6,6 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Removed
+- **LF-BACKV3** (`lf-backv3-t`, `lf-backv3-s`): its DINOv3 weights are under Meta's DINOv3
+  License, not Apache-2.0 or MIT.
+- **DEIMv2** (`deim-n`): the DEIMv2 License covers its code, architecture and weights and
+  allows non-commercial use only. Earlier releases listed it as Apache-2.0, which was wrong;
+  check that licence if you use `deim-n`, or a model fine-tuned from it, commercially.
+- Both names now raise a `ModelError` that gives the reason and an alternative
+  (`lofop.zoo.EXCLUDED_FAMILIES`). LOFOP 1.3.2 still opens checkpoints trained with them.
+  Every model `LOFOP(...)` offers is now Apache-2.0 or MIT, checked by a test.
+
+### Changed
+- **`lofop-seg`, `lofop-pos` and their `s` / `ex` sizes are NMS-free**, like the detectors.
+  They train a one-to-one head branch with its own mask-coefficient or keypoint tower
+  (`VertexHead(one_to_one=True)` is new; losses `o2o_mask`, `o2o_kpt`), and predict and export
+  with it alone (`output_format: query`). Their inference parameter counts do not change. After
+  a short training run compare with `nms_mode="greedy"`, the previous NMS decode. Checkpoints
+  saved earlier load and decode with NMS as before. The `-v1` configs are unchanged.
+- An exported NMS-free pose model needs this version of `lofop.runtime`; older versions
+  return its boxes without keypoints.
+
+### Fixed
+- Exporting to OpenVINO or TensorRT (OCR models included) overwrote and then deleted an
+  `.onnx` file of the same name. The intermediate ONNX file now lives in a scratch folder
+  (`lofop.deploy.exporters.intermediate_onnx`).
+- Exporting RT-DETR and D-FINE could fail at random with "ONNX outputs diverge": their query
+  selection picks differently on near-tied scores. Verification now tries up to five random
+  inputs for these models; a wrong graph still fails on all of them.
+
 ### Added
 - **Training recipes.** `train(..., recipe="coco")` (from scratch, large data) or
   `recipe="finetune"` (from trained weights) applies tested settings per model family
@@ -37,9 +65,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **v2.1 opt-in variants of the Phase 1 core models.** `lofop-n-v21`, `lofop-s-v21`,
   `lofop-seg-v21`, `lf-detr-n-v21`, and the query-count variants `lf-detr-n-q150` /
   `lf-detr-n-q100`. FLOPs at 640 px, attention included: `lofop-n` 8.9 to 7.2 G, `lofop-s`
-  19.8 to 16.4 G, `lofop-seg` 11.3 to 8.5 G, `lf-detr-n` 9.3 to 5.8 G. The v2 models keep
-  their architecture, checkpoint layout and outputs (checked against checkpoints saved
-  before the change).
+  19.8 to 16.4 G, `lofop-seg` 11.3 to 8.5 G, `lf-detr-n` 9.3 to 5.8 G. These options leave
+  the v2 models as they were (checked against checkpoints saved before the change).
 - `ApexHead(norm="bn", light_cls=True, o2o_grad_scale=...)`: head towers with shared
   convolutions and one batch-norm per pyramid level (`LevelConvNormAct`, `LevelTower`),
   which `fuse()` folds into plain convolutions; a depthwise-separable classification
@@ -56,15 +83,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   PyTorch, as raw output differences and matched detections.
 
 ### Changed
+- The licence guardrail accepts MIT as well as Apache-2.0. `lofop.zoo.PERMISSIVE_LICENSES`
+  names the two licences and `lofop.zoo.is_permissive_license()` checks a licence string
+  (SPDX id or common spelling). An RF-DETR model that reports MIT now loads; one that
+  reports any other licence, and every rfdetr[plus] size, is still refused. The README licence table lists the OCR adapters (PP-OCR and docTR
+  Apache-2.0, TrOCR MIT) and the optional TensorRT extra.
 - **README: Phase 1 lineup.** The README's Model Zoo table and model listings now show
   only the four core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`) and
   native OCR; the third-party adapter rows are unchanged. Every other variant still loads
   by name and stays in the SDK Book's full table. The Roadmap describes Phase 1. The
-  segmentation example uses `lofop-seg` and notes that it still decodes with NMS.
+  segmentation example uses `lofop-seg`.
 
 ### Fixed
+- `LOFOP("model.xml")`, `LOFOP("model.tflite")` and `LOFOP("model.torchscript")` now
+  say that those exports run in OpenVINO, LiteRT and LibTorch, and point to the `.onnx`
+  export, instead of failing with "Unknown model" and a list of variant names.
+- The native detectors' `evaluate()` takes `conf=` and `verbose=` like the adapter and
+  OCR models', so one `model.evaluate(data, conf=..., verbose=False)` call works for
+  every family; it raised `TypeError` on `lofop-*` and `lf-detr-*` models before. The
+  defaults keep the previous scores.
 - The SDK Book said strong augmentation did not support segmentation and pose; it does
   (masks and keypoints move with their objects).
+
+### Security
+- Loading a `.pt` file that carries the LOFOP OCR checkpoint marker no longer unpickles
+  arbitrary objects: the OCR loader now reads checkpoints with `weights_only=True`, like
+  every other LOFOP checkpoint loader, and refuses a crafted file with a `ModelError`
+  instead of running the code inside it. Genuine OCR checkpoints load as before.
 
 ## [1.3.2] - 2026-12-14
 

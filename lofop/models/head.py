@@ -191,10 +191,10 @@ class ApexHead(nn.Module):
         nms_free: Add the one-to-one branch (consistent dual assignment):
             trained beside the one-to-many towers, it alone runs at
             inference, one location per object, so no NMS is needed. The
-            ``lofop-n/s/m/ex`` and ``lofop-mb-n/s`` configs turn it on;
-            ``False`` (the default here) keeps the single-branch head that
-            the ``-v1``, segmentation and pose configs -- and checkpoints
-            saved before the CNN detectors became NMS-free -- use.
+            ``lofop-n/s/m/ex`` and ``lofop-mb-n/s`` configs turn it on, as
+            do their segmentation and pose variants; ``False`` (the default
+            here) keeps the single-branch head that the ``-v1`` configs --
+            and checkpoints saved before a model became NMS-free -- use.
         norm: ``"gn"`` (default): group-norm towers, as in v2. ``"bn"``
             (v2.1): shared convolutions with one batch-norm per level
             (:class:`~lofop.models.blocks.LevelTower`), folded away by

@@ -111,8 +111,8 @@ scenes are the known weakness.
 cost is dominated by NMS, which is exactly the op moved to C++.
 
 This section describes the head's one-to-many branch, which NMS decodes. The `n`/`s`/`m`/`ex`/`mb-*`
-configs add a one-to-one branch and decode it with no NMS (section 2.7); the segmentation, pose
-and `-v1` models, and `nms_mode="greedy"`, decode as described here.
+configs, with their segmentation and pose variants, add a one-to-one branch and decode it with
+no NMS (section 2.7); the `-v1` models, and `nms_mode="greedy"`, decode as described here.
 
 ### 2.4 Label assignment: DynamicTopKAssigner
 
@@ -370,9 +370,11 @@ contract. `nms_mode="one_to_one"` on a head without the branch raises.
 `ApexHead(nms_free=False)` stays the constructor default, so the `-v1` configs and every head
 built without `nms_free: true` are unchanged.
 
-**Segmentation and pose** keep the single-branch head and NMS (`nms_free: false` in their
-configs, and `LofopSegment` / `LofopPose` refuse `nms_free: true`): their masks and keypoints
-are trained on the one-to-many assignment. `lf-detr-seg` is the NMS-free segmentation family.
+**Segmentation and pose** use the same head. `StencilHead` and `VertexHead` take
+`one_to_one: true`, which adds a second mask-coefficient or keypoint tower on the same detached
+features, supervised at the one-to-one positives (`o2o_mask`, `o2o_kpt`). The one-to-one
+location that detects an object therefore also carries its mask or skeleton. `LofopSegment` and
+`LofopPose` refuse an NMS-free head whose mask or keypoint head lacks that tower.
 
 ## 3. Model family and config
 

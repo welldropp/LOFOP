@@ -1,10 +1,14 @@
 """Tests for ONNX export, verification, and torch-free post-processing."""
 
+import sys
+import types
+
 import pytest
 
 torch = pytest.importorskip("torch")
 onnxruntime = pytest.importorskip("onnxruntime")
 
+from lofop.core.exceptions import LofopError  # noqa: E402
 from lofop.deploy import DenseExportWrapper, export_onnx, postprocess_dense  # noqa: E402
 from lofop.deploy.onnx_export import scaled_difference  # noqa: E402
 from lofop.models import ApexHead, DeltaFusion, LofopDetect, RidgeNet  # noqa: E402
@@ -122,3 +126,34 @@ class TestPostprocess:
         )
         assert len(result) <= 300
         assert all(len(box) == 4 for box in result.boxes)
+
+
+@pytest.mark.parametrize("attempts, passes", [(1, False), (3, True)])
+def test_verification_retries_only_where_the_module_allows(monkeypatch, attempts, passes):
+    """A top-k flip shows on one random input; a wrong graph differs on all of them."""
+    from lofop.deploy.onnx_export import ExportModule, verify_onnx
+
+    calls = []
+
+    class Session:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, names, feeds):
+            calls.append(1)
+            return [feeds["images"] + (1.0 if len(calls) == 1 else 0.0)]
+
+    class Module(ExportModule):
+        verify_attempts = attempts
+
+        def forward(self, images):
+            return images
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=Session))
+    example = torch.rand(1, 3, 8, 8)
+    if passes:
+        assert verify_onnx(Module(), "unused.onnx", example, tolerance=1e-3) == 0.0
+        assert len(calls) == 2
+    else:
+        with pytest.raises(LofopError, match="diverge"):
+            verify_onnx(Module(), "unused.onnx", example, tolerance=1e-3)

@@ -20,7 +20,7 @@ from torch import Tensor, nn
 from lofop.core.exceptions import ModelError
 from lofop.models.assigner import DynamicTopKAssigner, OneToOneAssigner
 from lofop.models.blocks import fuse_modules
-from lofop.models.head import ApexHead
+from lofop.models.head import ApexHead, HeadOutputs
 from lofop.models.losses import ciou_loss, dfl_loss, giou_loss, sigmoid_focal_loss
 from lofop.ops import nms, soft_nms
 from lofop.registries import MODELS
@@ -225,8 +225,17 @@ class LofopDetect(nn.Module):
         """
         features = self._features(images)
         if self.head.nms_free and not self.training:
-            return self.head(features, branch="one_to_one" if self.nms_free else "one_to_many")
+            return self.head(features, branch=self._decoded_branch())
         return self.head(features)
+
+    def _decoded_branch(self) -> str:
+        """The head branch inference decodes: ``"one_to_one"`` when NMS-free."""
+        return "one_to_one" if self.nms_free else "one_to_many"
+
+    def _training_outputs(self, features: list[Tensor]) -> HeadOutputs:
+        """Head outputs for the losses: both branches of an NMS-free head,
+        whatever the module's mode."""
+        return self.head(features, branch="both" if self.head.nms_free else "one_to_many")
 
     def _flatten(
         self, cls_out: list[Tensor], box_out: list[Tensor], quality_out: list[Tensor]
@@ -257,7 +266,7 @@ class LofopDetect(nn.Module):
             ``"total"`` sums them all.
         """
         if self.head.nms_free:  # both branches, whatever the module's mode
-            outputs = self.head(self._features(images), branch="both")
+            outputs = self._training_outputs(self._features(images))
         else:
             outputs = self.forward(images)
         losses, _ = self._detection_losses(outputs, images, targets)

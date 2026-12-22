@@ -466,16 +466,18 @@ def export_ocr_onnx_pair(det: Path, rec: Path, path: str | Path | None, *, forma
     target = Path(path) if path else Path("runs/export") / f"{name}{suffix}"
     target = target.with_suffix(suffix)
     target.parent.mkdir(parents=True, exist_ok=True)
-    onnx_det = target.with_suffix(".onnx")
-    onnx_rec = onnx_det.with_name(f"{onnx_det.stem}.rec.onnx")
-    shutil.copyfile(det, onnx_det)
-    shutil.copyfile(rec, onnx_rec)
-    contract = ocr_contract(name, onnx_rec.name, detection, recognition, text_score)
-    write_onnx_metadata(onnx_det, contract)
-    if fmt == "onnx":
-        logger.info("Exported %s to %s (+ %s)", name, onnx_det, onnx_rec.name)
-        return onnx_det
-    return onnx_pair_to_openvino(onnx_det, onnx_rec, target, contract, half=half)
+    from lofop.deploy.exporters import intermediate_onnx
+
+    with intermediate_onnx(target, keep=fmt == "onnx") as onnx_det:
+        onnx_rec = onnx_det.with_name(f"{onnx_det.stem}.rec.onnx")
+        shutil.copyfile(det, onnx_det)
+        shutil.copyfile(rec, onnx_rec)
+        contract = ocr_contract(name, onnx_rec.name, detection, recognition, text_score)
+        write_onnx_metadata(onnx_det, contract)
+        if fmt == "openvino":
+            return onnx_pair_to_openvino(onnx_det, onnx_rec, target, contract, half=half)
+    logger.info("Exported %s to %s (+ %s)", name, onnx_det, onnx_rec.name)
+    return onnx_det
 
 
 def onnx_pair_to_openvino(onnx_det: Path, onnx_rec: Path, target: Path,
@@ -490,15 +492,11 @@ def onnx_pair_to_openvino(onnx_det: Path, onnx_rec: Path, target: Path,
     rec_target = target.with_name(f"{target.stem}.rec.xml")
     contract = json.loads(json.dumps(contract))
     contract["ocr"]["recognition"]["file"] = rec_target.name
-    try:
-        det_model = openvino.convert_model(str(onnx_det))
-        for key, value in contract.items():
-            det_model.set_rt_info(json.dumps(value), ["lofop", key])
-        openvino.save_model(det_model, str(target), compress_to_fp16=half)
-        openvino.save_model(openvino.convert_model(str(onnx_rec)), str(rec_target),
-                            compress_to_fp16=half)
-    finally:
-        onnx_det.unlink(missing_ok=True)
-        onnx_rec.unlink(missing_ok=True)
+    det_model = openvino.convert_model(str(onnx_det))
+    for key, value in contract.items():
+        det_model.set_rt_info(json.dumps(value), ["lofop", key])
+    openvino.save_model(det_model, str(target), compress_to_fp16=half)
+    openvino.save_model(openvino.convert_model(str(onnx_rec)), str(rec_target),
+                        compress_to_fp16=half)
     logger.info("Exported OCR model to %s (+ %s)", target, rec_target.name)
     return target

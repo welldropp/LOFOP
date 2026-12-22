@@ -5,7 +5,7 @@ inference interface either way:
 
 * a variant name (``"lofop-s"``), a config YAML, a ``.pt`` checkpoint or a
   built model module opens it in **PyTorch** (:class:`lofop.Detector`; the
-  RT-DETR / RF-DETR / D-FINE / DEIMv2 and OCR names open their own PyTorch
+  RT-DETR / RF-DETR / D-FINE and OCR names open their own PyTorch
   adapters) -- train, evaluate, export, predict, track, and move or speed it
   up with ``.to(device)``, ``.cuda()``, ``.cpu()``, ``.half()``, ``.float()``,
   ``.compile()`` and ``.eval()``. This is the default path;
@@ -445,7 +445,7 @@ class LOFOP:
         raise LofopError(
             f"compile() is not offered for {type(self).__name__}: it compiles the "
             "PyTorch detection models (LOFOP-Detect with its segmentation and pose "
-            "variants, LF-DETR, RT-DETR, D-FINE, DEIMv2); an exported model is "
+            "variants, LF-DETR, RT-DETR, D-FINE); an exported model is "
             "optimized by its runtime (ONNX Runtime graph optimizations, TensorRT)"
         )
 
@@ -613,6 +613,14 @@ class OnnxModel(LOFOP):
         )
 
 
+# Export formats that run in their own runtime, not through LOFOP(...).
+_RUNTIME_ONLY_SUFFIXES = {
+    ".xml": "OpenVINO (openvino.Core().read_model)",
+    ".tflite": "LiteRT (ai_edge_litert.interpreter.Interpreter)",
+    ".torchscript": "LibTorch / torch.jit.load",
+}
+
+
 def _model_class(model: Any) -> type[LOFOP]:
     """The LOFOP subclass that opens ``model``.
 
@@ -647,6 +655,14 @@ def _model_class(model: Any) -> type[LOFOP]:
                 "load the .onnx export (ONNX Runtime's TensorRT provider gives "
                 "TensorRT speed: providers=['TensorrtExecutionProvider', "
                 "'CUDAExecutionProvider'])",
+                context={"model": str(model)},
+            )
+        if suffix in _RUNTIME_ONLY_SUFFIXES:
+            runtime = _RUNTIME_ONLY_SUFFIXES[suffix]
+            raise LofopError(
+                f"LOFOP(...) opens .pt checkpoints and .onnx exports; a {suffix} file runs "
+                f"in {runtime}. Open the .onnx export of the same model with LOFOP(...), or "
+                f"load this file with {runtime}",
                 context={"model": str(model)},
             )
         from lofop.ocr import is_ocr_name, ocr_class

@@ -16,6 +16,7 @@ format; the torch-free PP-OCR adapter and exported models live there too.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import random
@@ -306,7 +307,16 @@ class LofopOCRModel(OCRModel):
 def _load_checkpoint(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise ModelError("OCR checkpoint not found", context={"path": str(path)})
-    checkpoint = torch.load(str(path), map_location="cpu", weights_only=False)
+    # weights_only=True: a checkpoint holds tensors and plain data only, so a
+    # crafted file cannot run code while it is read.
+    try:
+        checkpoint = torch.load(str(path), map_location="cpu", weights_only=True)
+    except Exception as exc:  # pickle.UnpicklingError and friends
+        raise ModelError(
+            "Refused to load the OCR checkpoint: it holds objects other than tensors "
+            "and plain data, so it is not a LOFOP OCR checkpoint",
+            context={"path": str(path), "reason": str(exc).splitlines()[0][:200]},
+        ) from exc
     if not isinstance(checkpoint, dict) or checkpoint.get("format") != CHECKPOINT_MARKER:
         raise ModelError("Not a LOFOP OCR checkpoint", context={"path": str(path)})
     return checkpoint
@@ -572,7 +582,7 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
                      half: bool, int8: bool, dynamic: bool | None, image_size: int | None,
                      opset: int, verify: bool, **kwargs: Any) -> Path:
     """Export ``model``'s detector and recognizer; see :meth:`LofopOCRModel.export`."""
-    from lofop.deploy.exporters import get_exporter
+    from lofop.deploy.exporters import get_exporter, intermediate_onnx
 
     fmt = get_exporter(format or (Path(path).suffix.lstrip(".") if path and Path(path).suffix
                                   else "onnx")).format
@@ -595,9 +605,11 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
     original = next(network.parameters()).device
     network.cpu().eval()
     detector, recognizer = _DetectorGraph(network).eval(), _RecognizerGraph(network).eval()
+    outputs = contextlib.ExitStack()  # the scratch folder of an OpenVINO export
     try:
         if fmt in ("onnx", "openvino"):
-            onnx_det = target.with_suffix(".onnx")
+            onnx_det = outputs.enter_context(
+                intermediate_onnx(target, keep=fmt == "onnx"))
             onnx_rec = onnx_det.with_name(f"{onnx_det.stem}.rec.onnx")
             _onnx(detector, onnx_det, torch.rand(1, 3, size, size), opset, verify,
                   axes={0: "batch", 2: "height", 3: "width"},
@@ -625,13 +637,10 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
 
             for graph, example, file in ((detector, det_example, target),
                                          (recognizer, rec_example, rec_target)):
-                intermediate = file.with_suffix(".onnx")
-                _onnx(graph, intermediate, example, opset, False, axes=None, probes=[])
-                try:
+                with intermediate_onnx(file) as intermediate:
+                    _onnx(graph, intermediate, example, opset, False, axes=None, probes=[])
                     build_engine_from_onnx(intermediate, file, fp16=half,
                                            workspace=int(kwargs.get("workspace", 1 << 30)))
-                finally:
-                    intermediate.unlink(missing_ok=True)
         else:  # litert
             try:
                 converter = __import__("litert_torch")
@@ -649,6 +658,7 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
         logger.info("Exported %s to %s (+ %s)", model.name, target, rec_target.name)
         return target
     finally:
+        outputs.close()
         network.to(original)
 
 
@@ -782,9 +792,22 @@ class DocTRModel(OCRModel):
         if fmt not in ("onnx", "openvino"):
             raise LofopError(f"{self.name} exports to onnx or openvino",
                              context={"format": fmt})
+        from lofop.deploy.exporters import intermediate_onnx
+
         target = (Path(path) if path else Path("runs/export") / f"{self.name}.onnx")
         target.parent.mkdir(parents=True, exist_ok=True)
-        onnx_det = target.with_suffix(".onnx")
+        with intermediate_onnx(target, keep=fmt == "onnx") as onnx_det:
+            contract = self._export_onnx_pair(onnx_det, image_size=image_size, opset=opset,
+                                              verify=verify)
+            if fmt == "openvino":
+                return onnx_pair_to_openvino(
+                    onnx_det, onnx_det.with_name(f"{onnx_det.stem}.rec.onnx"),
+                    target.with_suffix(".xml"), contract)
+            return onnx_det
+
+    def _export_onnx_pair(self, onnx_det: Path, *, image_size: int, opset: int,
+                          verify: bool) -> dict[str, Any]:
+        """Write the detector and recognizer graphs; return their contract."""
         onnx_rec = onnx_det.with_name(f"{onnx_det.stem}.rec.onnx")
         det_model = self.predictor.det_predictor.model.cpu().eval()
         rec_model = self.predictor.reco_predictor.model.cpu().eval()
@@ -815,10 +838,7 @@ class DocTRModel(OCRModel):
         contract = ocr_contract(self.name, onnx_rec.name, detection, recognition,
                                 self.text_score)
         write_onnx_metadata(onnx_det, contract)
-        if fmt == "openvino":
-            return onnx_pair_to_openvino(onnx_det, onnx_rec, target.with_suffix(".xml"),
-                                         contract)
-        return onnx_det
+        return contract
 
     def summary(self, *args: Any, **kwargs: Any) -> str:
         text = f"{self.name} (docTR {' + '.join(_DOCTR_ARCHS[self.name])}, Apache-2.0)"

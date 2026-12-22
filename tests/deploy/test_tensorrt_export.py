@@ -59,6 +59,14 @@ class TestWithoutTensorRT:
         assert (tmp_path / "model.onnx").is_file()
 
     @staticmethod
+    def test_a_same_named_onnx_file_survives(tmp_path):
+        (tmp_path / "model.onnx").write_bytes(b"mine")
+        with pytest.raises(LofopError, match="TensorRT is not installed"):
+            export_tensorrt(tiny_model(), tmp_path / "model.engine", image_size=IMAGE_SIZE)
+        assert [p.name for p in tmp_path.iterdir()] == ["model.onnx"]
+        assert (tmp_path / "model.onnx").read_bytes() == b"mine"
+
+    @staticmethod
     def test_build_engine_reports_missing_dependency(tmp_path):
         onnx = tmp_path / "m.onnx"
         onnx.write_bytes(b"not a real onnx")  # never parsed; import fails first

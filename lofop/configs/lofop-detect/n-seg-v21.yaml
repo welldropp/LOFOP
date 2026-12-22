@@ -1,5 +1,5 @@
-# LOFOP-Detect n + instance segmentation, v2.1: NMS-free (opt-in; lofop-seg
-# itself is unchanged and still decodes with NMS).
+# LOFOP-Detect n + instance segmentation, v2.1: NMS-free like lofop-seg, with
+# lighter towers (opt-in).
 # The head is NMS-free (one-to-one branch, as lofop-n), and the StencilHead
 # adds a one-to-one coefficient tower trained on the one-to-one assignment,
 # so inference keeps the one-to-one branch's top locations and reads their

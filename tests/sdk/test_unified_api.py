@@ -182,6 +182,14 @@ class TestEntryPoint:
             LOFOP("model.engine")
 
     @staticmethod
+    @pytest.mark.parametrize("path, runtime", [("model.xml", "OpenVINO"),
+                                               ("model.tflite", "LiteRT"),
+                                               ("model.torchscript", "LibTorch")])
+    def test_runtime_only_exports_get_an_actionable_error(path, runtime):
+        with pytest.raises(LofopError, match=f"opens .pt checkpoints and .onnx.*{runtime}"):
+            LOFOP(path)
+
+    @staticmethod
     def test_variant_names_still_resolve():
         model = LOFOP("lofop-detect-n", num_classes=4, device="cpu")
         assert model.model.head.num_classes == 4

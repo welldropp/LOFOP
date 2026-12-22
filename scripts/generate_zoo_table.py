@@ -51,7 +51,7 @@ NATIVE_ROWS: tuple[tuple[str, str], ...] = (
     ("lofop-n", "detect"), ("lofop-s", "detect"), ("lofop-m", "detect"),
     ("lofop-ex", "detect"), ("lofop-seg", "segment"), ("lofop-pos", "pose"),
     ("lf-detr-n", "detect"), ("lf-detr-s", "detect"), ("lf-detr-ex", "detect"),
-    ("lf-detr-seg", "segment"), ("lf-backv3-t", "detect"), ("lf-backv3-s", "detect"),
+    ("lf-detr-seg", "segment"),
     ("lofop-ocr-n", "ocr"), ("lofop-ocr-s", "ocr"),
 )
 
@@ -120,8 +120,6 @@ ADAPTER_ROWS: tuple[Row, ...] = (
     Row("dfine-m", "detect", "640×640", "COCO val2017", "52.3", "69.8", "19", "57", _DETR),
     Row("dfine-l", "detect", "640×640", "COCO val2017", "54.0", "71.6", "31", "91", _DETR),
     Row("dfine-x", "detect", "640×640", "COCO val2017", "55.8", "73.7", "62", "202", _DETR),
-    Row("deim-n (DEIMv2)", "detect", "640×640", "COCO val2017", "43.0", "—", "3.6", "6.8",
-        _DETR),
     Row("grounding-dino-tiny", "open-vocab", "800 short side", "zero-shot, see note", "—",
         "—", "—", "—", "— (PyTorch)"),
     Row("grounding-dino-base", "open-vocab", "800 short side", "zero-shot, see note", "—",
@@ -148,8 +146,6 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   (`roboflow/rf-detr`); FLOPs are not published there. The rfdetr[plus] sizes stay blocked.
 - **D-FINE** (Apache-2.0): `Peterande/D-FINE` (COCO-only training);
   checkpoints `ustc-community/dfine-*-coco`.
-- **DEIMv2** (Apache-2.0): `Intellindust-AI-Lab/DEIMv2`, HGNetv2 N size. The DINOv3-based
-  sizes (S/M/L/X) are refused by the licence guardrail.
 - **Grounding DINO** (Apache-2.0): open-vocabulary detection from text prompts,
   `IDEA-Research/GroundingDINO` (Liu et al., ECCV 2024); checkpoints
   `IDEA-Research/grounding-dino-tiny` / `-base` in `transformers`. Zero-shot results depend on
@@ -158,6 +154,7 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   text-detection / recognition benchmarks rather than COCO AP; see `PaddlePaddle/PaddleOCR`
   and `mindee/doctr`. **TrOCR** (MIT, Microsoft `unilm`): SROIE task-2 F1 from the TrOCR
   paper (Li et al., AAAI 2023); parameter counts as published.
+- DEIMv2 is not offered: the DEIMv2 License allows non-commercial use only.
 - YOLOv9 is not offered: no MIT-licensed YOLOv9 package with verifiable provenance exists,
   and the original YOLOv9 code and weights are GPL-3.0."""
 
@@ -165,23 +162,21 @@ NATIVE_NOTE = """\
 Native rows: parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
 MACs of convolution and linear layers for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
-input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` and `lofop-mb-n/s` are
-NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the
-one-to-many branch they also train with is counted in neither. `lf-backv3-t/s` are Built with
-DINOv3 (Meta's DINOv3 License, not Apache-2.0; measured without downloading the weights). AP is
-`pending` until COCO
-pretraining completes and the weights are published."""
+input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` (with their
+seg / pose variants) and `lofop-mb-n/s` are NMS-free (consistent dual assignment) and deploy
+their one-to-one head branch only, so the one-to-many branch they also train with is counted in
+neither. AP is `pending` until COCO pretraining completes and the weights are published."""
 
 CORE_NOTE = """\
 Native rows: the Phase 1 core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`)
 and native OCR. Parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
 MACs of convolution and linear layers for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
-input). Parameters and FLOPs are what inference runs: `lofop-n` and `lofop-s` are NMS-free
-(consistent dual assignment) and deploy their one-to-one head branch only, so the one-to-many
-branch they also train with is counted in neither. Every other LOFOP variant still loads by
-name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is `pending` until COCO
-pretraining completes and the weights are published."""
+input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `lofop-seg` are
+NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the
+one-to-many branch they also train with is counted in neither. Every other LOFOP variant
+still loads by name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is
+`pending` until COCO pretraining completes and the weights are published."""
 
 
 def _fmt(value: float, digits: int = 2) -> str:
@@ -193,11 +188,9 @@ def measure_native(name: str, task: str) -> Row:
     import torch
 
     from lofop import LOFOP
-    from lofop.models.lf_backv3 import skip_pretrained
     from lofop.utils.benchmark import count_flops
 
-    with skip_pretrained():  # counting needs the architecture, not Meta's weights
-        model = LOFOP(name, device="cpu")
+    model = LOFOP(name, device="cpu")
     if task == "ocr":
         network = model.network.eval()
         size, height = network.image_size, network.line_height

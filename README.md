@@ -15,12 +15,12 @@ modern computer-vision engineering practices while remaining self-contained.
 > C++ / optional CUDA), the LOFOP-Detect family (NMS-free detection by consistent dual
 > assignment, plus segmentation and pose variants), training engine (schedulers, early
 > stopping, strong augmentation), full
-> CLI, Python SDK, LF-DETR (native NMS-free transformers), LF-BACKV3 (DINOv3 foundation
-> backbones), RT-DETR / RF-DETR / D-FINE / DEIMv2 adapters, Grounding DINO open-vocabulary
+> CLI, Python SDK, LF-DETR (native NMS-free transformers),
+> RT-DETR / RF-DETR / D-FINE adapters, Grounding DINO open-vocabulary
 > detection, OCR (native lofop-ocr + PP-OCR / docTR / TrOCR adapters),
 > verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
-> 1,430 tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> 1,500+ tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
@@ -35,31 +35,27 @@ your first detection through tracking, NMS-free models, deployment and extending
   one-to-one head branch beside the one-to-many one (consistent dual assignment) and
   predict and export with that branch alone — no NMS in PyTorch, the runtime or the C++ SDK.
   Exports carry `output_format: query`; `nms_mode="greedy"` brings the NMS path back.
-- **LF-BACKV3** (`lf-backv3-t`, `lf-backv3-s`): LOFOP detectors on Meta's DINOv3 foundation
-  backbones (ConvNeXt-Tiny, ViT-S/16), with `freeze_backbone` for fast few-shot fine-tuning.
-  **Built with DINOv3** — the weights are under Meta's DINOv3 License, not Apache-2.0
-  ([licence](#license)).
 - **Open-vocabulary detection** with Grounding DINO (`grounding-dino-tiny`, `-base`,
   Apache-2.0): `model.predict("site.jpg", text_prompts=["helmet", "safety vest"])`, also
   `lofop predict --text-prompts ...`.
 - **OCR**: native `lofop-ocr-n` / `lofop-ocr-s` (trainable, torch-free exports) and the
   PP-OCR (`rapidocr`, `ppocr-v4`), docTR and TrOCR adapters; `Results.texts` carries the text.
-- **D-FINE and DEIMv2 adapters** (`dfine-n|s|m|l|x`, `deim-n`, Apache-2.0), and
+- **D-FINE adapters** (`dfine-n|s|m|l|x`, Apache-2.0), and
   `rfdetr-seg-xlarge` / `-2xlarge`.
 
 **One lifecycle for every family**
-- RT-DETR, RF-DETR, D-FINE and DEIMv2 now `train()` and `evaluate()` on your own data, scored
+- RT-DETR, RF-DETR and D-FINE now `train()` and `evaluate()` on your own data, scored
   by LOFOP's COCO-protocol evaluator (`lofop train --model rtdetr-l ...`).
 - PyTorch is the runtime for every `LOFOP(...)` source except an exported `.onnx` file;
   `compile()` wraps `torch.compile`.
 - A measured [Model Zoo & Benchmarks](#model-zoo--benchmarks) table.
 
-**Fixes**: scale-aware ONNX export verification, float32 position embeddings so D-FINE / DEIMv2
+**Fixes**: scale-aware ONNX export verification, float32 position embeddings so D-FINE
 exports run on older ONNX Runtime, and `onnxscript` as a dependency for the modern exporter.
 
 **Known limitations**: the native models have no published COCO weights yet (AP is
 *pending*); on our small benchmark the NMS-free branch scores below the same model with NMS
-(0.865 vs 0.959 mAP@50); LF-BACKV3 needs `transformers>=4.56`; Grounding DINO is zero-shot
+(0.865 vs 0.959 mAP@50); Grounding DINO is zero-shot
 only (no `train()` or `export()`).
 
 ## What's new in 1.3.1
@@ -203,7 +199,6 @@ lineup is in the [SDK Book](SDK_BOOK.md#the-model-zoo). The table is generated b
 | dfine-m | detect | 640×640 | COCO val2017 | 52.3 | 69.8 | 19 | 57 | onnx, tensorrt, openvino, litert, torchscript |
 | dfine-l | detect | 640×640 | COCO val2017 | 54.0 | 71.6 | 31 | 91 | onnx, tensorrt, openvino, litert, torchscript |
 | dfine-x | detect | 640×640 | COCO val2017 | 55.8 | 73.7 | 62 | 202 | onnx, tensorrt, openvino, litert, torchscript |
-| deim-n (DEIMv2) | detect | 640×640 | COCO val2017 | 43.0 | — | 3.6 | 6.8 | onnx, tensorrt, openvino, litert, torchscript |
 | grounding-dino-tiny | open-vocab | 800 short side | zero-shot, see note | — | — | — | — | — (PyTorch) |
 | grounding-dino-base | open-vocab | 800 short side | zero-shot, see note | — | — | — | — | — (PyTorch) |
 | rapidocr (PP-OCRv3) / ppocr-v4 | ocr | 736 short side + 48×320 lines | see note | — | — | — | — | onnx, openvino |
@@ -216,11 +211,11 @@ Native rows: the Phase 1 core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `l
 and native OCR. Parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
 MACs of convolution and linear layers for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
-input). Parameters and FLOPs are what inference runs: `lofop-n` and `lofop-s` are NMS-free
-(consistent dual assignment) and deploy their one-to-one head branch only, so the one-to-many
-branch they also train with is counted in neither. Every other LOFOP variant still loads by
-name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is `pending` until COCO
-pretraining completes and the weights are published.
+input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `lofop-seg` are
+NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the
+one-to-many branch they also train with is counted in neither. Every other LOFOP variant
+still loads by name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is
+`pending` until COCO pretraining completes and the weights are published.
 
 Published figures, quoted from the authors (not re-measured by LOFOP):
 
@@ -230,8 +225,6 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   (`roboflow/rf-detr`); FLOPs are not published there. The rfdetr[plus] sizes stay blocked.
 - **D-FINE** (Apache-2.0): `Peterande/D-FINE` (COCO-only training);
   checkpoints `ustc-community/dfine-*-coco`.
-- **DEIMv2** (Apache-2.0): `Intellindust-AI-Lab/DEIMv2`, HGNetv2 N size. The DINOv3-based
-  sizes (S/M/L/X) are refused by the licence guardrail.
 - **Grounding DINO** (Apache-2.0): open-vocabulary detection from text prompts,
   `IDEA-Research/GroundingDINO` (Liu et al., ECCV 2024); checkpoints
   `IDEA-Research/grounding-dino-tiny` / `-base` in `transformers`. Zero-shot results depend on
@@ -240,6 +233,7 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   text-detection / recognition benchmarks rather than COCO AP; see `PaddlePaddle/PaddleOCR`
   and `mindee/doctr`. **TrOCR** (MIT, Microsoft `unilm`): SROIE task-2 F1 from the TrOCR
   paper (Li et al., AAAI 2023); parameter counts as published.
+- DEIMv2 is not offered: the DEIMv2 License allows non-commercial use only.
 - YOLOv9 is not offered: no MIT-licensed YOLOv9 package with verifiable provenance exists,
   and the original YOLOv9 code and weights are GPL-3.0.
 <!-- zoo-table:end -->
@@ -326,7 +320,7 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   detector + CTC line recognizer on SwiftNetV2 / RidgeNetV2) and adapters for PP-OCR
   (`rapidocr`, `ppocr-v4`; torch-free), docTR and TrOCR. `Results.texts` carries the text;
   `evaluate()` adds word accuracy, CER and end-to-end F1; exports run torch-free.
-- **D-FINE and DEIMv2 adapters** — `dfine-n|s|m|l|x`, `deim-n` (Apache-2.0, via
+- **D-FINE adapters** — `dfine-n|s|m|l|x` (Apache-2.0, via
   `transformers`), with the same training, evaluation and export as RT-DETR.
 - **Grounding DINO** — `grounding-dino-tiny` / `-base` (Apache-2.0, via `transformers`):
   zero-shot detection of whatever `predict(..., text_prompts=[...])` names, returning
@@ -341,7 +335,7 @@ yay -S lofop                 # Arch Linux (AUR)
 
 `pip install lofop` brings the training engine (PyTorch, torchvision), ONNX
 export and the torch-free runtime (onnx, onnxruntime, numpy, OpenCV), and the
-Apache-2.0 RT-DETR / RF-DETR / D-FINE / DEIMv2 adapters (transformers, rfdetr).
+Apache-2.0 RT-DETR / RF-DETR / D-FINE adapters (transformers, rfdetr).
 Heavy libraries load lazily: `import lofop` and `LOFOP("model.onnx")` never
 import torch or transformers.
 
@@ -351,7 +345,7 @@ from lofop import LOFOP, list_models
 model = LOFOP("lofop-s")             # native: lofop-n, lofop-s, lofop-seg, lf-detr-n
 model = LOFOP("rtdetr-l")            # RT-DETR (transformers, Apache-2.0)
 model = LOFOP("rfdetr-seg-small")    # RF-DETR (rfdetr, Apache-2.0)
-model = LOFOP("dfine-s")             # D-FINE (transformers, Apache-2.0); also deim-n
+model = LOFOP("dfine-s")             # D-FINE (transformers, Apache-2.0)
 model = LOFOP("lofop-ocr-n")         # native OCR; also rapidocr, doctr-mobile, trocr-small
 model = LOFOP("runs/export/model.onnx")   # any export, torch-free
 print(list_models())
@@ -362,7 +356,7 @@ Every family has the same lifecycle &mdash; `train`, `evaluate`, `predict`, `tra
 with LOFOP's evaluator, comparing directly with native LOFOP models:
 
 ```python
-model = LOFOP("rfdetr-small")                     # or "rtdetr-l", "dfine-s", "deim-n"
+model = LOFOP("rfdetr-small")                     # or "rtdetr-l", "dfine-s"
 model.train(data="my_data.yaml", epochs=50, imgsz=640, batch=8)  # CUDA + AMP
 model.evaluate(data="my_data.yaml", batch_size=8) # mAP50-95 (AP^val), mAP50, P, R
 model.export(format="onnx")                       # or tensorrt, openvino, litert, torchscript
@@ -397,10 +391,10 @@ lofop predict  --model grounding-dino-tiny --source site.jpg --text-prompts helm
 RF-DETR training uses rfdetr's trainer: `pip install "lofop[detr-train]"`.
 
 The non-Apache rfdetr[plus] models (`rfdetr-atto`, `-femto`, `-pico`, `-xl`,
-`-2xl`) and the DINOv3-based DEIMv2 sizes (`deim-s|m|l|x`) are refused by design,
-so every third-party detector `LOFOP(...)` loads stays Apache-2.0 or MIT. The one
-non-Apache option is opt-in and labelled: LF-BACKV3, whose DINOv3 weights are under
-Meta's DINOv3 License (see [License](#license)). YOLOv9 is not offered:
+`-2xl`) are refused by design, and so are two families offered up to 1.3.2: DEIMv2
+(`deim-*`; the DEIMv2 License allows non-commercial use only) and LF-BACKV3
+(`lf-backv3-*`, built on DINOv3 weights under Meta's DINOv3 License). Every model
+`LOFOP(...)` loads is Apache-2.0 or MIT (see [License](#license)). YOLOv9 is not offered:
 its original code and weights are GPL-3.0. The earlier `lofop-detect-*` variant
 names keep working.
 
@@ -478,7 +472,7 @@ Each YOLO folder holds `classes.txt`, `images/` and `labels/`. For COCO JSON, gi
 ```python
 model = LOFOP("lofop-s", num_classes=80)       # the CNN detectors are NMS-free by default
 model.train(data="coco", epochs=300)
-model.export("lofop-s.onnx", nms_free=True)    # fails loudly for a model with NMS (lofop-seg)
+model.export("lofop-s.onnx", nms_free=True)    # fails loudly for a model with NMS (lofop-s-v1)
 
 model = LOFOP("lf-detr-n", num_classes=80)     # or the transformer family
 ```
@@ -492,9 +486,10 @@ model.predict("street.jpg")[0].masks           # (K, H, W) bool
 LOFOP(model.export("lofop-seg.onnx")).predict("street.jpg")     # same masks, no PyTorch
 ```
 
-`lofop-seg` still decodes its masks with class-aware NMS. The opt-in `lofop-seg-v21` is
-NMS-free: its one-to-one branch keeps one location per object and reads that object's mask
-coefficients from a tower trained on the same assignment.
+`lofop-seg` and `lofop-pos` (with their `s` and `ex` sizes) are NMS-free like the detectors:
+a one-to-one branch keeps one location per object and reads that object's mask coefficients
+or keypoints from a tower trained on the same assignment. After a short training run,
+compare it with `nms_mode="greedy"`, which decodes the one-to-many branch with NMS.
 
 **6. Run live video**:
 
@@ -628,7 +623,7 @@ lofop/
   data/          # canonical dataset model, COCO/YOLO/VOC adapters, validator, statistics,
                  # dataset hub (hub.py: download, extract, convert)
   models/        # LOFOP-Detect, LF-DETR (lf_detr.py, lf_detr_seg.py), query models,
-                 # contrastive denoising, RT-/RF-DETR, D-FINE, DEIMv2 adapters,
+                 # contrastive denoising, RT-/RF-DETR, D-FINE adapters,
                  # native OCR (ocr_net.py) and OCR adapters (ocr.py)
   ocr.py         # OCR model names and the torch-free OCR models (PP-OCR, exports)
   training/      # trainer, EMA, checkpoints, torch data bridge, COCO-protocol evaluator
@@ -686,7 +681,7 @@ refinements (a fusable, lighter ApexHead tower, an NMS-free `lofop-seg`, the LF-
 count); a `coco128` convergence and `fuse()` / export parity check; full COCO training with
 distillation; then TensorRT / ONNX latency and FPS benchmarks against published edge
 detectors. The other variants (`-m`, `-ex`, `lofop-mb-*`, `lofop-q-*`, `lf-detr-s/ex`, the
-`-seg` / `-pose` siblings, LF-BACKV3) keep working but wait for Phase 2.
+`-seg` / `-pose` siblings) keep working but wait for Phase 2.
 
 Then, ordered by expected return: pretrained checkpoints for LOFOP and LF-DETR on
 [`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS) (COCO training in
@@ -704,15 +699,17 @@ LOFOP is licensed under the Apache License 2.0. See [LICENSE](LICENSE) and [NOTI
 
 | Component | Licence |
 |---|---|
-| LOFOP code: core, SDK, runtime, C++ SDK, LOFOP-Detect, LF-DETR, OCR, the LF-BACKV3 code and configs | Apache-2.0 |
+| LOFOP code: core, SDK, runtime, C++ SDK, LOFOP-Detect, LF-DETR, OCR | Apache-2.0 |
 | Grounding DINO (`grounding-dino-tiny`, `-base`) code and weights | Apache-2.0 |
-| RT-DETR, D-FINE, DEIMv2 (`deim-n`), RF-DETR adapter weights | Apache-2.0 |
-| **DINOv3 weights used by LF-BACKV3** (`lf-backv3-t`, `lf-backv3-s`) | **Meta DINOv3 License** (not Apache-2.0) |
+| RT-DETR, D-FINE, RF-DETR adapter weights | Apache-2.0 |
+| PP-OCR (`rapidocr`, `ppocr-v4`) and docTR (`doctr-mobile`, `doctr-resnet50`) OCR adapters | Apache-2.0 |
+| TrOCR (`trocr-small`, `trocr-base`) OCR adapter weights | MIT |
+| TensorRT (optional `tensorrt` extra) | NVIDIA proprietary |
 
-**Built with DINOv3.** LF-BACKV3 uses Meta's DINOv3 backbones. LOFOP does not ship the
-weights: `pretrained: true` downloads them from the gated Hugging Face repositories, where
-you accept the DINOv3 License first. Using them — and models trained from them — is
-subject to that licence and its Acceptable Use Policy; anything you distribute that is based
-on LF-BACKV3 must carry the "Built with DINOv3" attribution. LOFOP logs a one-time
-"Built with DINOv3" notice whenever DINOv3 weights are loaded. `pretrained: false` trains
-the same architecture from scratch without them. Details: [NOTICE](NOTICE).
+Apache-2.0 and MIT are both permissive licences that allow commercial use, modification
+and redistribution, and they combine without conflict. What they ask of you is to keep the
+copyright and licence notices (for Apache-2.0 components, also the [NOTICE](NOTICE) file and
+a note on files you changed). The licence guardrail accepts only these two licences for
+third-party adapters, so `LOFOP(...)` refuses a model that reports any other licence.
+Datasets you train on keep their own
+licences, which LOFOP's dataset hub logs on download.

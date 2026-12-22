@@ -191,7 +191,12 @@ class TestExporters:
         path = build("lofop-seg").export(tmp_path / "m.xml", half=True)
         assert path.is_file() and calls["fp16"] is True
         assert json.loads(calls["rt_info"][("lofop", "task")]) == "segment"
-        assert not (tmp_path / "m.onnx").exists()  # intermediate removed
+        assert [p.name for p in tmp_path.iterdir()] == ["m.xml"]  # intermediate removed
+
+        # A same-named ONNX export made earlier is neither overwritten nor deleted.
+        (tmp_path / "m.onnx").write_bytes(b"mine")
+        build("lofop-n").export(tmp_path / "m.xml")
+        assert (tmp_path / "m.onnx").read_bytes() == b"mine"
 
     @staticmethod
     def test_openvino_real(tmp_path):

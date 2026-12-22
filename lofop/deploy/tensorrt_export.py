@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from lofop.core.exceptions import LofopError
 from lofop.core.logging import get_logger
+from lofop.deploy.exporters import intermediate_onnx
 from lofop.deploy.onnx_export import export_onnx
 
 if TYPE_CHECKING:
@@ -58,9 +59,10 @@ def export_tensorrt(
         calibration_inputs: Sequence of representative ``(1, 3, S, S)`` input
             arrays used to calibrate INT8 dynamic ranges.
         workspace: Builder workspace memory budget in bytes.
-        onnx_path: Where to write the intermediate ONNX; defaults to the
-            engine path with a ``.onnx`` suffix.
-        keep_onnx: Keep the intermediate ONNX file after building the engine.
+        onnx_path: Where to write the intermediate ONNX; by default a scratch
+            folder, so an ``.onnx`` file of the same name is never touched.
+        keep_onnx: Keep the intermediate ONNX file (at ``onnx_path``, or the
+            engine path with a ``.onnx`` suffix).
 
     Returns:
         The written engine path.
@@ -73,16 +75,17 @@ def export_tensorrt(
         raise LofopError("INT8 export requires calibration_inputs with representative data")
 
     engine_path = Path(engine_path)
-    intermediate = Path(onnx_path) if onnx_path else engine_path.with_suffix(".onnx")
-    export_onnx(model, intermediate, image_size=image_size, verify=False)
-    try:
-        build_engine_from_onnx(
-            intermediate, engine_path, fp16=fp16, int8=int8,
-            calibration_inputs=calibration_inputs, workspace=workspace,
-        )
-    finally:
-        if not keep_onnx and intermediate.exists():
-            intermediate.unlink()
+    with intermediate_onnx(engine_path, keep=keep_onnx) as scratch:
+        intermediate = Path(onnx_path) if onnx_path else scratch
+        export_onnx(model, intermediate, image_size=image_size, verify=False)
+        try:
+            build_engine_from_onnx(
+                intermediate, engine_path, fp16=fp16, int8=int8,
+                calibration_inputs=calibration_inputs, workspace=workspace,
+            )
+        finally:
+            if not keep_onnx:
+                intermediate.unlink(missing_ok=True)
     return engine_path
 
 
