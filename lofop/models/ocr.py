@@ -254,7 +254,7 @@ class LofopOCRModel(OCRModel):
             self.network.image_size = int(imgsz)
             self.config["image_size"] = int(imgsz)
         symbols = sorted({c for s in train.samples for a in s.annotations
-                          if isinstance(a.attributes.get("text"), str)
+                          if isinstance(a.attributes.get("text"), str) and not a.is_crowd
                           and a.attributes["text"] != IGNORE_TEXT for c in a.attributes["text"]})
         added = self.network.extend_charset(symbols)
         if added:
@@ -361,7 +361,8 @@ class _OCRTrainData:
             else:
                 polygon = np.float32([[x1, y1], [x2, y1], [x2, y2], [x1, y2]])
             polygon = polygon * [sx, sy]
-            unreadable = not isinstance(text, str) or not text or text == IGNORE_TEXT
+            unreadable = (annotation.is_crowd or not isinstance(text, str) or not text
+                          or text == IGNORE_TEXT)
             polygons.append(polygon)
             ignore.append(unreadable)
             if unreadable:

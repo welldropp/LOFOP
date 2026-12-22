@@ -39,6 +39,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Exporting RT-DETR and D-FINE could fail at random with "ONNX outputs diverge": their query
   selection picks differently on near-tied scores. Verification now tries up to five random
   inputs for these models; a wrong graph still fails on all of them.
+- **COCO crowd regions** (`iscrowd`) were trained on and scored as if each were one object. They
+  are now left out of every training target (native models, RT-DETR / D-FINE, OCR), and
+  evaluation ignores them as COCO does: a detection inside a crowd of its class counts neither
+  as right nor as wrong. mAP on data with crowds rises to what pycocotools reports.
+  RF-DETR still receives the flag, and `rfdetr-seg-*` training no longer refuses COCO files
+  because a crowd has no polygon. `BoxAnnotation.is_crowd` is new; the unaugmented
+  `DetectionTorchDataset` adds `crowd_boxes` / `crowd_labels` for images with crowds.
+- mAP uses the exact recall points of pycocotools. A class whose recall lands exactly on a point
+  such as 7/10 scored up to 0.009 AP too high.
 
 ### Added
 - **Training recipes.** `train(..., recipe="coco")` (from scratch, large data) or

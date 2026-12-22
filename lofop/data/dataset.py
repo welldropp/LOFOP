@@ -78,6 +78,13 @@ class BoxAnnotation:
     def area(self) -> float:
         return max(self.width, 0.0) * max(self.height, 0.0)
 
+    @property
+    def is_crowd(self) -> bool:
+        """Whether this is a COCO crowd region (``iscrowd``): a group of
+        objects under one box. It is never a training target, and evaluation
+        ignores the detections inside it."""
+        return bool(int(self.attributes.get("iscrowd") or 0))
+
 
 @dataclass
 class Sample:

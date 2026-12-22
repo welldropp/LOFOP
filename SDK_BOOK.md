@@ -1621,7 +1621,9 @@ metrics.confusion_matrix
 metrics.confusion_classes
 ```
 
-Evaluation follows the COCO protocol. Note a current limit: the evaluator scores
+Evaluation follows the COCO protocol. Crowd regions (`iscrowd`) are ignored as COCO defines
+it: they are no missed objects, and a detection inside one of its class is not counted as an
+error. Training never uses them as targets. Note a current limit: the evaluator scores
 **boxes only**. Mask mAP and keypoint OKS are not implemented yet, so segmentation and
 pose quality cannot be measured natively &mdash; this is on the roadmap and this book will
 not pretend otherwise.

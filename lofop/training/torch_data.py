@@ -23,7 +23,7 @@ from torch import Tensor
 from torch.utils.data import Dataset as TorchDataset
 
 from lofop.core.exceptions import DataError
-from lofop.data.dataset import Dataset, Sample
+from lofop.data.dataset import BoxAnnotation, Dataset, Sample
 from lofop.data.orientation import open_sample_image
 from lofop.ops.native import load_native
 from lofop.ops.preprocess import (
@@ -198,7 +198,10 @@ class DetectionTorchDataset(TorchDataset):
 
     ``__getitem__`` returns ``(image, target)`` where ``image`` is (3, S, S)
     and ``target`` is ``{"boxes": (M, 4) xyxy in letterboxed pixels, "labels":
-    (M,) contiguous class indices}`` plus any requested extras.
+    (M,) contiguous class indices}`` plus any requested extras. COCO crowd
+    regions (``iscrowd``) are never among them. Without augmentation, an image
+    that has some also carries ``"crowd_boxes"`` (C, 4) and ``"crowd_labels"``
+    (C,), which :func:`~lofop.training.evaluate_detections` ignores as COCO does.
     """
 
     def __init__(
@@ -250,7 +253,9 @@ class DetectionTorchDataset(TorchDataset):
             return self._recipe_item(index)
         if self.include_masks or self.include_keypoints:
             return self._task_item(index)
-        image, boxes, labels, _ = self._load_letterboxed(index)
+        image, boxes, labels, meta = self._load_letterboxed(index)
+        if not self.augment:
+            return image, {"boxes": boxes, "labels": labels, **self._crowds(index, meta)}
         if self.strong_augment:
             if random.random() < self.mosaic_probability:
                 others = [random.randrange(len(self)) for _ in range(3)]
@@ -258,7 +263,7 @@ class DetectionTorchDataset(TorchDataset):
                 items += [self._load_letterboxed(i)[:3] for i in others]
                 image, boxes, labels = mosaic(items, self.image_size)
             image = color_jitter(image)
-        if self.augment and random.random() < self.flip_probability:
+        if random.random() < self.flip_probability:
             image, boxes = horizontal_flip(image, boxes, self.image_size)
         return image, {"boxes": boxes, "labels": labels}
 
@@ -318,6 +323,8 @@ class DetectionTorchDataset(TorchDataset):
             target["masks"] = self._instance_masks(sample, meta)
         if self.include_keypoints:
             target["keypoints"] = self._scaled_keypoints(sample, meta)
+        if not self.augment:
+            target.update(self._crowds(index, meta))
         return image, target
 
     def _load_letterboxed(self, index: int) -> tuple[Tensor, Tensor, Tensor, LetterboxMeta]:
@@ -332,16 +339,29 @@ class DetectionTorchDataset(TorchDataset):
         return image, boxes, labels, meta
 
     def _scaled_targets(self, sample: Sample, meta: LetterboxMeta) -> tuple[Tensor, Tensor]:
-        if not sample.annotations:
+        return self._scaled_boxes(_objects(sample), meta)
+
+    def _crowds(self, index: int, meta: LetterboxMeta) -> dict[str, Tensor]:
+        """``crowd_boxes`` / ``crowd_labels`` of an image that has crowd regions, else ``{}``."""
+        crowds = [ann for ann in self.dataset.samples[index].annotations if ann.is_crowd]
+        if not crowds:
+            return {}
+        boxes, labels = self._scaled_boxes(crowds, meta)
+        return {"crowd_boxes": boxes, "crowd_labels": labels}
+
+    def _scaled_boxes(
+        self, annotations: list[BoxAnnotation], meta: LetterboxMeta
+    ) -> tuple[Tensor, Tensor]:
+        if not annotations:
             return torch.zeros((0, 4)), torch.zeros((0,), dtype=torch.long)
         rows = []
-        for ann in sample.annotations:
+        for ann in annotations:
             x1, y1 = _to_letterbox(ann.bbox[0], ann.bbox[1], meta)
             x2, y2 = _to_letterbox(ann.bbox[2], ann.bbox[3], meta)
             rows.append([x1, y1, x2, y2])
         boxes = torch.tensor(rows, dtype=torch.float32)
         labels = torch.tensor(
-            [self.class_index[b.category_id] for b in sample.annotations], dtype=torch.long
+            [self.class_index[b.category_id] for b in annotations], dtype=torch.long
         )
         return boxes, labels
 
@@ -356,7 +376,7 @@ class DetectionTorchDataset(TorchDataset):
             return lx * ratio, ly * ratio
 
         masks = []
-        for ann in sample.annotations:
+        for ann in _objects(sample):
             canvas = Image.new("L", (mask_size, mask_size), 0)
             draw = ImageDraw.Draw(canvas)
             if ann.segmentation:
@@ -377,7 +397,8 @@ class DetectionTorchDataset(TorchDataset):
         return torch.stack(masks)
 
     def _scaled_keypoints(self, sample: Sample, meta: LetterboxMeta) -> Tensor:
-        counts = {len(a.keypoints) for a in sample.annotations if a.keypoints}
+        objects = _objects(sample)
+        counts = {len(a.keypoints) for a in objects if a.keypoints}
         if len(counts) > 1:
             raise DataError(
                 "Inconsistent keypoint counts within one image",
@@ -385,9 +406,9 @@ class DetectionTorchDataset(TorchDataset):
             )
         num_kp = counts.pop() if counts else 0
         if num_kp == 0:
-            return torch.zeros((len(sample.annotations), 0, 3))
+            return torch.zeros((len(objects), 0, 3))
         rows = []
-        for ann in sample.annotations:
+        for ann in objects:
             if ann.keypoints:
                 # Unlabelled keypoints (visibility 0) stay at the origin: they
                 # are placeholders, not positions, and must not be shifted
@@ -399,6 +420,11 @@ class DetectionTorchDataset(TorchDataset):
             else:
                 rows.append([[0.0, 0.0, 0.0]] * num_kp)
         return torch.tensor(rows, dtype=torch.float32)
+
+
+def _objects(sample: Sample) -> list[BoxAnnotation]:
+    """The annotations that are single objects: COCO crowd regions are not targets."""
+    return [ann for ann in sample.annotations if not ann.is_crowd]
 
 
 def _flip_index_from_names(dataset: Dataset) -> list[int] | None:

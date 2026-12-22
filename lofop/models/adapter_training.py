@@ -109,11 +109,18 @@ def match_classes(model_names: list[str], dataset_names: list[str]) -> dict[int,
     }
 
 
-def _image_boxes(dataset: Dataset, sample: Any) -> tuple[list[list[float]], list[int]]:
-    """A sample's valid boxes (xyxy pixels, clipped) and contiguous labels."""
+def _image_boxes(dataset: Dataset, sample: Any, *,
+                 crowd: bool = False) -> tuple[list[list[float]], list[int]]:
+    """A sample's valid boxes (xyxy pixels, clipped) and contiguous labels.
+
+    COCO crowd regions are no objects: they are left out, or with ``crowd``
+    returned alone.
+    """
     index = dataset.category_index()
     boxes, labels = [], []
     for annotation in sample.annotations:
+        if annotation.is_crowd != crowd:
+            continue
         x1, y1, x2, y2 = (float(v) for v in annotation.bbox)
         x1, x2 = max(0.0, min(x1, sample.width)), max(0.0, min(x2, sample.width))
         y1, y2 = max(0.0, min(y1, sample.height)), max(0.0, min(y2, sample.height))
@@ -156,9 +163,12 @@ def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
     predictions, targets = [], []
     start = time.perf_counter()
     for number, sample in enumerate(dataset.samples, 1):
-        boxes, labels = _image_boxes(dataset, sample)
-        targets.append({"boxes": torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
-                        "labels": torch.tensor(labels, dtype=torch.long)})
+        target = {}
+        for prefix, crowd in (("", False), ("crowd_", True)):
+            boxes, labels = _image_boxes(dataset, sample, crowd=crowd)
+            target[f"{prefix}boxes"] = torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4)
+            target[f"{prefix}labels"] = torch.tensor(labels, dtype=torch.long)
+        targets.append(target)
         [result] = model.predict(str(dataset.image_path(sample)), conf=threshold)
         keep = [i for i, label in enumerate(result.labels) if int(label) in mapping]
         predictions.append({
@@ -448,7 +458,7 @@ def _coco_split(dataset: Dataset, segment: bool) -> dict[str, Any]:
             x1, y1, x2, y2 = (float(v) for v in annotation.bbox)
             if x2 - x1 < 1e-3 or y2 - y1 < 1e-3 or annotation.category_id not in index:
                 continue
-            if segment and not annotation.segmentation:
+            if segment and not annotation.segmentation and not annotation.is_crowd:
                 raise LofopError(
                     "Segmentation training needs polygon masks on every box; "
                     f"{dataset.name} has a box without one",
@@ -460,6 +470,8 @@ def _coco_split(dataset: Dataset, segment: bool) -> dict[str, Any]:
                     "iscrowd": int(annotation.attributes.get("iscrowd", 0) or 0)}
             if annotation.segmentation:
                 item["segmentation"] = annotation.segmentation
+            elif segment:  # a crowd's run-length mask is not loaded: its box stands in
+                item["segmentation"] = [[x1, y1, x2, y1, x2, y2, x1, y2]]
             annotations.append(item)
     return {
         "images": images, "annotations": annotations,

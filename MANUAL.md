@@ -615,7 +615,8 @@ lofop benchmark --config lofop/configs/lofop-detect/n.yaml --config lofop/config
 ```
 
 The evaluator implements the COCO protocol: greedy score-descending matching, 101-point
-interpolated AP, mAP@50:95, and micro precision/recall. It also returns F1 (the harmonic mean
+interpolated AP, mAP@50:95, and micro precision/recall. COCO crowd regions are ignored, by
+COCO's crowd IoU rule (targets may carry `crowd_boxes` and `crowd_labels`). It also returns F1 (the harmonic mean
 of the micro precision/recall), per-class precision/recall, and a class confusion matrix
 (cross-class matching, with a trailing background row/column for spurious detections and missed
 ground truths). Use it directly via `lofop.training.evaluate_detections` (section 11), or through
