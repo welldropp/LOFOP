@@ -36,6 +36,7 @@ from lofop.training.augment import (
     color_jitter,
     copy_paste,
     flip_targets,
+    full_scale_mosaic,
     horizontal_flip,
     keypoint_flip_index,
     mixup_targets,
@@ -176,7 +177,10 @@ class DetectionTorchDataset(TorchDataset):
             categories' ``keypoint_names`` (COCO ``categories[].keypoints``);
             without names, pose samples are never flipped.
         affine_scale: ``(low, high)`` zoom range of a random scale-and-shift
-            applied to every training item (after mosaic); ``None`` = off.
+            applied to every training item; ``None`` = off. A mosaic then keeps
+            its images at full size on a 2x canvas and this zoom applies once
+            (:func:`~lofop.training.augment.full_scale_mosaic`), so objects
+            appear at ``affine_scale`` times their normal size either way.
         affine_translate: Largest centre shift of that op, as a fraction of
             the side.
         mixup_probability: Chance of blending an item with another
@@ -290,12 +294,16 @@ class DetectionTorchDataset(TorchDataset):
         return image, target
 
     def _composed(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
-        """One item, mosaicked (``strong_augment``) and zoomed (``affine_scale``)."""
+        """One item, or four in a mosaic (``strong_augment``), zoomed by ``affine_scale``."""
         image, target = self._load_targets(index)
         if self.strong_augment and random.random() < self.mosaic_probability:
             others = [random.randrange(len(self)) for _ in range(3)]
             items = [(image, target)] + [self._load_targets(i) for i in others]
-            image, target = mosaic_targets(items, self.image_size)
+            return full_scale_mosaic(
+                items, self.image_size, scale=self.affine_scale or (1.0, 1.0),
+                translate=self.affine_translate if self.affine_scale else 0.0,
+                pad_value=DEFAULT_PAD_VALUE,
+            )
         if self.affine_scale:
             image, target = random_affine(image, target, scale=self.affine_scale,
                                           translate=self.affine_translate,

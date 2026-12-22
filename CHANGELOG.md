@@ -57,6 +57,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mixup_probability` and `copy_paste_probability` (off by default), with the
   augmentations `random_affine`, `mixup_targets` and `copy_paste` in
   `lofop.training.augment`. They carry boxes, masks and keypoints.
+- `lofop.training.augment.full_scale_mosaic`: the recipes' mosaic. Four images keep their
+  size on a canvas twice as wide, then one random zoom, shift and crop follows, so objects
+  appear at 0.5-1.5 times their normal size (`recipe="coco"`). The first version of the
+  recipes halved every image first, which kept objects at 0.25-0.75. `mosaic`,
+  `mosaic_targets` and plain `strong_augment=True` are unchanged.
 - `lofop.training.attach_drop_path(model, rate)`: stochastic depth on the backbone's
   residual blocks as removable forward hooks, with no new parameters and no effect at
   inference or export.

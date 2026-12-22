@@ -140,6 +140,35 @@ class TestDatasetRecipeOps:
             if "masks" in target:
                 assert target["masks"].shape[1:] == (16, 16)
 
+    @pytest.mark.parametrize("variant,name,low,high", [
+        ("lofop-n", "coco", 0.5, 1.5), ("lofop-n", "finetune", 0.7, 1.3),
+        ("lf-detr-n", "coco", 0.5, 1.5),
+    ])
+    def test_objects_keep_their_normal_size_on_average(self, tmp_path, variant, name, low, high):
+        """Mosaic must not halve objects: each training image shows them at
+        ``affine_scale`` times their letterboxed size, 1.0 on average."""
+        size, side = 128, 12.0
+        dataset = Dataset("grid", [Category(1, "thing")], image_root=tmp_path)
+        for i in range(4):
+            Image.new("RGB", (size, size)).save(tmp_path / f"{i}.png")
+            dataset.add_sample(Sample(image=f"{i}.png", width=size, height=size, annotations=[
+                BoxAnnotation(bbox=(x, y, x + side, y + side), category_id=1)
+                for x in range(4, 116, 20) for y in range(4, 116, 20)]))
+        model = Detector(variant, num_classes=1, device="cpu").model
+        recipe = resolve_recipe(name, model, epochs=100, options={"mixup_probability": 0.0})
+        data = DetectionTorchDataset(dataset, image_size=size, augment=True, **recipe.dataset)
+        random.seed(0)
+        torch.manual_seed(0)
+        scales = []
+        for index in range(400):
+            boxes = data[index % 4][1]["boxes"]
+            whole = (boxes[:, :2] > 0.5).all(1) & (boxes[:, 2:] < size - 0.5).all(1)
+            sides = (boxes[whole, 2:] - boxes[whole, :2]).mean(1) / side
+            scales.append(float(sides.median()))
+        assert min(scales) >= low - 0.02 and max(scales) <= high + 0.02
+        assert min(scales) < low + 0.1 and max(scales) > high - 0.1
+        assert sum(scales) / len(scales) == pytest.approx(1.0, abs=0.06)
+
     def test_eval_dataset_ignores_recipe_ops(self, tmp_path):
         data = tiny_dataset(tmp_path)
         ds = DetectionTorchDataset(data, image_size=64, affine_scale=(0.5, 1.5),

@@ -9,6 +9,7 @@ torch = pytest.importorskip("torch")
 from lofop.training.augment import (  # noqa: E402
     color_jitter,
     flip_targets,
+    full_scale_mosaic,
     horizontal_flip,
     keypoint_flip_index,
     mosaic,
@@ -216,3 +217,90 @@ class TestTaskTargets:
                   "keypoints": torch.ones(1, 2, 3)}
         with pytest.raises(ValueError, match="flip_index"):
             flip_targets(torch.zeros(3, 4, 4), target, 4)
+
+
+class TestFullScaleMosaic:
+    """The training recipes' mosaic: images keep their size on a 2x canvas."""
+
+    SIZE = 128
+
+    def _items(self):
+        """Four black images, each with one white object of its own size."""
+        items = []
+        for i, (x1, y1, x2, y2) in enumerate(
+            [(40, 48, 72, 88), (24, 24, 56, 48), (64, 32, 104, 72), (48, 80, 80, 112)]
+        ):
+            image = torch.zeros(3, self.SIZE, self.SIZE)
+            image[:, y1:y2, x1:x2] = 1.0
+            mask = torch.zeros(1, 32, 32)
+            mask[0, y1 // 4:y2 // 4, x1 // 4:x2 // 4] = 1.0
+            items.append((image, {
+                "boxes": torch.tensor([[x1, y1, x2, y2]], dtype=torch.float32),
+                "labels": torch.tensor([i]), "masks": mask,
+                "keypoints": torch.tensor(
+                    [[[(x1 + x2) / 2, (y1 + y2) / 2, 2.0], [0.0, 0.0, 0.0]]]),
+            }))
+        return items
+
+    def test_boxes_masks_and_keypoints_match_the_pixels(self):
+        """The white pixels are the ground truth every target is checked against."""
+        random.seed(0)
+        checked = 0
+        for _ in range(60):
+            image, target = full_scale_mosaic(self._items(), self.SIZE, pad_value=0.0)
+            assert image.shape == (3, self.SIZE, self.SIZE)
+            assert {len(value) for value in target.values()} == {len(target["labels"])}
+            for box, mask, points in zip(target["boxes"], target["masks"], target["keypoints"]):
+                # The four objects never touch, so the pixels near the box are its own.
+                x1, y1, x2, y2 = (int(v) for v in
+                                  [*(box[:2] - 3).clamp(min=0), *(box[2:] + 3).clamp(max=128)])
+                rows, cols = (image[0, y1:y2, x1:x2] > 0.5).nonzero(as_tuple=True)
+                pixels = torch.stack([cols.min() + x1, rows.min() + y1,
+                                      cols.max() + x1 + 1, rows.max() + y1 + 1]).float()
+                assert (pixels - box).abs().max() <= 0.6
+                rows, cols = (mask > 0.5).nonzero(as_tuple=True)
+                cells = torch.stack([cols.min(), rows.min(), cols.max() + 1, rows.max() + 1])
+                assert (cells * 4 - box).abs().max() <= 2.1  # half a mask cell
+                whole = (box[:2] > 0).all() and (box[2:] < self.SIZE).all()
+                if whole:
+                    assert (points[0, :2] - (box[:2] + box[2:]) / 2).abs().max() < 1e-3
+                    checked += 1
+                assert torch.equal(points[1], torch.zeros(3))  # unlabelled stays so
+        assert checked > 40
+
+    def test_scale_one_keeps_every_object_at_its_own_size(self):
+        random.seed(1)
+        sizes = {0: (32, 40), 1: (32, 24), 2: (40, 40), 3: (32, 32)}
+        seen = set()
+        for _ in range(200):
+            _, target = full_scale_mosaic(self._items(), self.SIZE, scale=(1.0, 1.0))
+            for box, label in zip(target["boxes"], target["labels"].tolist()):
+                if (box[:2] > 0).all() and (box[2:] < self.SIZE).all():
+                    assert (box[2:] - box[:2]).tolist() == pytest.approx(sizes[label])
+                    seen.add(label)
+        assert seen == {0, 1, 2, 3}
+
+    def test_objects_mostly_outside_are_dropped_and_lost_keypoints_unlabelled(self):
+        random.seed(2)
+        lost = 0
+        for _ in range(80):
+            _, target = full_scale_mosaic(self._items(), self.SIZE, scale=(1.5, 1.5))
+            assert (target["boxes"] >= 0).all() and (target["boxes"] <= self.SIZE).all()
+            areas = torch.tensor([1280.0, 768.0, 1600.0, 1024.0])[target["labels"]] * 2.25
+            visible = (target["boxes"][:, 2:] - target["boxes"][:, :2]).prod(1)
+            assert (visible >= 0.25 * areas * 0.95).all()  # 0.95: the zoom is rounded
+            gone = target["keypoints"][:, 0, 2] == 0
+            assert (target["keypoints"][gone, 0] == 0).all()
+            lost += int(gone.sum())
+        assert lost > 0  # some objects were cut through their centre
+
+    def test_images_without_objects_and_bad_input(self):
+        empty = {"boxes": torch.zeros(0, 4), "labels": torch.zeros(0, dtype=torch.long),
+                 "masks": torch.zeros(0, 16, 16), "keypoints": torch.zeros(0, 0, 3)}
+        items = [(torch.zeros(3, 64, 64), empty)] * 4
+        _, target = full_scale_mosaic(items, 64)
+        assert target["boxes"].shape == (0, 4) and target["masks"].shape == (0, 16, 16)
+        with pytest.raises(ValueError, match="exactly 4"):
+            full_scale_mosaic(items[:3], 64)
+        with pytest.raises(ValueError, match="output size"):
+            full_scale_mosaic(items, 32)

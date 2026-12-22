@@ -1245,7 +1245,7 @@ det.train(data="coco", epochs=300, recipe="coco", lr=0.02,     # your lr wins
 | gradient clipping | norm 10 | norm 0.1 |
 | warmup | 3 epochs (`finetune`: 1) | 2 epochs (`finetune`: 1) |
 | mosaic | always (`finetune`: half the items) | half the items |
-| random zoom / shift | scale 0.5-1.5, shift 10% (`finetune`: 0.7-1.3) | same |
+| random zoom / shift | scale 0.5-1.5, shift 10% (`finetune`: 0.7-1.3); a mosaic keeps its four images at full size, so this is the scale objects appear at | same |
 | mixup | 0 / 0.05 / 0.15 for tiny / small / large models | 0 / 0.05 / 0.1 |
 | copy-paste (segmentation) | 0.1, 0.3 for large models | 0.1 |
 | stochastic depth | 0 / 0.05 / 0.1 | 0 |

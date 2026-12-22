@@ -294,6 +294,90 @@ def random_affine(
     return canvas, {key: value[keep] for key, value in out.items()}
 
 
+def full_scale_mosaic(
+    items: list[tuple[Tensor, dict[str, Tensor]]],
+    image_size: int,
+    *,
+    scale: tuple[float, float] = (0.5, 1.5),
+    translate: float = 0.1,
+    pad_value: float = 0.447,
+    min_visible: float = 0.25,
+) -> tuple[Tensor, dict[str, Tensor]]:
+    """Four square items on a canvas twice as wide, zoomed and cropped to ``image_size``.
+
+    The mosaic of the training recipes. Unlike :func:`mosaic_targets`, which
+    halves every image, each item keeps its own size: the four meet at a
+    random point in the middle of a ``2 * image_size`` canvas, one per
+    quadrant. The output is a window on that canvas, zoomed by a factor drawn
+    from ``scale`` and moved by up to ``translate`` of the output side. Objects
+    therefore appear at ``scale`` times their normal size, not half of it.
+
+    Boxes, masks (any square resolution) and keypoints move with their image,
+    by the exact zoom after rounding. Clipping, ``min_visible`` and lost
+    keypoints work as in :func:`random_affine`.
+    """
+    if len(items) != 4:
+        raise ValueError("mosaic requires exactly 4 items")
+    size = image_size
+    if any(image.shape[-2:] != (size, size) for image, _ in items):
+        raise ValueError(f"mosaic items must be {size}x{size}, the output size")
+    meet_x = round(random.uniform(0.5, 1.5) * size)
+    meet_y = round(random.uniform(0.5, 1.5) * size)
+    # Only the canvas pixels the output shows are built: a window of ``side``
+    # whole pixels at (left, top), then resized once to the output.
+    side = max(1, round(size / random.uniform(*scale)))
+    left = round(size - side / 2 + random.uniform(-translate, translate) * side)
+    top = round(size - side / 2 + random.uniform(-translate, translate) * side)
+    zoom = size / side
+    window = torch.full((3, side, side), pad_value)
+    has_masks = "masks" in items[0][1]
+    has_keypoints = "keypoints" in items[0][1]
+    num_kp = max(t["keypoints"].shape[1] for _, t in items) if has_keypoints else 0
+    parts: list[dict[str, Tensor]] = []
+    corners = [(meet_x - size, meet_y - size), (meet_x, meet_y - size),
+               (meet_x - size, meet_y), (meet_x, meet_y)]
+    for (image, target), (corner_x, corner_y) in zip(items, corners):
+        ox, oy = corner_x - left, corner_y - top  # the item's corner in the window
+        _paste(window, image, ox, oy)
+        moved = (target["boxes"] + torch.tensor([ox, oy, ox, oy])) * zoom
+        clipped = moved.clamp(0, size)
+        before = (moved[:, 2] - moved[:, 0]) * (moved[:, 3] - moved[:, 1])
+        after = (clipped[:, 2] - clipped[:, 0]) * (clipped[:, 3] - clipped[:, 1])
+        keep = _valid(clipped) & (after >= min_visible * before.clamp(min=1e-6))
+        part = {"boxes": clipped[keep], "labels": target["labels"][keep]}
+        if has_masks:
+            part["masks"] = _window_masks(target["masks"][keep], ox / size, oy / size, zoom)
+        if has_keypoints:
+            points = _move_keypoints(target["keypoints"][keep], 1.0, ox, oy, num_kp)
+            points[..., :2] *= zoom
+            inside = ((points[..., :2] >= 0) & (points[..., :2] < size)).all(dim=-1)
+            points[~inside] = 0.0
+            part["keypoints"] = points
+        parts.append(part)
+    if side != size:
+        window = F.interpolate(window.unsqueeze(0), size=(size, size), mode="bilinear",
+                               align_corners=False)[0]
+    return window, {key: torch.cat([part[key] for part in parts]) for key in parts[0]}
+
+
+def _window_masks(masks: Tensor, ox: float, oy: float, zoom: float) -> Tensor:
+    """(M, s, s) masks of an item whose corner sits at ``(ox, oy)`` (in item
+    sides, before zooming) of a window zoomed by ``zoom``, on the window's own
+    (s, s) grid. Sampled at the exact position, with no rounding to whole cells."""
+    grid_size = masks.shape[-1]
+    if not masks.shape[0]:
+        return masks
+    centres = (torch.arange(grid_size) + 0.5) / grid_size / zoom
+    xs, ys = centres - ox, centres - oy  # position inside the item, 0..1
+    grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+    inside = (grid_x >= 0) & (grid_x < 1) & (grid_y >= 0) & (grid_y < 1)
+    sampled = F.grid_sample(
+        masks.unsqueeze(0).float(), torch.stack([grid_x, grid_y], dim=-1).unsqueeze(0) * 2 - 1,
+        mode="bilinear", padding_mode="border", align_corners=False,
+    )[0]
+    return ((sampled >= 0.5) & inside).to(masks.dtype)
+
+
 def _paste(canvas: Tensor, tile: Tensor, ox: int, oy: int) -> None:
     """Copy ``tile`` (C, h, w) into ``canvas`` (C, H, W) at ``(ox, oy)``, cropping."""
     height, width = canvas.shape[-2:]
