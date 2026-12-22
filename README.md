@@ -9,7 +9,8 @@
 original detector: **LOFOP-Detect**. It is an independent design and implementation that follows
 modern computer-vision engineering practices while remaining self-contained.
 
-> **Status:** **1.3.2** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
+> **Status:** this is version **1.4.0**; [PyPI](https://pypi.org/project/lofop/) shows the latest
+> published release (`pip install lofop`).
 > Pretrained weights are in training and will appear on the Hugging Face Hub, no upgrade needed.
 > Core engine, data subsystem (with visualization), three-tier native ops (Python /
 > C++ / optional CUDA), the LOFOP-Detect family (with an optional NMS-free decode by consistent
@@ -27,6 +28,26 @@ modern computer-vision engineering practices while remaining self-contained.
 📖 **New here?** Read the [Operator's Manual](MANUAL.md) for installing, training, exporting
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
+
+## What's new in 1.4.0
+
+> **Licence correction.** LOFOP 1.3.2 listed **DEIMv2 (`deim-n`)** as Apache-2.0. That was wrong:
+> the DEIMv2 License allows **non-commercial use only**. Treat a model you fine-tuned from `deim-n`
+> the same way. LOFOP 1.4.0 no longer offers it; `dfine-n` (Apache-2.0) is the closest replacement.
+
+- **Removed**: DEIMv2, LF-BACKV3 (Meta's DINOv3 License) and TensorRT export (NVIDIA's proprietary
+  licence). Every model and export format is now open source under a permissive licence.
+- **NMS is the default decode again** for the CNN models; NMS-free stays with
+  `nms_mode="one_to_one"`, now also for `lofop-seg` and `lofop-pos`.
+- **Official COCO scoring** (`protocol="coco"`, pycocotools), crowd regions handled as COCO does, and
+  mask AP for the segmentation models.
+- **`format="torch_export"`** writes a `.pt2` file, and everything except TorchScript works on
+  PyTorch 2.16, which removed TorchScript.
+- **Training fixes** for mosaic scale, LF-DETR's backbone learning rate, multi-GPU batches without
+  objects, soft one-to-one targets, EXIF-rotated photos and pose data with unlabelled people.
+- **[What each model family can do](#what-each-model-family-can-do)**, as a table the tests check.
+
+Full list: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## What's new in 1.3.2
 
@@ -427,7 +448,7 @@ checkpoints reach `lofop.mlops` and your callbacks like any other model's, and
 `stop_training()` stops it (rfdetr 1.6 or newer).
 
 The non-Apache rfdetr[plus] models (`rfdetr-atto`, `-femto`, `-pico`, `-xl`,
-`-2xl`) are refused by design, and so are two families offered up to 1.3.2: DEIMv2
+`-2xl`) are refused by design, and so are two families offered in 1.3.2: DEIMv2
 (`deim-*`; the DEIMv2 License allows non-commercial use only) and LF-BACKV3
 (`lf-backv3-*`, built on DINOv3 weights under Meta's DINOv3 License). Every model
 `LOFOP(...)` loads is Apache-2.0 or MIT (see [License](#license)). YOLOv9 is not offered:

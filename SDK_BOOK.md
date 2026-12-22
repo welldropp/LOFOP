@@ -2,7 +2,7 @@
 
 **A complete guide to the LOFOP Python SDK, from your first detection to extending the framework.**
 
-LOFOP 1.3.2 &middot; Python 3.10+ &middot; Apache-2.0
+LOFOP 1.4.0 &middot; Python 3.10+ &middot; Apache-2.0
 
 ---
 
@@ -94,7 +94,7 @@ keep working.
 Verify:
 
 ```bash
-lofop version      # 1.3.0
+lofop version      # 1.4.0
 lofop doctor       # environment + which ops backend is active
 ```
 
@@ -716,9 +716,9 @@ Platform Model License, not Apache-2.0. LOFOP refuses them with a `ModelError` t
 says why, *before* importing any model library, and refuses any RF-DETR class whose
 own configuration reports a licence other than Apache-2.0 or MIT (the two permissive
 licences in `lofop.zoo.PERMISSIVE_LICENSES`; `lofop.zoo.is_permissive_license()` checks a
-licence string). Two families offered up to 1.3.2 are refused the same way: DEIMv2
+licence string). Two families offered in 1.3.2 are refused the same way: DEIMv2
 (`deim-*`), whose own licence covers code, architecture and weights and allows
-non-commercial use only, and LF-BACKV3 (`lf-backv3-*`), built on weights under Meta's
+non-commercial use only (1.3.2 listed it as Apache-2.0, which was wrong), and LF-BACKV3 (`lf-backv3-*`), built on weights under Meta's
 DINOv3 License. LOFOP 1.3.2 still opens checkpoints trained with them. YOLOv9 is not offered at all: its
 original code and weights are GPL-3.0, and no MIT-licensed package with verifiable
 provenance exists. Every model `LOFOP(...)` loads is Apache-2.0 (or MIT, for TrOCR).

@@ -4,14 +4,19 @@ All notable changes to LOFOP are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.4.0] - not yet released
+
+### Licence correction for 1.3.2
+- **LOFOP 1.3.2 listed DEIMv2 (`deim-n`) as Apache-2.0. That was wrong.** The DEIMv2 License covers
+  its code, architecture and weights and allows **non-commercial use only**. Treat a
+  model you fine-tuned from `deim-n` the same way. Do not use either commercially without permission
+  from the DEIMv2 authors; `dfine-n` (Apache-2.0) is the closest replacement. No other release
+  offered DEIMv2, and LOFOP's own code never contained any of it.
 
 ### Removed
 - **LF-BACKV3** (`lf-backv3-t`, `lf-backv3-s`): its DINOv3 weights are under Meta's DINOv3
   License, not Apache-2.0 or MIT.
-- **DEIMv2** (`deim-n`): the DEIMv2 License covers its code, architecture and weights and
-  allows non-commercial use only. Earlier releases listed it as Apache-2.0, which was wrong;
-  check that licence if you use `deim-n`, or a model fine-tuned from it, commercially.
+- **DEIMv2** (`deim-n`), because of its licence (see above).
 - Both names now raise a `ModelError` that gives the reason and an alternative
   (`lofop.zoo.EXCLUDED_FAMILIES`). LOFOP 1.3.2 still opens checkpoints trained with them.
   Every model `LOFOP(...)` offers is now Apache-2.0 or MIT, checked by a test.

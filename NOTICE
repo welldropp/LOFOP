@@ -73,10 +73,16 @@ source code or weights from them are included in this repository:
 LOFOP refuses models under any other licence, so that everything LOFOP(...)
 loads is Apache-2.0 or MIT: the rfdetr[plus] models, DEIMv2 (DEIMv2 License,
 non-commercial use only) and models built on DINOv3 weights (Meta's DINOv3
-License). LOFOP 1.3.2 and earlier offered deim-n and the DINOv3-based
-LF-BACKV3 family; checkpoints trained from those stay under the DEIMv2 License
-and the DINOv3 License ("Built with DINOv3" attribution, Acceptable Use
-Policy) respectively. The native OCR models (lofop-ocr-n, lofop-ocr-s) implement
+License).
+
+LICENCE CORRECTION. LOFOP 1.3.2 offered DEIMv2 (deim-n) and listed it as
+Apache-2.0. That was wrong: the DEIMv2 License covers its code, architecture
+and weights and allows non-commercial use only. LOFOP 1.3.2 also offered the
+DINOv3-based LF-BACKV3 family. LOFOP 1.4.0 removes both. Checkpoints trained
+from them with LOFOP 1.3.2 stay under the DEIMv2 License and the DINOv3
+License ("Built with DINOv3" attribution, Acceptable Use Policy) respectively.
+
+The native OCR models (lofop-ocr-n, lofop-ocr-s) implement
 the published Differentiable Binarization text-detection method and CTC
 line recognition from their descriptions; the code is LOFOP's own.
 

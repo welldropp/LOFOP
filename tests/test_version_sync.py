@@ -35,3 +35,13 @@ def test_mismatch_is_reported(monkeypatch, capsys):
     monkeypatch.setattr(module, "_cpp_header_version", lambda: "0.0.0")
     assert module.main() == 1
     assert "cpp/include/lofop/lofop.hpp : 0.0.0" in capsys.readouterr().err
+
+
+def test_the_docs_describe_this_version():
+    """A version bump that forgets the changelog or the manuals is not ready to release."""
+    root = _SCRIPT.parent.parent
+    for name, line in (("CHANGELOG.md", f"## [{__version__}]"),
+                       ("README.md", f"## What's new in {__version__}"),
+                       ("SDK_BOOK.md", f"LOFOP {__version__} "),
+                       ("MANUAL.md", f"**Version:** {__version__}")):
+        assert line in (root / name).read_text(encoding="utf-8"), name
