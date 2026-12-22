@@ -1240,7 +1240,7 @@ det.train(data="coco", epochs=300, recipe="coco", lr=0.02,     # your lr wins
 
 | | CNN detectors (`lofop-*`, seg, pose) | Query detectors (`lf-detr-*`, `lofop-q-*`) |
 |---|---|---|
-| optimizer | SGD, Nesterov momentum 0.937, lr 0.01 (`finetune`: 0.002) | AdamW, lr 2e-4 (`finetune`: 1e-4), backbone at 0.1x |
+| optimizer | SGD, Nesterov momentum 0.937, lr 0.01 (`finetune`: 0.002) | AdamW, lr 2e-4 (`finetune`: 1e-4, backbone at 0.1x) |
 | weight decay | 5e-4, on convolution / linear weights only | 1e-4, on weights only |
 | gradient clipping | norm 10 | norm 0.1 |
 | warmup | 3 epochs (`finetune`: 1) | 2 epochs (`finetune`: 1) |
@@ -1268,8 +1268,9 @@ What each part does:
 - **Stochastic depth** randomly skips residual blocks of the backbone during training. It
   runs as forward hooks that are removed when training ends: it adds no parameters and
   changes nothing at inference, in checkpoints or in export.
-- **AdamW with a slower backbone and tight clipping** is the optimizer setting
-  transformer detectors need; SGD at 0.01 trains them poorly.
+- **AdamW with tight clipping** is the optimizer setting transformer detectors need; SGD
+  at 0.01 trains them poorly. `finetune` also slows the backbone to 0.1x, because it is
+  already trained; `coco` starts from random weights, so there it learns at the full rate.
 
 None of this changes the architecture, so latency is unchanged. Checkpoints record the
 recipe they were trained with (`extra.lofop.recipe`). The settings are a starting point,

@@ -268,7 +268,10 @@ class TestResolve:
         assert recipe.trainer["close_mosaic_epochs"] == 15
         if family == "query":
             assert recipe.trainer["optimizer"] == "AdamW"
-            assert recipe.trainer["backbone_lr_scale"] == 0.1
+            # "coco" starts from random weights: the backbone needs the full rate.
+            assert recipe.trainer["backbone_lr_scale"] == 1.0
+            finetune = resolve_recipe("finetune", model, epochs=300)
+            assert finetune.trainer["backbone_lr_scale"] == 0.1
             assert recipe.trainer["clip_grad_norm"] == 0.1
         else:
             assert recipe.trainer["nesterov"] and recipe.trainer["no_decay_norm_bias"]
@@ -303,6 +306,9 @@ class TestSdkRecipe:
         assert trainer.train_data.affine_scale == recipe.dataset["affine_scale"]
         if variant == "lf-detr-n":
             assert type(trainer.optimizer).__name__ == "AdamW"
+            backbone = {id(p) for p in detector.model.backbone.parameters()}
+            rates = {g["initial_lr"] for g in groups if id(g["params"][0]) in backbone}
+            assert rates == {0.005}                                   # not slowed down
         hooks = [h for m in detector.model.backbone.modules() for h in m._forward_hooks]
         assert not hooks                                              # drop path removed
         payload = torch.load(tmp_path / "ck" / "last.pt", weights_only=True)

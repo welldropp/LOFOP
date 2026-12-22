@@ -270,7 +270,7 @@ class Trainer:
             one-dimensional parameters (layer scales) from weight decay;
             decay then regularizes only convolution and linear weights.
         backbone_lr_scale: Learning-rate factor of the parameters under
-            ``model.backbone`` (DETR recipes train the backbone at 0.1x).
+            ``model.backbone`` (the DETR ``finetune`` recipe uses 0.1).
         clip_grad_norm: Maximum gradient norm per optimizer step (default
             10.0); ``None`` or 0 disables clipping.
 

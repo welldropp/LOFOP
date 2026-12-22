@@ -18,8 +18,8 @@ script itself; its numbers say nothing about real data.
 Variants: ``baseline`` (plain train(), flip only), ``baseline-strong``
 (plain train() with mosaic + colour), ``recipe`` (the full recipe) and
 ``no-<part>`` with ``<part>`` one of ``mosaic``, ``affine``, ``mixup``,
-``copy-paste``, ``drop-path``, ``nesterov``, ``norm-decay``,
-``backbone-lr``, ``clip``.
+``copy-paste``, ``drop-path``, ``nesterov``, ``norm-decay``, ``clip``.
+``slow-backbone`` trains the backbone at 0.1x the learning rate.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-#: What each ``no-<part>`` variant changes in the recipe.
+#: What each ``no-<part>`` (and ``slow-backbone``) variant changes in the recipe.
 REMOVALS = {
     "no-mosaic": {"mosaic_probability": 0.0},
     "no-affine": {"affine_scale": None},
@@ -44,7 +44,7 @@ REMOVALS = {
     "no-drop-path": {"drop_path": 0.0},
     "no-nesterov": {"nesterov": False, "momentum": 0.9},
     "no-norm-decay": {"no_decay_norm_bias": False},
-    "no-backbone-lr": {"backbone_lr_scale": 1.0},
+    "slow-backbone": {"backbone_lr_scale": 0.1},
     "no-clip": {"clip_grad_norm": None},
 }
 DEFAULT_VARIANTS = ["baseline", "baseline-strong", "recipe", "no-mosaic", "no-affine",

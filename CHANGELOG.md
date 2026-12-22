@@ -44,8 +44,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Training recipes.** `train(..., recipe="coco")` (from scratch, large data) or
   `recipe="finetune"` (from trained weights) applies tested settings per model family
   (`lofop.training.recipes`). CNN detectors get SGD with Nesterov momentum 0.937. Query
-  detectors (`lf-detr-*`, `lofop-q-*`) get AdamW at 2e-4 with the backbone at 0.1x and
-  gradient clipping at 0.1. Both get weight decay on convolution and linear weights only,
+  detectors (`lf-detr-*`, `lofop-q-*`) get AdamW at 2e-4 and gradient clipping at 0.1;
+  their backbone trains at the full rate with `"coco"` and at 0.1x with `"finetune"`. Both get weight decay on convolution and linear weights only,
   mosaic, random zoom and shift, mixup and stochastic depth scaled by model size,
   copy-paste for segmentation, and mosaic and mixup off for the final epochs. Keywords
   passed to `train()` still win; `recipe_options` replaces single values; checkpoints
