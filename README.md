@@ -5,13 +5,14 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 
-**LOFOP** is a modular, enterprise-grade computer vision framework built on PyTorch, with its own
-original detector: **LOFOP-Detect**. It is an independent design and implementation that follows
-modern computer-vision engineering practices while remaining self-contained.
+**LOFOP** is a modular computer vision framework built on PyTorch, with its own detector family,
+**LOFOP-Detect**: an independent implementation that combines published methods, which are
+[credited below](#published-methods).
 
 > **Status:** this is version **1.4.0**; [PyPI](https://pypi.org/project/lofop/) shows the latest
 > published release (`pip install lofop`).
-> Pretrained weights are in training and will appear on the Hugging Face Hub, no upgrade needed.
+> **There are no pretrained weights for the native models yet**, so `pretrained=True` does not work
+> for them and they have no COCO accuracy result: [details](#pretrained-weights).
 > Core engine, data subsystem (with visualization), three-tier native ops (Python /
 > C++ / optional CUDA), the LOFOP-Detect family (with an optional NMS-free decode by consistent
 > dual assignment, plus segmentation and pose variants), training engine (schedulers, early
@@ -155,16 +156,23 @@ only (no `train()` or `export()`).
   rather than returning no boxes.
 - The quality benchmark scores at the evaluation threshold again.
 - **Pretrained weights hub**: `LOFOP("lofop-n.pt")` / `.onnx` / `pretrained=True`
-  download from the Hugging Face Hub as weights are published (see below).
+  download from the Hugging Face Hub once weights are published. None are yet (see below).
 - Python 3.10-3.13 in CI. One version, `1.3.0`, across the package, the C++ SDK and the
   docs. Full list: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Pretrained weights
 
-Published weights live on the Hugging Face Hub in
-[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS). They are being
-trained now; LOFOP 1.3.0 already knows where to find them, so they work as soon as they are
-uploaded, with no new release:
+**`pretrained=True` does not work yet for the native models** (`lofop-*`, `lf-detr-*`,
+`lofop-ocr-*`). No native model has been trained on COCO, and the weights repository
+[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS) is empty. Today:
+
+| You want | Use |
+|---|---|
+| A detector that works out of the box | an adapter, whose authors publish COCO weights: `LOFOP("dfine-n")`, `LOFOP("rtdetr-r18")`, `LOFOP("rfdetr-nano")` |
+| A native model | `LOFOP("lofop-n")` builds it with **untrained** weights: train it on your data first |
+
+These calls raise a `LofopError` that says the file has not been uploaded. They will work, with no
+new release, once it is:
 
 ```python
 from lofop import LOFOP
@@ -175,9 +183,7 @@ model = LOFOP("lofop-n", pretrained=True)    # same as "lofop-n.pt"
 ```
 
 The file is taken from the local path if it exists, else the cache `~/.cache/lofop/weights/`,
-else downloaded from the hub with a SHA-256 check. Until a variant is uploaded, these calls
-raise a clear `LofopError`; `LOFOP("lofop-n")` always builds the architecture with untrained
-weights, ready to train. Settings: `LOFOP_HUB_URL` (a mirror), `LOFOP_HUB_REPO`,
+else downloaded from the hub with a SHA-256 check. Settings: `LOFOP_HUB_URL` (a mirror), `LOFOP_HUB_REPO`,
 `LOFOP_HUB_REVISION`, `LOFOP_WEIGHTS_DIR`, `HF_TOKEN`. Maintainers publish a trained
 checkpoint with `scripts/publish_weights.py` ([SDK Book, chapter 5](SDK_BOOK.md#5-choosing-a-model)).
 
@@ -236,7 +242,8 @@ input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `
 two head branches (consistent dual assignment) and deploy one of them, so the branch that is
 not decoded is counted in neither. The two have the same size. Every other LOFOP variant
 still loads by name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is
-`pending` until COCO pretraining completes and the weights are published.
+`pending`: no native
+model has been trained on COCO yet.
 
 Published figures, quoted from the authors (not re-measured by LOFOP):
 
@@ -299,7 +306,7 @@ with small random models (`tests/models/test_capabilities.py`, `test_pipelines.p
 - **Dataset hub** — `coco`, `coco128`, `voc` and `objects365` by name: resumable HTTP
   downloads, safe archive extraction, conversion to COCO JSON, and `data="coco128"` anywhere
   a dataset is read. Register your own with a YAML file. Torch-free.
-- **LOFOP-Detect** — an original anchor-free detector (RidgeNet backbone, DeltaFusion neck with
+- **LOFOP-Detect** — an anchor-free detector (RidgeNet backbone, DeltaFusion neck with
   attention only on the cheap stride-32 level, ApexHead with an IoU-quality branch, task-aligned
   label assignment). Phase 1 variants: `lofop-n` 1.8M and `lofop-s` 5.1M params at inference
   (RidgeNetV2, DeltaFusionV2, CIoU + DFL). Opt-in v2.1 variants (`lofop-n-v21`,
@@ -323,7 +330,7 @@ with small random models (`tests/models/test_capabilities.py`, `test_pipelines.p
 - **Contrastive denoising** — LF-DETR trains with positive and negative
   noised copies of the ground truth behind an attention mask (`denoising_queries` in the
   head config). Training-only: inference and exports are unchanged.
-- **Tracking** — `Detector.track(frames)` assigns persistent identities using an original
+- **Tracking** — `Detector.track(frames)` assigns persistent identities using a
   constant-velocity Kalman filter over `[cx, cy, w, h]` and IoU association running on
   LOFOP's native kernel. Confidence-tiered: low-confidence detections sustain tracks
   through occlusion but never create them. Opt-in: `pip install "lofop[tracking]"`.
@@ -340,7 +347,7 @@ with small random models (`tests/models/test_capabilities.py`, `test_pipelines.p
 - **Training** — AMP, EMA weights, config-driven LR schedulers (`warmup_cosine`,
   `warmup_linear`, `constant`, `step`), early stopping, an optional TensorBoard hook,
   gradient clipping, atomic checkpointing with resume, an opt-in strong-augmentation recipe
-  (2x2 mosaic + color jitter, original tensor-native ops), and a COCO-protocol evaluator
+  (2x2 mosaic + color jitter, tensor-native ops), and a COCO-protocol evaluator
   (mAP@50, mAP@50:95, precision, recall, F1, per-class precision/recall, confusion matrix),
   with an official COCO mode (`protocol="coco"`, pycocotools).
 - **Three-tier native ops** — IoU, class-aware NMS, Soft-NMS, and dense decode with a
@@ -745,10 +752,29 @@ detectors. The other variants (`-m`, `-ex`, `lofop-mb-*`, `lofop-q-*`, `lf-detr-
 `-seg` / `-pose` siblings) keep working but wait for Phase 2.
 
 Then, ordered by expected return: pretrained checkpoints for LOFOP and LF-DETR on
-[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS) (COCO training in
-progress; 1.3.0 downloads them by name once uploaded), mask/keypoint evaluation metrics, C++ SDK decoding of masks and
+[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS) (COCO training has
+not started; the names download once the files are uploaded), keypoint evaluation metrics (OKS), C++ SDK decoding of masks and
 keypoints, then REST serving. The full
 subsystem map with per-phase status lives in [`docs/architecture.md`](docs/architecture.md).
+
+## Published methods
+
+The native models combine published methods, implemented here from their papers; no code is copied.
+The names LOFOP gives its parts (RidgeNet, DeltaFusion, ApexHead, ...) are names for these
+combinations. Please cite the original papers when you build on them.
+
+| Method | Paper | Where LOFOP uses it |
+|---|---|---|
+| Consistent dual assignment (YOLOv10) | Wang et al., *YOLOv10: Real-Time End-to-End Object Detection*, NeurIPS 2024 | the one-to-one branch of ApexHead, for detection without NMS |
+| Task-aligned assignment (TOOD) | Feng et al., *TOOD: Task-aligned One-stage Object Detection*, ICCV 2021 | `TaskAlignedAssigner` and `OneToOneAssigner` |
+| BiFPN | Tan et al., *EfficientDet: Scalable and Efficient Object Detection*, CVPR 2020 | weighted fusion in DeltaFusionV2 |
+| RepVGG | Ding et al., *RepVGG: Making VGG-style ConvNets Great Again*, CVPR 2021 | `RepConv`, merged into one convolution by `fuse()` |
+| ConvNeXt | Liu et al., *A ConvNet for the 2020s*, CVPR 2022 | `NeXtBlock` and the patchify stem of RidgeNetV2 |
+| Generalized Focal Loss (DFL, QFL) | Li et al., *Generalized Focal Loss: Learning Qualified and Distributed Bounding Boxes for Dense Object Detection*, NeurIPS 2020 | box distances as distributions; the loss for soft targets |
+| CIoU | Zheng et al., *Distance-IoU Loss: Faster and Better Learning for Bounding Box Regression*, AAAI 2020 | the box loss |
+
+The [design document](docs/lofop-detect.md#8-published-methods) lists the other published ideas the
+models use.
 
 ## Authors
 

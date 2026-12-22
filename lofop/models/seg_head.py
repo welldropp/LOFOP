@@ -1,7 +1,7 @@
 """StencilHead: prototype-based instance segmentation branch.
 
-LOFOP's original mask design: a small tower on the finest pyramid level (P3)
-produces a shared bank of prototype masks at stride 4, and a per-location
+LOFOP's mask branch follows the prototype idea of YOLACT: a small tower on the finest
+pyramid level (P3) produces a shared bank of prototype masks at stride 4, and a per-location
 coefficient tower on every pyramid level predicts how to linearly combine
 them. A detection's mask is ``sigmoid(coefficients . prototypes)`` cropped to
 its box -- one prototype bank per image, so mask cost grows with detections,

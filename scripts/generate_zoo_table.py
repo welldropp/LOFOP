@@ -13,7 +13,7 @@ its config; ``Params(M)`` counts every parameter and ``FLOPs(G)`` is
 linear layers and attention) for one image at the model's input size, run through the same
 ``predict`` path :meth:`lofop.Detector.summary` uses. OCR rows add one text
 line at the recognizer's widest input. ``AP^val`` / ``AP_50^val`` read
-``pending`` until the COCO pretraining runs finish and their weights are
+``pending`` until the COCO training runs are done and their weights are
 published; nothing in this table is estimated.
 
 **Adapter rows quote the authors.** The accuracy, parameter and FLOP figures
@@ -165,7 +165,8 @@ MACs of convolutions, linear layers and attention for one image at the listed in
 input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` (with their
 seg / pose variants) and `lofop-mb-n/s` train two head branches (consistent dual assignment)
 and deploy one of them, so the branch that is not decoded is counted in neither. The two have
-the same size. AP is `pending` until COCO pretraining completes and the weights are published."""
+the same size. AP is `pending`: no native
+model has been trained on COCO yet."""
 
 CORE_NOTE = """\
 Native rows: the Phase 1 core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`)
@@ -176,7 +177,8 @@ input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `
 two head branches (consistent dual assignment) and deploy one of them, so the branch that is
 not decoded is counted in neither. The two have the same size. Every other LOFOP variant
 still loads by name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is
-`pending` until COCO pretraining completes and the weights are published."""
+`pending`: no native
+model has been trained on COCO yet."""
 
 
 def _fmt(value: float, digits: int = 2) -> str:

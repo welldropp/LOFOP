@@ -1,6 +1,7 @@
 """The packaged version must match the runtime version, and both the module."""
 
 import importlib.util
+import json
 from pathlib import Path
 
 from lofop.version import __version__
@@ -45,3 +46,17 @@ def test_the_docs_describe_this_version():
                        ("SDK_BOOK.md", f"LOFOP {__version__} "),
                        ("MANUAL.md", f"**Version:** {__version__}")):
         assert line in (root / name).read_text(encoding="utf-8"), name
+
+
+def test_the_methods_and_the_missing_weights_are_stated():
+    """The credits and the pretrained-weights notice must survive a rewrite of the docs."""
+    root = _SCRIPT.parent.parent
+    papers = ("YOLOv10: Real-Time End-to-End", "TOOD: Task-aligned", "EfficientDet: Scalable",
+              "RepVGG: Making VGG-style", "A ConvNet for the 2020s", "Generalized Focal Loss:",
+              "Distance-IoU Loss:")
+    for name in ("NOTICE", "README.md", "docs/lofop-detect.md"):
+        text = " ".join((root / name).read_text(encoding="utf-8").split())
+        assert [paper for paper in papers if paper not in text] == [], name
+    published = json.loads((root / "lofop/configs/weights.json").read_text(encoding="utf-8"))
+    if not published.get("sha256"):
+        assert "`pretrained=True` does not work yet" in (root / "README.md").read_text("utf-8")

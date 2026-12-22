@@ -1,8 +1,9 @@
 # LOFOP-Detect: Design Document
 
 LOFOP-Detect is the flagship detector of the LOFOP framework. This document records every
-architectural decision with its trade-offs. It is an original design; the sections below explain
-each component on its own terms.
+architectural decision with its trade-offs. It is an independent implementation that combines
+published methods; the sections below explain each component on its own terms, and
+[section 8](#8-published-methods) credits the papers behind them.
 
 ## 1. Design principles
 
@@ -491,3 +492,28 @@ claims are made -- the protocol is documented so results are reproducible, not a
 Ordered by expected return: a COCO-scale measurement of the NMS-free one-to-one branch against
 the one-to-many branch with NMS (section 2.7), denoising-style auxiliary supervision adapted to dense heads, backbone pretraining, quality-aware
 NMS (Soft-NMS variant in the C++ kernel), INT8-calibration-friendly activation clipping.
+
+## 8. Published methods
+
+What LOFOP adds is the combination, the implementation and the measurements in this document. The
+methods come from these papers:
+
+| Method | Paper | Section |
+|---|---|---|
+| Consistent dual assignment | Wang et al., *YOLOv10: Real-Time End-to-End Object Detection*, NeurIPS 2024 | 2.7 |
+| Task-aligned assignment | Feng et al., *TOOD: Task-aligned One-stage Object Detection*, ICCV 2021 | 2.4, 2.7 |
+| BiFPN weighted fusion | Tan et al., *EfficientDet: Scalable and Efficient Object Detection*, CVPR 2020 | 2.6 |
+| Structural re-parameterisation | Ding et al., *RepVGG: Making VGG-style ConvNets Great Again*, CVPR 2021 | 2.6 |
+| ConvNeXt block, patchify stem | Liu et al., *A ConvNet for the 2020s*, CVPR 2022 | 2.6 |
+| Distribution and Quality Focal Loss | Li et al., *Generalized Focal Loss: Learning Qualified and Distributed Bounding Boxes for Dense Object Detection*, NeurIPS 2020 | 2.6, 2.7 |
+| CIoU loss | Zheng et al., *Distance-IoU Loss: Faster and Better Learning for Bounding Box Regression*, AAAI 2020 | 2.6 |
+
+Other published ideas the native models use: focal loss (Lin et al., 2017) and GIoU (Rezatofighi et
+al., 2019); dynamic top-k assignment as in SimOTA (YOLOX, Ge et al., 2021); Fused-MBConv
+(EfficientNetV2, Tan and Le, 2021); channel-split shuffle units (ShuffleNet V2, Ma et al., 2018);
+inverted residuals with hard-swish (MobileNetV3, Howard et al., 2019); prototype masks (YOLACT, Bolya
+et al., 2019); mosaic augmentation (YOLOv4, Bochkovskiy et al., 2020). LF-DETR builds on set
+prediction (DETR, Carion et al., 2020), contrastive denoising and query selection (DINO, Zhang et al.,
+2023) and attention on the coarsest level only (RT-DETR, Zhao et al., 2024). `lofop-ocr` uses
+Differentiable Binarization (Liao et al., 2020) and CTC (Graves et al., 2006). The tracker's second
+matching pass over low-confidence boxes follows ByteTrack (Zhang et al., 2022).

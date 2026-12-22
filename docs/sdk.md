@@ -52,7 +52,7 @@ Detector(
     class_names=None,         # optional label names, len == num_classes
     image_size=640,           # inference resolution
     device=None,              # "cpu" / "cuda"; auto-selects CUDA when available
-    pretrained=False,         # True: published hub weights for the variant
+    pretrained=False,         # True: published hub weights (native models: none yet)
 )
 ```
 
@@ -61,7 +61,7 @@ Detector(
 | Form | Example | Use when |
 |---|---|---|
 | Variant name | `"lofop-ex"` or just `"ex"` | you want a standard size |
-| Hub weights | `"lofop-n.pt"`, `"lofop-n.onnx"` | you want published pretrained weights |
+| Hub weights | `"lofop-n.pt"`, `"lofop-n.onnx"` | you want published pretrained weights (none are uploaded yet) |
 | Config YAML path | `"my_model.yaml"` | you keep custom model configs |
 | Config / dict | `Detector({"model": {...}})` | programmatic model specs |
 | Built module | `Detector(my_lofop_detect)` | you assembled the model yourself |

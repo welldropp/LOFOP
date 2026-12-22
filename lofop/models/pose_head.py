@@ -1,6 +1,6 @@
 """VertexHead: dense keypoint (pose) branch.
 
-LOFOP's original pose design follows the same anchor-free philosophy as
+LOFOP's pose branch follows the same anchor-free philosophy as
 ApexHead: every pyramid location regresses, for each keypoint, an (x, y)
 offset from the location center in stride units plus a visibility logit. A
 detection's skeleton is read off at its winning location -- no heatmaps, no

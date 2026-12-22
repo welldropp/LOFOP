@@ -196,7 +196,7 @@ Detector(
     device=None,                # "cpu" / "cuda"; auto-selects CUDA when available
     num_keypoints=None,         # pose variants only
     nms_mode=None,              # "greedy" (default) | "one_to_one" | "soft" | "free"; CNN variants
-    pretrained=False,           # True: download the variant's published weights
+    pretrained=False,           # True: download published weights (native models: none yet)
 )
 ```
 
@@ -597,7 +597,11 @@ print(det.num_parameters)     # 2226912: 2219136 exported plus 7776 training-onl
 
 ### Pretrained weights from the hub
 
-Published weights live in the Hugging Face Hub repository
+> **Not available yet.** No native model has been trained on COCO and the repository is empty, so
+> every call below raises a `LofopError` today. The adapters (`dfine-*`, `rtdetr-*`, `rfdetr-*`)
+> do load their authors' published weights.
+
+Native weights will live in the Hugging Face Hub repository
 [`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS), one
 `<variant>.pt` and one `<variant>.onnx` per variant. Name the file and LOFOP finds it:
 
@@ -869,7 +873,8 @@ MACs of convolutions, linear layers and attention for one image at the listed in
 input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` (with their
 seg / pose variants) and `lofop-mb-n/s` train two head branches (consistent dual assignment)
 and deploy one of them, so the branch that is not decoded is counted in neither. The two have
-the same size. AP is `pending` until COCO pretraining completes and the weights are published.
+the same size. AP is `pending`: no native
+model has been trained on COCO yet.
 
 Published figures, quoted from the authors (not re-measured by LOFOP):
 

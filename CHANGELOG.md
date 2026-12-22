@@ -46,6 +46,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An exported NMS-free pose model needs this version of `lofop.runtime`; older versions
   return its boxes without keypoints.
 
+- **The documentation says plainly that `pretrained=True` does not work yet for the native models**:
+  none has been trained on COCO and the weights repository is empty.
+- **The published methods behind the native models are credited** in the README, `NOTICE` and the
+  design document: YOLOv10, TOOD, BiFPN, RepVGG, ConvNeXt, Generalized Focal Loss, CIoU and others.
+
 ### Fixed
 - **PyTorch 2.16 removed TorchScript** (`torch.jit.trace`, `save`, `load`), so the TorchScript export
   and RF-DETR's OpenVINO export failed with it. `format="torchscript"` keeps working up to PyTorch 2.15;
