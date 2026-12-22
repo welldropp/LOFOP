@@ -1,4 +1,4 @@
-"""NMS-free CNN detectors: consistent dual assignment in ApexHead.
+"""NMS-free CNN models: consistent dual assignment in ApexHead.
 
 Covers the one-to-one branch (built, run, supervised), the one-to-one
 assigner, the zero-NMS top-k decode, the greedy fallback, the exported
@@ -33,6 +33,8 @@ from lofop.models import (  # noqa: E402
 from lofop.models.losses import pairwise_iou  # noqa: E402
 
 NMS_FREE_VARIANTS = ["lofop-n", "lofop-s", "lofop-m", "lofop-ex", "lofop-mb-n", "lofop-mb-s"]
+TASK_VARIANTS = ["lofop-seg", "lofop-s-seg", "lofop-ex-seg",
+                 "lofop-pos", "lofop-s-pose", "lofop-ex-pose"]
 SIZE = 64
 
 
@@ -69,8 +71,15 @@ def test_cnn_detect_variants_are_nms_free_by_default(name):
     assert isinstance(model.one_to_one_assigner, OneToOneAssigner)
 
 
-@pytest.mark.parametrize("name", ["lofop-seg", "lofop-pos", "lofop-ex-seg", "lofop-n-v1",
-                                  "lofop-s-v1"])
+@pytest.mark.parametrize("name", TASK_VARIANTS)
+def test_segmentation_and_pose_are_nms_free_by_default(name):
+    model = Detector(name, num_classes=3, device="cpu").model
+    assert model.head.nms_free and model.nms_mode == "one_to_one"
+    assert (model.mask_head if "seg" in name else model.keypoint_head).one_to_one
+
+
+@pytest.mark.parametrize("name", ["lofop-n-v1", "lofop-s-v1", "lofop-n-seg-v1",
+                                  "lofop-n-pose-v1"])
 def test_other_cnn_variants_keep_the_single_branch_head(name):
     model = Detector(name, num_classes=3, device="cpu").model
     assert not model.head.nms_free and not hasattr(model.head, "one_to_one")
@@ -381,14 +390,73 @@ def test_nms_mode_validation():
                     one_to_one_assigner=OneToOneAssigner())
 
 
-@pytest.mark.parametrize("variant", ["n-seg", "n-pose"])
-def test_segmentation_and_pose_refuse_an_nms_free_head(variant):
+@pytest.mark.parametrize("variant, head", [("n-seg", "mask_head"), ("n-pose", "keypoint_head")])
+def test_an_nms_free_task_model_needs_its_one_to_one_tower(variant, head):
     from lofop.sdk import _resolve_model_spec
 
     cfg = _resolve_model_spec(variant)
-    cfg.model.head.nms_free = True
+    cfg.model[head].one_to_one = False
     with pytest.raises(LofopError, match="nms_free: false"):
         Detector(cfg, num_classes=3, device="cpu")
+
+
+def pose_targets():
+    keypoints = torch.tensor([[[40., 40., 2.], [60., 50., 2.], [50., 80., 0.]],
+                              [[90., 90., 2.], [100., 95., 1.], [110., 118., 2.]]])
+    return [{"boxes": torch.tensor([[20., 20., 80., 90.], [80., 80., 124., 124.]]),
+             "labels": torch.tensor([0, 1]), "keypoints": keypoints}]
+
+
+@pytest.mark.parametrize("training", [True, False])
+def test_pose_trains_both_keypoint_towers(training):
+    torch.manual_seed(0)
+    model = Detector("lofop-pos", num_classes=2, num_keypoints=3, device="cpu").model
+    model.train(training)
+    losses = model.compute_losses(torch.rand(1, 3, 128, 128), pose_targets())
+    assert {"kpt", "o2o_kpt", "o2o_cls"} <= set(losses)
+    parts = [v for k, v in losses.items() if k != "total"]
+    torch.testing.assert_close(losses["total"], sum(parts))
+    losses["total"].backward()
+    for branch in ("one_to_many", "one_to_one"):
+        assert all(grad_sum(m) > 0 for m in model.keypoint_head.branch_modules(branch))
+
+
+def test_the_one_to_one_keypoint_loss_leaves_the_backbone_alone():
+    torch.manual_seed(0)
+    model = Detector("lofop-pos", num_classes=2, num_keypoints=3, device="cpu").model.train()
+    model.compute_losses(torch.rand(1, 3, 128, 128), pose_targets())["o2o_kpt"].backward()
+    assert grad_sum(model.backbone) == grad_sum(model.neck) == 0
+    assert grad_sum(model.keypoint_head.o2o_offset_pred) > 0
+
+
+def test_pose_predicts_from_the_tower_its_mode_decodes():
+    torch.manual_seed(0)
+    model = Detector("lofop-pos", num_classes=2, num_keypoints=3, device="cpu").model.eval()
+    model.score_threshold, model.max_detections = 0.0, 5
+    x = torch.rand(1, 3, 128, 128)
+    before = model.predict(x)[0]["keypoints"]
+    assert before.shape == (5, 3, 3)
+    with torch.no_grad():
+        model.keypoint_head.offset_pred.bias.add_(3.0)       # unused when NMS-free
+    torch.testing.assert_close(model.predict(x)[0]["keypoints"], before)
+    with torch.no_grad():
+        model.keypoint_head.o2o_offset_pred.bias.add_(3.0)
+    assert not torch.allclose(model.predict(x)[0]["keypoints"], before)
+    used = {id(p) for p in model.inference_parameters()}
+    assert not used & {id(p) for p in model.keypoint_head.tower.parameters()}
+
+
+@pytest.mark.parametrize("name, tower", [("lofop-seg", "mask_head"),
+                                         ("lofop-pos", "keypoint_head")])
+def test_old_task_weights_load_and_decode_with_nms(name, tower, tmp_path, caplog):
+    """A bare state_dict from before seg / pose had the one-to-one branch."""
+    model = Detector(name, num_classes=2, device="cpu").model
+    old = {k: v for k, v in model.state_dict().items()
+           if not k.startswith(("head.one_to_one.", f"{tower}.o2o_"))}
+    torch.save(old, tmp_path / "old.pt")
+    loaded = Detector(name, num_classes=2, checkpoint=tmp_path / "old.pt", device="cpu")
+    assert loaded.model.nms_mode == "greedy"
+    loaded.predict(Image.new("RGB", (64, 64)))
 
 
 # -- export -----------------------------------------------------------------------------

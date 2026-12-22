@@ -5,7 +5,7 @@ inference interface either way:
 
 * a variant name (``"lofop-s"``), a config YAML, a ``.pt`` checkpoint or a
   built model module opens it in **PyTorch** (:class:`lofop.Detector`; the
-  RT-DETR / RF-DETR / D-FINE / DEIMv2 and OCR names open their own PyTorch
+  RT-DETR / RF-DETR / D-FINE and OCR names open their own PyTorch
   adapters) -- train, evaluate, export, predict, track, and move or speed it
   up with ``.to(device)``, ``.cuda()``, ``.cpu()``, ``.half()``, ``.float()``,
   ``.compile()`` and ``.eval()``. This is the default path;
@@ -445,7 +445,7 @@ class LOFOP:
         raise LofopError(
             f"compile() is not offered for {type(self).__name__}: it compiles the "
             "PyTorch detection models (LOFOP-Detect with its segmentation and pose "
-            "variants, LF-DETR, RT-DETR, D-FINE, DEIMv2); an exported model is "
+            "variants, LF-DETR, RT-DETR, D-FINE); an exported model is "
             "optimized by its runtime (ONNX Runtime graph optimizations, TensorRT)"
         )
 

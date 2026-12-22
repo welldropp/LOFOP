@@ -286,7 +286,7 @@ back as float32. A few things to know:
 An exported model (`LOFOP("model.onnx")`) has its device and precision fixed when it is
 opened or exported, so these methods raise a `LofopError` that says what to do instead:
 `LOFOP("model.onnx", device="cuda")`, or export with `half=True`. RT-DETR supports all of
-them, and `compile()` (D-FINE and DEIMv2 too: prediction runs the compiled model,
+them, and `compile()` (D-FINE too: prediction runs the compiled model,
 training and export the ordinary one). RF-DETR supports `to` / `cuda` / `cpu` / `eval`,
 but `rfdetr` manages its own precision and inference, so its `half()` points you to
 `export(half=True)` and its `compile()` raises.
@@ -437,15 +437,16 @@ det.model.nms_free                     # False now: NMS on the one-to-many branc
 
 | Mode | Behaviour | Use when |
 |---|---|---|
-| `one_to_one` *(default of the six variants above)* | top-k of the one-to-one branch; no NMS | general use, exports with no NMS step |
-| `greedy` *(default of seg / pose / `-v1`)* | classic class-aware NMS on the one-to-many branch | the fallback; a short training run |
+| `one_to_one` *(default; also seg / pose)* | top-k of the one-to-one branch; no NMS | general use, exports with no NMS step |
+| `greedy` *(default of `-v1`)* | classic class-aware NMS on the one-to-many branch | the fallback; a short training run |
 | `soft` | decays overlapping scores instead of dropping them | crowded scenes, touching objects |
 | `free` | keeps only 3&times;3 local score peaks; no suppression loop | latency matters |
 
 Measured on `n` at 640px with 8,400 candidates: greedy 52.4 ms, soft 53.5 ms, free
 49.2 ms per image on CPU; `one_to_one` skips the suppression step entirely.
-Segmentation, pose and the `-v1` models keep the single-branch head and NMS
-(`one_to_one` raises for them); `lf-detr-seg` is the NMS-free segmentation family.
+Segmentation and pose models work the same way: their mask or keypoint head has a second
+tower for the one-to-one branch. The `-v1` models keep the single-branch head and NMS
+(`one_to_one` raises for them).
 
 `nms_mode` does not apply to LF-DETR and the query variants of chapter 11 &mdash; they
 never run suppression at all &mdash; and passing it raises a clear error.
@@ -527,9 +528,8 @@ characters as they are, and `plot()` writes each string in place of the class na
 ## 5. Choosing a model
 
 Two native families, LOFOP (CNN, dense heads) and LF-DETR (transformer), all pure
-configuration. The six LOFOP detectors and LF-DETR are **NMS-free**; segmentation and pose
-use NMS. Measured parameter counts at 80 classes (the parameters inference uses; the
-NMS-free CNN detectors train a second head branch, chapter 7):
+configuration. All of them are **NMS-free** except the `-v1` models. Measured parameter counts at 80 classes (the parameters inference uses; the
+NMS-free CNN models train a second head branch, chapter 7):
 
 | Name | Class | Params | Task | Notes |
 |---|---|---:|---|---|
@@ -539,12 +539,12 @@ NMS-free CNN detectors train a second head branch, chapter 7):
 | `lofop-s` | LofopDetect | 5.12M | detection | **NMS-free**, reference variant, the default |
 | `lofop-m` | LofopDetect | 11.00M | detection | **NMS-free**, balanced GPU variant |
 | `lofop-ex` | LofopDetect | 21.69M | detection | **NMS-free**, highest accuracy |
-| `lofop-seg` | LofopSegment | 1.94M | + masks | prototype mask branch |
-| `lofop-s-seg` | LofopSegment | 5.47M | + masks | |
-| `lofop-ex-seg` | LofopSegment | 22.64M | + masks | |
-| `lofop-pos` / `lofop-pose` | LofopPose | 1.89M | + keypoints | 17 keypoints by default |
-| `lofop-s-pose` | LofopPose | 5.33M | + keypoints | |
-| `lofop-ex-pose` | LofopPose | 22.22M | + keypoints | |
+| `lofop-seg` | LofopSegment | 1.94M | + masks | **NMS-free**, prototype mask branch |
+| `lofop-s-seg` | LofopSegment | 5.47M | + masks | **NMS-free** |
+| `lofop-ex-seg` | LofopSegment | 22.64M | + masks | **NMS-free** |
+| `lofop-pos` / `lofop-pose` | LofopPose | 1.89M | + keypoints | **NMS-free**, 17 keypoints by default |
+| `lofop-s-pose` | LofopPose | 5.33M | + keypoints | **NMS-free** |
+| `lofop-ex-pose` | LofopPose | 22.22M | + keypoints | **NMS-free** |
 | `lf-detr-n` | LFDETR | 2.22M | detection | **NMS-free** transformer, chapter 11 |
 | `lf-detr-s` | LFDETR | 6.16M | detection | **NMS-free** transformer |
 | `lf-detr-ex` | LFDETR | 23.86M | detection | **NMS-free**, attention at strides 16 and 32 |
@@ -554,8 +554,6 @@ NMS-free CNN detectors train a second head branch, chapter 7):
 | `lf-detr-seg` | LofopDETRSegment | 2.40M | + masks | **NMS-free** masks, chapter 11 |
 | `lf-detr-s-seg` | LofopDETRSegment | 6.48M | + masks | **NMS-free** masks |
 | `lf-detr-ex-seg` | LofopDETRSegment | 25.13M | + masks | **NMS-free** masks |
-| `lf-backv3-t` | LofopDetect | 30.20M | detection | **NMS-free**, DINOv3 ConvNeXt-Tiny backbone; Built with DINOv3 |
-| `lf-backv3-s` | LofopDetect | 23.95M | detection | **NMS-free**, DINOv3 ViT-S/16 backbone; Built with DINOv3 |
 
 Counts are the inference graph. LF-DETR and the `lofop-q-*` slate heads also train a few
 thousand denoising weights (7,776 for `lf-detr-n`, chapter 11), which `num_parameters`
@@ -581,15 +579,12 @@ and pose branches add roughly 5&ndash;11% parameters and almost no latency.
 
 **How to choose.** Start at `lofop-s`. Move to `lofop-n` or `lofop-mb-n` if CPU or NPU
 latency binds; move to `lofop-m` or `lofop-ex` if you have GPU budget and accuracy matters
-more than speed. Pick `-seg` or `-pos` when you need masks or keypoints, and
-`lf-detr-seg` when you want masks without NMS. Pick `lf-detr-*`
-when you want a transformer detector whose output needs no NMS at all &mdash; crowded
-scenes, a post-processing budget that must not depend on scene density, or a C++ /
-edge deployment that should not carry an NMS step &mdash; and budget more training
+more than speed. Pick `-seg` or `-pos` when you need masks or keypoints. Pick `lf-detr-*` (`lf-detr-seg` for masks)
+when you want a transformer detector trained on set prediction, and budget more training
 epochs, because set-prediction models converge more slowly. On CPU, LF-DETR costs about
-twice the latency of the dense model of similar size. Pick `lf-backv3-t` / `lf-backv3-s`
-when you have little labelled data and want a strong pretrained backbone (mind the DINOv3
-licence below), and `grounding-dino-tiny` when the classes are only known as words.
+twice the latency of the dense model of similar size. Pick a pretrained
+adapter (`rfdetr-*`, `rtdetr-*`, `dfine-*`) when you have little labelled data, and
+`grounding-dino-tiny` when the classes are only known as words.
 
 ```python
 det = Detector("lf-detr-n", num_classes=80)
@@ -653,9 +648,9 @@ with `huggingface_hub.HfApi` (`pip install huggingface_hub`; token from `--token
 `lofop/configs/weights.json`, so the next release pins them. `--unfused` publishes a `.pt`
 that can be fine-tuned; `--no-upload` stops after the checks.
 
-### Third-party DETR models: RT-DETR, RF-DETR, D-FINE, DEIMv2
+### Third-party DETR models: RT-DETR, RF-DETR, D-FINE
 
-`LOFOP(...)` also drives four Apache-2.0 transformer families through their own
+`LOFOP(...)` also drives three Apache-2.0 transformer families through their own
 libraries, behind the same `train` / `evaluate` / `predict` / `track` / `export`
 interface and the same `Results`:
 
@@ -665,7 +660,6 @@ interface and the same `Results`:
 | RF-DETR | `rfdetr-nano`, `rfdetr-small`, `rfdetr-medium`, `rfdetr-large` | `rfdetr` | Roboflow's release |
 | RF-DETR seg | `rfdetr-seg-nano`, `-small`, `-medium`, `-large`, `-xlarge`, `-2xlarge` | `rfdetr` | Roboflow's release |
 | D-FINE | `dfine-n`, `dfine-s`, `dfine-m`, `dfine-l`, `dfine-x` | `transformers` | Hugging Face Hub (`ustc-community/dfine-*-coco`) |
-| DEIMv2 | `deim-n` (HGNetv2 backbone) | `transformers` | Hugging Face Hub (`Intellindust/...`) |
 
 ```python
 model = LOFOP("rtdetr-l")                    # COCO-pretrained, downloaded on first use
@@ -694,7 +688,7 @@ model.export(format="torchscript")      # or onnx, tensorrt, openvino, litert
 LOFOP("dfine-s", weights="runs/detr/<run>/best")                  # reload the fine-tuned model
 ```
 
-D-FINE and DEIMv2 share RT-DETR's code path (`DFINEModel`, `DEIMModel`): the same
+D-FINE shares RT-DETR's code path (`DFINEModel`): the same
 training loop, class-head retargeting that keeps the rows of classes the model already
 knew, and an ONNX export that runs torch-free. RF-DETR trains with rfdetr's own trainer
 (`pip install "lofop[detr-train]"`); its ONNX, TensorRT, OpenVINO and LiteRT exports use
@@ -707,72 +701,18 @@ Platform Model License, not Apache-2.0. LOFOP refuses them with a `ModelError` t
 says why, *before* importing any model library, and refuses any RF-DETR class whose
 own configuration reports a licence other than Apache-2.0 or MIT (the two permissive
 licences in `lofop.zoo.PERMISSIVE_LICENSES`; `lofop.zoo.is_permissive_license()` checks a
-licence string). The DEIMv2 sizes built on
-DINOv3-derived backbones (`deim-s`, `deim-m`, `deim-l`, `deim-x`) are refused the same
-way: those weights fall under Meta's DINOv3 License. YOLOv9 is not offered at all: its
+licence string). Two families offered up to 1.3.2 are refused the same way: DEIMv2
+(`deim-*`), whose own licence covers code, architecture and weights and allows
+non-commercial use only, and LF-BACKV3 (`lf-backv3-*`), built on weights under Meta's
+DINOv3 License. LOFOP 1.3.2 still opens checkpoints trained with them. YOLOv9 is not offered at all: its
 original code and weights are GPL-3.0, and no MIT-licensed package with verifiable
-provenance exists. Every third-party detector `LOFOP(...)` loads stays Apache-2.0 (or
-MIT, for TrOCR). The one non-Apache option is opt-in and named for it: LOFOP's own
-LF-BACKV3 family, whose DINOv3 weights are under Meta's DINOv3 License (next section).
+provenance exists. Every model `LOFOP(...)` loads is Apache-2.0 (or MIT, for TrOCR).
 
 ```python
 >>> LOFOP("rfdetr-xl")
 ModelError: 'rfdetr-xl' is an rfdetr[plus] model, distributed under Roboflow's Platform
 Model License rather than Apache-2.0. LOFOP excludes it so that everything LOFOP(...)
 loads stays Apache-2.0 and safe for commercial use
-```
-
-### Foundation backbones: LF-BACKV3
-
-LF-BACKV3 puts Meta's DINOv3 self-supervised backbones under LOFOP's own neck and head:
-
-| Name | Backbone | Pyramid (C3 / C4 / C5) | Notes |
-|---|---|---|---|
-| `lf-backv3-t` | DINOv3 ConvNeXt-Tiny | stages 2/3/4: 192 / 384 / 768 channels | pure CNN, edge-friendly export |
-| `lf-backv3-s` | DINOv3 ViT-S/16 | layers 4/8/12 at stride 16, upsampled to 8 / kept / pooled to 32: 192 / 384 / 384 | higher accuracy |
-
-Both feed DeltaFusionV2 and the NMS-free ApexHead, so they are ordinary `LofopDetect`
-models: `train`, `evaluate`, `predict`, `track`, `summary`, `fuse` and `export` work as
-for `lofop-s`, and the ONNX export is tagged `output_format: query` (no NMS in the
-runtime or C++ SDK). The backbone normalizes images with ImageNet statistics inside the
-graph, so the input contract is the same `[0, 1]` RGB as every LOFOP model.
-
-```python
-model = LOFOP("lf-backv3-t", num_classes=3)           # downloads DINOv3 weights once
-model.train(data="few_shot.yaml", epochs=30, imgsz=640, batch=8)
-model.save("helmets.pt")                               # rebuilds offline: no second download
-model.export(format="onnx")
-```
-
-The backbone is `backbone/LFBackV3` in the registry (`lofop/models/lf_backv3.py`):
-
-```yaml
-extends: [lf-backv3-t.yaml]
-model:
-  backbone:
-    freeze_backbone: true     # train only the neck and head: fast few-shot fine-tuning
-    # pretrained: false       # same architecture from random weights, no DINOv3 weights
-    # variant: convnext-small # also vit-base; layers: [4, 8, 12] picks the ViT layers
-```
-
-A saved checkpoint records the exact DINOv3 architecture and `pretrained: false`, so
-`LOFOP("helmets.pt")` rebuilds without the Hub and then loads its own weights.
-
-**Licence: Built with DINOv3.** The LF-BACKV3 code and configs are Apache-2.0; the
-DINOv3 weights are Meta's, licensed under the **DINOv3 License, not Apache-2.0**. LOFOP
-does not ship them: `pretrained: true` downloads them from the gated Hugging Face
-repositories (`facebook/dinov3-convnext-tiny-pretrain-lvd1689m`,
-`facebook/dinov3-vits16-pretrain-lvd1689m`), where you accept the licence first; a
-refused download raises a `LofopError` saying how (accept on the model page, then
-`hf auth login` or `HF_TOKEN`). Using the weights, and models trained from them, is
-subject to the DINOv3 License and its Acceptable Use Policy, and anything you distribute
-that is based on LF-BACKV3 must carry the attribution "Built with DINOv3". The first
-time a process loads DINOv3 weights &mdash; from the Hub, or in a checkpoint trained from
-them &mdash; LOFOP logs a one-time notice:
-
-```
-WARNING lofop.models.lf_backv3: Built with DINOv3. LF-BACKV3 uses Meta's DINOv3 weights
-(...), which are licensed under the DINOv3 License, not Apache-2.0. ...
 ```
 
 ### Open-vocabulary detection: Grounding DINO
@@ -805,11 +745,10 @@ to deploy, label a few images with it and train a LOFOP detector. On the command
 
 | Component | Licence |
 |---|---|
-| LOFOP: core, SDK, runtime, C++ SDK, LOFOP-Detect, LF-DETR, OCR, LF-BACKV3 code and configs | Apache-2.0 |
-| Grounding DINO, RT-DETR, D-FINE, DEIMv2 `deim-n`, RF-DETR (non-plus) | Apache-2.0 |
+| LOFOP: core, SDK, runtime, C++ SDK, LOFOP-Detect, LF-DETR, OCR | Apache-2.0 |
+| Grounding DINO, RT-DETR, D-FINE, RF-DETR (non-plus) | Apache-2.0 |
 | PP-OCR (`rapidocr`, `ppocr-v4`), docTR (`doctr-mobile`, `doctr-resnet50`) | Apache-2.0 |
 | TrOCR | MIT |
-| DINOv3 weights used by `lf-backv3-t` / `lf-backv3-s` | Meta DINOv3 License + Acceptable Use Policy; "Built with DINOv3" |
 | TensorRT (optional `tensorrt` extra) | NVIDIA proprietary |
 
 Apache-2.0 and MIT are both permissive: commercial use, modification and redistribution
@@ -877,8 +816,6 @@ published COCO `val2017` numbers. Regenerate it with
 | **lf-detr-s** | detect | 640×640 | COCO val2017 | pending | pending | 6.17 | 14.4 | onnx, tensorrt, openvino, litert, torchscript |
 | **lf-detr-ex** | detect | 640×640 | COCO val2017 | pending | pending | 23.89 | 62.4 | onnx, tensorrt, openvino, litert, torchscript |
 | **lf-detr-seg** | segment | 640×640 | COCO val2017 | pending | pending | 2.41 | 8.2 | onnx, tensorrt, openvino, litert, torchscript |
-| **lf-backv3-t** | detect | 640×640 | COCO val2017 | pending | pending | 30.20 | 90.4 | onnx, tensorrt, openvino, litert, torchscript |
-| **lf-backv3-s** | detect | 640×640 | COCO val2017 | pending | pending | 23.95 | 86.3 | onnx, tensorrt, openvino, litert, torchscript |
 | **lofop-ocr-n** | ocr | 640×640 + 32×320 lines | pending | pending | pending | 1.20 | 2.3 | onnx, tensorrt, openvino, litert, torchscript |
 | **lofop-ocr-s** | ocr | 960×960 + 48×480 lines | pending | pending | pending | 3.49 | 22.2 | onnx, tensorrt, openvino, litert, torchscript |
 | rtdetr-r18 | detect | 640×640 | COCO val2017 | 46.5 | 63.8 | 20 | 60 | onnx, tensorrt, openvino, litert, torchscript |
@@ -904,7 +841,6 @@ published COCO `val2017` numbers. Regenerate it with
 | dfine-m | detect | 640×640 | COCO val2017 | 52.3 | 69.8 | 19 | 57 | onnx, tensorrt, openvino, litert, torchscript |
 | dfine-l | detect | 640×640 | COCO val2017 | 54.0 | 71.6 | 31 | 91 | onnx, tensorrt, openvino, litert, torchscript |
 | dfine-x | detect | 640×640 | COCO val2017 | 55.8 | 73.7 | 62 | 202 | onnx, tensorrt, openvino, litert, torchscript |
-| deim-n (DEIMv2) | detect | 640×640 | COCO val2017 | 43.0 | — | 3.6 | 6.8 | onnx, tensorrt, openvino, litert, torchscript |
 | grounding-dino-tiny | open-vocab | 800 short side | zero-shot, see note | — | — | — | — | — (PyTorch) |
 | grounding-dino-base | open-vocab | 800 short side | zero-shot, see note | — | — | — | — | — (PyTorch) |
 | rapidocr (PP-OCRv3) / ppocr-v4 | ocr | 736 short side + 48×320 lines | see note | — | — | — | — | onnx, openvino |
@@ -916,12 +852,10 @@ published COCO `val2017` numbers. Regenerate it with
 Native rows: parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
 MACs of convolution and linear layers for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
-input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` and `lofop-mb-n/s` are
-NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the
-one-to-many branch they also train with is counted in neither. `lf-backv3-t/s` are Built with
-DINOv3 (Meta's DINOv3 License, not Apache-2.0; measured without downloading the weights). AP is
-`pending` until COCO
-pretraining completes and the weights are published.
+input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` (with their
+seg / pose variants) and `lofop-mb-n/s` are NMS-free (consistent dual assignment) and deploy
+their one-to-one head branch only, so the one-to-many branch they also train with is counted in
+neither. AP is `pending` until COCO pretraining completes and the weights are published.
 
 Published figures, quoted from the authors (not re-measured by LOFOP):
 
@@ -931,8 +865,6 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   (`roboflow/rf-detr`); FLOPs are not published there. The rfdetr[plus] sizes stay blocked.
 - **D-FINE** (Apache-2.0): `Peterande/D-FINE` (COCO-only training);
   checkpoints `ustc-community/dfine-*-coco`.
-- **DEIMv2** (Apache-2.0): `Intellindust-AI-Lab/DEIMv2`, HGNetv2 N size. The DINOv3-based
-  sizes (S/M/L/X) are refused by the licence guardrail.
 - **Grounding DINO** (Apache-2.0): open-vocabulary detection from text prompts,
   `IDEA-Research/GroundingDINO` (Liu et al., ECCV 2024); checkpoints
   `IDEA-Research/grounding-dino-tiny` / `-base` in `transformers`. Zero-shot results depend on
@@ -941,6 +873,7 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   text-detection / recognition benchmarks rather than COCO AP; see `PaddlePaddle/PaddleOCR`
   and `mindee/doctr`. **TrOCR** (MIT, Microsoft `unilm`): SROIE task-2 F1 from the TrOCR
   paper (Li et al., AAAI 2023); parameter counts as published.
+- DEIMv2 is not offered: the DEIMv2 License allows non-commercial use only.
 - YOLOv9 is not offered: no MIT-licensed YOLOv9 package with verifiable provenance exists,
   and the original YOLOv9 code and weights are GPL-3.0.
 <!-- zoo-table:end -->
@@ -1580,20 +1513,26 @@ model:
 
 A checkpoint saved by LOFOP 1.3 or earlier has no one-to-one weights. It still loads,
 with a warning, and decodes its one-to-many branch with NMS as it did; fine-tune it to
-train the one-to-one branch. Segmentation and pose models keep a single branch and NMS,
-except the opt-in `lofop-seg-v21` below.
+train the one-to-one branch. The same holds for `lofop-seg` and `lofop-pos` checkpoints
+saved by LOFOP 1.3.2 or earlier, before those models had the branch.
+
+**Segmentation and pose** (`lofop-seg`, `lofop-pos` and their `s` / `ex` sizes) train both
+branches too. The mask head has a second coefficient tower and the keypoint head a second
+keypoint tower (`one_to_one: true` in `mask_head` / `keypoint_head`), supervised on the
+one-to-one assignment (losses `o2o_mask`, `o2o_kpt`). `predict` and `export` run those
+towers alone; `nms_mode="greedy"` runs the one-to-many ones with NMS. The comparison above
+applies to them as well: after a short run, check both decodes.
 
 ### v2.1 options: lighter heads, NMS-free segmentation, faster LF-DETR
 
-The Phase 1 core models have opt-in v2.1 variants. The v2 models are untouched: same
-architecture, same checkpoint layout, same outputs. Pick a v2.1 variant by name, or set
+The Phase 1 core models have opt-in v2.1 variants beside the v2 ones. Pick a v2.1 variant by name, or set
 its options in your own config:
 
 | v2.1 name | Based on | What changes | Params (M) | FLOPs (G, 640 px) |
 |---|---|---|---|---|
 | `lofop-n-v21` | `lofop-n` | batch-norm head towers, light classification tower | 1.71 (v2 1.81) | 7.2 (v2 8.9) |
 | `lofop-s-v21` | `lofop-s` | as above | 4.98 (v2 5.18) | 16.4 (v2 19.8) |
-| `lofop-seg-v21` | `lofop-seg` | as above, plus **NMS-free** masks | 1.80 (v2 1.97) | 8.5 (v2 11.3) |
+| `lofop-seg-v21` | `lofop-seg` | as above, for the mask towers too | 1.80 (v2 1.97) | 8.5 (v2 11.3) |
 | `lf-detr-n-v21` | `lf-detr-n` | 150 queries, cross-attention on P4/P5 only | 2.23 (same) | 5.8 (v2 9.3) |
 | `lf-detr-n-q150`, `-q100` | `lf-detr-n` | 150 or 100 queries only | 2.23 (same) | 7.6 / 7.0 |
 
@@ -1624,7 +1563,7 @@ model:
   with `norm: bn` this removes about 45% of the head's compute.
 - **`o2o_grad_scale`** lets that fraction of the one-to-one branch's gradient reach the
   backbone and neck; the forward pass is unchanged. **`o2o_weight`** scales its loss terms.
-- **NMS-free segmentation.** With an NMS-free head and `mask_head.one_to_one: true`, the
+- **NMS-free segmentation** (`lofop-seg` has it too). With an NMS-free head and `mask_head.one_to_one: true`, the
   StencilHead gets a second coefficient tower trained on the one-to-one assignment
   (against the shared prototypes, detached). `predict` keeps the one-to-one branch's top
   locations and reads their masks with no NMS. The ONNX export is a query graph
@@ -1739,7 +1678,8 @@ same bilinear upsampling, box crop and threshold as `predict`. Measured on one m
 PyTorch and the ONNX runtime returned the same 22 detections with no mask pixel
 disagreeing.
 
-For masks without NMS, `lf-detr-seg` puts the same prototype masks on LF-DETR's query
+Masks come out without NMS: each object's one-to-one location carries its own mask
+coefficients (chapter 7). `lf-detr-seg` puts the same prototype masks on LF-DETR's query
 slots (chapter 11).
 
 ## 10. Pose estimation
@@ -1755,7 +1695,8 @@ print(hit.keypoints[0])     # [[x, y, visibility], ...] in original image pixels
 
 **VertexHead** regresses, at every pyramid location and for each keypoint, an `(x, y)`
 offset from the location centre plus a visibility logit. A detection's skeleton is read
-off at its winning location &mdash; no heatmaps, no second-stage crop.
+off at its winning location &mdash; no heatmaps, no second-stage crop, and no NMS: a
+second keypoint tower is trained on the one-to-one assignment (chapter 7).
 
 `num_keypoints` defaults to 17 (the COCO person skeleton) and is configurable:
 
@@ -2217,7 +2158,7 @@ the CLI (`lofop export --format ...`) look formats up there, so a plugin adds a 
 without touching LOFOP:
 
 ```python
-from lofop.deploy.exporters import Exporter
+from lofop.deploy.exporters import Exporter, intermediate_onnx
 from lofop.registries import EXPORTERS
 
 @EXPORTERS.register(name="my-npu")
@@ -2226,8 +2167,9 @@ class MyNpuExporter(Exporter):
     supports_half = True
 
     def export(self, model, path, config, **metadata):
-        onnx_path = EXPORTERS.get("onnx")().export(model, path.with_suffix(".onnx"), config)
-        ...                                   # compile onnx_path with your toolchain
+        with intermediate_onnx(path) as onnx_path:     # scratch file; never touches model.onnx
+            EXPORTERS.get("onnx")().export(model, onnx_path, config)
+            ...                               # compile onnx_path with your toolchain
         return path
 
 det.export("model.npu", half=True)            # found by its suffix
@@ -2410,7 +2352,7 @@ LF-DETR export decodes without NMS automatically; `Options::decoding`
 segmentation and pose graphs the C++ SDK returns the boxes only. It checks the
 preprocessing, box format and score kind the exporter stores, and refuses at load time,
 with a `lofop::Error` naming the reason, a graph it cannot decode, such as the
-stretch-preprocessed `cxcywh` RT-DETR / RF-DETR / D-FINE / DEIMv2 exports, and OCR exports. Serve those with
+stretch-preprocessed `cxcywh` RT-DETR / RF-DETR / D-FINE exports, and OCR exports. Serve those with
 `lofop.runtime`. See [`docs/cpp-sdk.md`](docs/cpp-sdk.md).
 
 ### Which path should you use
@@ -3070,7 +3012,7 @@ Stated plainly, so you can plan around it:
 - **Box-only evaluation.** No mask mAP, no keypoint OKS.
 - **Export gaps.** ONNX FP16/INT8 conversion is not built in; `.engine` files are not
   opened from Python (use ONNX Runtime's TensorRT provider). The TensorRT and LiteRT
-  exporters are tested against stand-ins in CI, not on device. RT-DETR, D-FINE, DEIMv2,
+  exporters are tested against stand-ins in CI, not on device. RT-DETR, D-FINE,
   docTR and TrOCR paths are verified on randomly initialised models only (the test
   machine cannot download the pretrained weights).
 - **OCR gaps.** `rapidocr` / `ppocr-*` and docTR models predict, evaluate and export but
@@ -3079,7 +3021,7 @@ Stated plainly, so you can plan around it:
   OCR exports; serve them with `lofop.runtime` / `LOFOP("<name>.onnx")`.
 - **The C++ SDK reads boxes only** from segmentation (including `lf-detr-seg`) and
   pose graphs, and refuses the
-  stretch-preprocessed RT-DETR / RF-DETR / D-FINE / DEIMv2 exports at load time with a clear error. It
+  stretch-preprocessed RT-DETR / RF-DETR / D-FINE exports at load time with a clear error. It
   does decode LF-DETR.
 - **Dataset hub downloads are tested against a local server**, not the real hosts:
   CI checks resume, retries, extraction and conversion, but the COCO, VOC and

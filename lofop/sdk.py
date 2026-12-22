@@ -66,7 +66,7 @@ from lofop.ops.preprocess import (
 from lofop.registries import HUB
 from lofop.training.torch_data import letterbox_image, letterbox_tensor, tensor_to_image
 from lofop.version import __version__
-from lofop.zoo import CONFIG_DIR, NATIVE_MODELS, native_variant, public_name
+from lofop.zoo import CONFIG_DIR, EXCLUDED_FAMILIES, NATIVE_MODELS, native_variant, public_name
 
 __all__ = [
     "LOFOP", "Detector", "OnnxModel", "TrainConfig", "ExportConfig",
@@ -283,17 +283,14 @@ def _hub_weights(model: Any, *, pretrained: bool, checkpoint: Any) -> Any:
     return pretrained_weights(public_name(stem), ".pt")
 
 
-def _record_backbone_options(model: torch.nn.Module, model_config: dict) -> None:
-    """Fold a backbone's ``checkpoint_options()`` into the recorded config.
-
-    A backbone built from downloaded weights (LF-BACKV3) records the exact
-    architecture and ``pretrained: false`` this way, so a saved checkpoint
-    rebuilds offline and its own weights load over the random start.
-    """
-    options = getattr(getattr(model, "backbone", None), "checkpoint_options", None)
-    backbone = model_config.get("model", {}).get("backbone")
-    if callable(options) and isinstance(backbone, dict):
-        backbone.update(options())
+def _refuse_removed_backbone(cfg: Config) -> None:
+    """Explain a config or checkpoint built on the removed LF-BACKV3 backbone."""
+    backbone = cfg.model.get("backbone")
+    if hasattr(backbone, "get") and backbone.get("type") == "backbone/LFBackV3":
+        raise ModelError(
+            f"This model {EXCLUDED_FAMILIES['lf-backv3']}. LOFOP 1.3.2 still opens "
+            "checkpoints trained with it",
+        )
 
 
 def _is_checkpoint_path(model: Any) -> bool:
@@ -405,6 +402,10 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
     ) from error
 
 
+#: State-dict prefixes of the one-to-one branch: boxes and classes, masks, keypoints.
+_ONE_TO_ONE_KEYS = ("head.one_to_one.", "mask_head.o2o_", "keypoint_head.o2o_")
+
+
 def _lacks_one_to_one_branch(model: Any, state: dict) -> bool:
     """Whether ``state`` fits ``model`` but for its one-to-one head branch."""
     head = getattr(model, "head", None)
@@ -414,7 +415,7 @@ def _lacks_one_to_one_branch(model: Any, state: dict) -> bool:
     missing = set(expected) - set(state)
     if set(state) - set(expected) or not missing:
         return False
-    if not all(key.startswith("head.one_to_one.") for key in missing):
+    if not all(key.startswith(_ONE_TO_ONE_KEYS) for key in missing):
         return False
     return all(
         getattr(value, "shape", None) == expected[key].shape for key, value in state.items()
@@ -553,9 +554,9 @@ class Detector(LOFOP):
             if num_keypoints is not None and "num_keypoints" in cfg:
                 cfg.num_keypoints = num_keypoints
             cfg.resolve()
+            _refuse_removed_backbone(cfg)
             self.model_config = {"model": cfg.model.to_dict()}
             self.model = HUB.build(cfg.model)
-            _record_backbone_options(self.model, self.model_config)
         stored_names = (record or {}).get("class_names")
         if class_names is None and stored_names:
             class_names = stored_names
@@ -1071,7 +1072,7 @@ class Detector(LOFOP):
                 its fields.
             **kwargs: ``image_size``, ``opset``, ``verify`` and ``nms_free``
                 set the config fields (``nms_free=True`` insists on an
-                NMS-free graph: ``lofop-n/s/m/ex``, ``lofop-mb-n/s``, LF-DETR
+                NMS-free graph: ``lofop-n/s/m/ex`` (seg and pose too), ``lofop-mb-n/s``, LF-DETR
                 and its ``-seg`` variants, ``lofop-q-*``; on the NMS-free CNN
                 detectors ``nms_free=False`` exports the one-to-many branch as
                 a dense graph for NMS instead); ``fp16`` is an alias of

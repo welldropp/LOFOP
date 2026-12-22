@@ -12,6 +12,10 @@ from lofop.registries import HUB  # noqa: E402
 CONFIG_DIR = "lofop/configs/lofop-detect"
 
 
+#: Detection losses of both label-assignment branches of an NMS-free head.
+DUAL_LOSSES = [f"{p}{k}" for p in ("", "o2o_") for k in ("cls", "box", "dfl", "quality")]
+
+
 def build_variant(name, num_classes=2, **overrides):
     cfg = Config.load(f"{CONFIG_DIR}/{name}.yaml", resolve=False)
     cfg.num_classes = num_classes
@@ -48,8 +52,8 @@ class TestSegment:
         losses = model.compute_losses(
             torch.rand(2, 3, 64, 64), targets_with_extras(with_masks=True)
         )
-        assert set(losses) == {"cls", "box", "dfl", "quality", "mask", "total"}
-        assert losses["mask"].item() > 0
+        assert set(losses) == {"total", *DUAL_LOSSES, "mask", "o2o_mask"}
+        assert losses["mask"].item() > 0 and losses["o2o_mask"].item() > 0
         losses["total"].backward()
         grads = [p.grad for p in model.mask_head.parameters() if p.grad is not None]
         assert grads  # the mask branch actually trains
@@ -96,8 +100,8 @@ class TestPose:
         losses = model.compute_losses(
             torch.rand(2, 3, 64, 64), targets_with_extras(with_keypoints=True)
         )
-        assert set(losses) == {"cls", "box", "dfl", "quality", "kpt", "total"}
-        assert losses["kpt"].item() > 0
+        assert set(losses) == {"total", *DUAL_LOSSES, "kpt", "o2o_kpt"}
+        assert losses["kpt"].item() > 0 and losses["o2o_kpt"].item() > 0
         losses["total"].backward()
         grads = [p.grad for p in model.keypoint_head.parameters() if p.grad is not None]
         assert grads

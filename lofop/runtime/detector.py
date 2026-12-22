@@ -341,7 +341,8 @@ class Detector:
     ) -> Results:
         if self.preprocess.get("resize", "letterbox") == "letterbox":
             # LOFOP's own NMS-free graphs (LF-DETR and its -seg variants,
-            # lofop-q-*): one box per slot in letterboxed pixels; threshold,
+            # lofop-q-*, lofop-n and its seg / pose variants): one box per
+            # slot in letterboxed pixels; threshold,
             # sort, map back.
             boxes = outputs["boxes"][0]
             slots, labels, scores = slot_order(
@@ -351,7 +352,10 @@ class Detector:
             kept_boxes = [[float(v) for v in boxes[slot]] for slot in slots]
             mapped = unletterbox_boxes(kept_boxes, meta)
             keep = nonempty_boxes(mapped)
-            masks = None
+            masks = keypoints = None
+            if self.task == "pose":
+                points = outputs["keypoints"][0][slots][keep]
+                keypoints = unletterbox_keypoints(points, meta)
             if self.task == "segment":
                 masks = assemble_masks(
                     outputs["coefficients"][0][slots], outputs["prototypes"][0],
@@ -362,7 +366,7 @@ class Detector:
                 boxes=[[float(v) for v in mapped[i]] for i in keep],
                 scores=[float(scores[i]) for i in keep],
                 labels=[int(labels[i]) for i in keep],
-                masks=masks,
+                masks=masks, keypoints=keypoints,
             )
         return postprocess_query(
             outputs["boxes"][0], outputs["scores"][0],
