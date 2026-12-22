@@ -187,7 +187,7 @@ class DetrModel(LOFOP):
         ``LOFOP("rtdetr-l", weights=".../best")``; RF-DETR writes rfdetr's
         ``checkpoint_best_total.pth``, reloaded the same way. Afterwards this
         object holds the best weights. ``stop_training()`` ends the run after
-        the current batch (RT-DETR). RT-DETR also stops early after
+        the current batch. RT-DETR also stops early after
         ``patience`` epochs without a better val mAP (``0`` = never);
         ``eval_interval=5`` evaluates every fifth epoch (and after the last)
         instead of every one. ``freeze_backbone`` trains only the encoder and
@@ -200,6 +200,7 @@ class DetrModel(LOFOP):
         """
         from lofop.models import adapter_training as training
 
+        self._stop_requested = False
         if batch is not None:
             batch_size = int(batch)
         if epochs < 1 or batch_size < 1 or eval_interval < 1:
@@ -217,7 +218,6 @@ class DetrModel(LOFOP):
             freeze_backbone=bool(freeze_backbone), patience=max(0, int(patience)),
             seed=int(seed), eval_interval=int(eval_interval),
         )
-        self._stop_requested = False
         self._training = True
         try:
             return self._train(train, val, settings, target, imgsz, **kwargs)
@@ -662,6 +662,27 @@ class RFDETRModel(DetrModel):
         context.device = device
         if hasattr(context, "inference_model"):
             context.inference_model = None
+
+    def stop_training(self) -> None:
+        """Ask a running :meth:`train` to stop after the current batch.
+
+        rfdetr then validates, writes its checkpoints and ``train`` returns;
+        continue with ``train(..., resume="<output_dir>/last.ckpt")``.
+
+        Raises:
+            LofopError: If this installation gives LOFOP no way to reach
+                rfdetr's trainer (rfdetr before 1.6), so the run goes on.
+        """
+        from lofop.models.adapter_training import rfdetr_unfollowed
+
+        reason = rfdetr_unfollowed() if self._training else None
+        if reason is not None:
+            raise LofopError(
+                f"LOFOP cannot stop this {self.name} run: {reason}. Interrupt the process "
+                "(Ctrl+C) to end it; its checkpoints are in the output folder",
+                context={"model": self.name},
+            )
+        super().stop_training()
 
     def _train(self, train: Any, val: Any, settings: Any, device: Any, imgsz: int | None,
                **kwargs: Any) -> Any:

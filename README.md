@@ -389,7 +389,9 @@ lofop evaluate --model rfdetr-small --data coco128
 lofop predict  --model grounding-dino-tiny --source site.jpg --text-prompts helmet "safety vest"
 ```
 
-RF-DETR training uses rfdetr's trainer: `pip install "lofop[detr-train]"`.
+RF-DETR training uses rfdetr's trainer: `pip install "lofop[detr-train]"`. Its epochs and
+checkpoints reach `lofop.mlops` and your callbacks like any other model's, and
+`stop_training()` stops it (rfdetr 1.6 or newer).
 
 The non-Apache rfdetr[plus] models (`rfdetr-atto`, `-femto`, `-pico`, `-xl`,
 `-2xl`) are refused by design, and so are two families offered up to 1.3.2: DEIMv2

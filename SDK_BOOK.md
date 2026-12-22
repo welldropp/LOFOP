@@ -699,6 +699,16 @@ knew, and an ONNX export that runs torch-free. RF-DETR trains with rfdetr's own 
 rfdetr's exporters and its TorchScript export LOFOP's. Training runs on CUDA; CPU
 training needs an explicit `device="cpu"`.
 
+LOFOP follows rfdetr's trainer through a PyTorch Lightning callback
+(`lofop.mlops.lightning`), so an RF-DETR run reports `train.batch_end`, `train.epoch_end` and
+`checkpoint.saved` like the other models, `lofop.mlops.track` records its history, and
+`model.stop_training()` ends it after the current batch. Continue a run with
+`model.train(..., resume="<output_dir>/last.ckpt")`. Two things to know: the metrics of each
+epoch are rfdetr's own (it scores its averaged EMA weights; the final `train.end` metrics come
+from LOFOP's evaluator), and this needs rfdetr 1.6 or newer. With an older rfdetr the run still
+trains, LOFOP warns that it has no epochs to record, and `stop_training()` raises an error that
+says so.
+
 **The licence guardrail.** `rfdetr[plus]` models &mdash; `rfdetr-atto`, `rfdetr-femto`,
 `rfdetr-pico`, `rfdetr-xl`, `rfdetr-2xl` &mdash; are distributed under Roboflow's
 Platform Model License, not Apache-2.0. LOFOP refuses them with a `ModelError` that

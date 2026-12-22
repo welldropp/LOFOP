@@ -91,6 +91,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   CPU (gloo), also while rank 0 saves checkpoints.
 
 ### Added
+- RF-DETR training reports every batch, epoch and checkpoint (`train.batch_end`,
+  `train.epoch_end`, `checkpoint.saved`), so `lofop.mlops` records its history, and
+  `stop_training()` stops it after the current batch. Before, LOFOP saw only the start and the
+  end, and the stop request was ignored without a word. This uses PyTorch Lightning's callback
+  entry point (`lofop.mlops.lightning`), not rfdetr internals, and needs rfdetr 1.6 or newer
+  (`lofop[detr-train]` now asks for it). Older releases still train; there `stop_training()`
+  raises an error that says why it cannot stop the run.
 - **`benchmarks/quality_benchmark.py --seeds 0 1 2 --jobs 3`** trains once per seed and scores
   the same weights with and without NMS; `--train-images` sets the amount of data. Over 3 seeds
   `lofop-n` reaches 0.841 ± 0.019 mAP@50 NMS-free and 0.926 ± 0.017 with `nms_mode="greedy"`;

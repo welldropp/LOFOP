@@ -62,13 +62,14 @@ dev = [
     "tensorboard>=2.13",
     "supervision>=0.20",
     "pycocotools>=2.0.7",
+    "rfdetr[train]>=1.6,<2",
 ]
 rich = [
     "rich>=13.0",
 ]
 # RF-DETR fine-tuning: LOFOP("rfdetr-small").train(...) runs rfdetr's trainer.
 detr-train = [
-    "rfdetr[train]>=1.4,<2",
+    "rfdetr[train]>=1.6,<2",
 ]
 # OCR model adapters: LOFOP("rapidocr") / LOFOP("ppocr-v4") (torch-free,
 # Apache-2.0) and LOFOP("doctr-mobile") / LOFOP("doctr-resnet50") (Apache-2.0).
@@ -125,6 +126,10 @@ Issues = "https://github.com/tedo001/LOFOP/issues"
 
 [project.entry-points."lofop.plugins"]
 # Built-in plugins register here as the framework grows.
+
+# Lets LOFOP report rfdetr's training epochs and stop it; inactive elsewhere.
+[project.entry-points."pytorch_lightning.callbacks_factory"]
+lofop = "lofop.mlops.lightning:active_callbacks"
 
 [tool.setuptools.packages.find]
 include = ["lofop*"]

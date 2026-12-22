@@ -17,7 +17,10 @@ LOFOP model are compared with the same numbers.
   When the dataset's classes differ from the model's, the class heads are
   rebuilt for the new classes and rows of classes both share are kept.
 * **RF-DETR** trains with rfdetr's own trainer (``pip install
-  "lofop[detr-train]"``); LOFOP writes the dataset in the layout rfdetr reads.
+  "lofop[detr-train]"``); LOFOP writes the dataset in the layout rfdetr reads
+  and follows the run through a PyTorch Lightning callback
+  (:mod:`lofop.mlops.lightning`), which reports every epoch and checkpoint and
+  stops the run when ``stop_training()`` is called.
 
 Training runs on CUDA. CPU training is refused unless ``device="cpu"`` is
 passed explicitly, so a missing GPU never turns a run into a silent,
@@ -586,9 +589,36 @@ def write_rfdetr_dataset(train: Dataset, val: Dataset, root: Path, *,
     return root
 
 
+#: LOFOP metric name -> what rfdetr logs when it validates an epoch.
+_RFDETR_METRICS = {
+    "map50_95": "val/mAP_50_95", "map50": "val/mAP_50", "map75": "val/mAP_75",
+    "precision": "val/precision", "recall": "val/recall", "f1": "val/F1",
+}
+
+
+def rfdetr_unfollowed() -> str | None:
+    """Why LOFOP cannot follow or stop an RF-DETR run here; ``None`` when it can."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    from lofop.mlops.lightning import can_follow
+
+    try:
+        release = tuple(int(part) for part in version("rfdetr").split(".")[:2])
+    except (PackageNotFoundError, ValueError):
+        release = None
+    if release is not None and release < (1, 6):
+        return "rfdetr 1.6 is the first release LOFOP can follow (pip install -U rfdetr)"
+    if not can_follow():
+        return ("PyTorch Lightning does not find LOFOP's callback; install both again "
+                '(pip install --force-reinstall --no-deps lofop, pip install "lofop[detr-train]")')
+    return None
+
+
 def train_rfdetr(model: Any, train: Dataset, val: Dataset | None, settings: DetrTrainSettings,
                  device: Any, **rfdetr_kwargs: Any) -> DetectionMetrics | None:
     """Fine-tune ``model`` (an RFDETRModel) with rfdetr's own trainer."""
+    from lofop.mlops.lightning import follow
+
     if val is None:
         raise LofopError("RF-DETR training needs a val split: rfdetr picks its best "
                          "checkpoint on it (pass val_data= or a data: YAML with val)")
@@ -611,13 +641,25 @@ def train_rfdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
         options["eval_interval"] = settings.eval_interval
     options.update(rfdetr_kwargs)
     model.events.emit("train.start", epochs=settings.epochs, device=str(device))
+    follower = None
     try:
-        model.rf_model.train(**options)
+        if rfdetr_unfollowed() is None:
+            with follow(model.events, output_dir=output, metric_names=_RFDETR_METRICS,
+                        stop_requested=lambda: model._stop_requested) as follower:
+                model.rf_model.train(**options)
+            follower.report_checkpoints()  # the final best model
+        else:
+            model.rf_model.train(**options)
     except ImportError as exc:
         raise DependencyError(
             'RF-DETR training needs rfdetr\'s training extras: pip install "lofop[detr-train]"',
             context={"error": str(exc)},
         ) from exc
+    if follower is not None and follower.stopped:
+        model.events.emit("train.stopped", epoch=follower.epoch)
+    if follower is None or not follower.attached:
+        logger.warning("rfdetr reported no epochs to LOFOP, so the run history holds only the "
+                       "final metrics: %s", rfdetr_unfollowed() or "its trainer took no callbacks")
     from lofop.models.adapters import _rfdetr_class_names
 
     model.class_names = model._class_override or _rfdetr_class_names(model.rf_model)
