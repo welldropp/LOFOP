@@ -206,7 +206,8 @@ class TestNativeParity:
             monkeypatch.undo()
         assert native == fallback  # float32 replay: exact, not approximate
 
-    def test_awkward_scale_inverse_matches(self):
+    @staticmethod
+    def test_awkward_scale_inverse_matches():
         # 1/3-style scales are where float32 and float64 division part ways.
         meta = LetterboxMeta(scale=float(struct.unpack("f", struct.pack("f", 416 / 1250))[0]),
                              pad_left=0.0, pad_top=37.0, width=1250, height=999)
@@ -231,7 +232,8 @@ class TestReferencesAgree:
     CASES = TestNativeParity.CASES + [(448, 7, 416, 3), (333, 211, 97, 3), (64, 64, 64, 1)]
 
     @pytest.mark.parametrize("width,height,size,channels", CASES)
-    def test_numpy_matches_python(self, width, height, size, channels):
+    @staticmethod
+    def test_numpy_matches_python(width, height, size, channels):
         np = pytest.importorskip("numpy")
         pixels = random_pixels(width, height, channels, seed=width + 7 * height)
         fast, fast_meta = _letterbox_numpy(np, pixels, width, height, channels, size, 0.447)
@@ -239,7 +241,8 @@ class TestReferencesAgree:
         assert fast.tobytes() == slow.tobytes()
         assert fast_meta == slow_meta
 
-    def test_auto_selection_without_native_uses_an_exact_reference(self, monkeypatch):
+    @staticmethod
+    def test_auto_selection_without_native_uses_an_exact_reference(monkeypatch):
         pixels = random_pixels(31, 17, 3, seed=5)
         expected, _ = _letterbox_python(pixels, 31, 17, 3, 13, 0.447)
         monkeypatch.setattr("lofop.ops.preprocess.load_native", lambda: None)
@@ -248,11 +251,13 @@ class TestReferencesAgree:
 
 
 class TestFloat32Geometry:
-    def test_scale_is_a_float32_quotient(self):
+    @staticmethod
+    def test_scale_is_a_float32_quotient():
         scale, *_ = letterbox_geometry(1250, 999, 416)
         assert scale == struct.unpack("f", struct.pack("f", 416 / 1250))[0]
 
-    def test_regression_extent_follows_the_kernel(self):
+    @staticmethod
+    def test_regression_extent_follows_the_kernel():
         # Finding A7: the old float64 geometry gave a 7-pixel-tall content
         # strip here; the C++ kernel's float32 scale gives 6. All paths now
         # agree with the kernel.
@@ -261,7 +266,8 @@ class TestFloat32Geometry:
         assert (pad_left, pad_top) == (0, 205)
 
     @pytest.mark.skipif(not native_letterbox_available(), reason="native library not built")
-    def test_regression_matches_native_meta(self):
+    @staticmethod
+    def test_regression_matches_native_meta():
         _, meta = letterbox(bytes(448 * 7 * 3), 448, 7, size=416)
         assert meta == LetterboxMeta(*letterbox_geometry(448, 7, 416)[:1],
                                      0.0, 205.0, 448, 7)
@@ -303,19 +309,22 @@ class TestGoldenValues:
 
 
 class TestOutputBuffer:
-    def test_is_float32_array(self):
+    @staticmethod
+    def test_is_float32_array():
         tensor, _ = letterbox(random_pixels(10, 6, 3, seed=9), 10, 6, size=8)
         assert isinstance(tensor, array) and tensor.typecode == "f"
         assert tensor.itemsize == 4 and len(tensor) == 3 * 8 * 8
 
-    def test_numpy_views_it_without_copying(self):
+    @staticmethod
+    def test_numpy_views_it_without_copying():
         np = pytest.importorskip("numpy")
         tensor, _ = letterbox(random_pixels(10, 6, 3, seed=9), 10, 6, size=8)
         view = np.frombuffer(tensor, dtype=np.float32)
         tensor[0] = 0.125
         assert view[0] == np.float32(0.125)
 
-    def test_accepts_numpy_and_memoryview_pixels(self):
+    @staticmethod
+    def test_accepts_numpy_and_memoryview_pixels():
         np = pytest.importorskip("numpy")
         pixels = random_pixels(12, 9, 3, seed=4)
         expected, _ = letterbox(pixels, 12, 9, size=8)
@@ -325,11 +334,13 @@ class TestOutputBuffer:
 
 
 class TestNonemptyBoxes:
-    def test_drops_zero_area_boxes(self):
+    @staticmethod
+    def test_drops_zero_area_boxes():
         boxes = [[0, 0, 10, 10], [5, 0, 5, 10], [0, 3, 10, 3], [1, 1, 2, 2], [4, 4, 3, 9]]
         assert nonempty_boxes(boxes) == [0, 3]
 
-    def test_box_entirely_in_the_padding_is_dropped_after_mapping(self):
+    @staticmethod
+    def test_box_entirely_in_the_padding_is_dropped_after_mapping():
         meta = LetterboxMeta(scale=0.5, pad_left=0.0, pad_top=8.0, width=128, height=96)
         mapped = unletterbox_boxes([[10, 0, 20, 6], [10, 10, 20, 20]], meta)
         assert nonempty_boxes(mapped) == [1]

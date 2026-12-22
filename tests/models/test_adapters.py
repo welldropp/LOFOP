@@ -164,7 +164,8 @@ def _query_onnx(path, *, segment):
     """A tiny graph with rfdetr's output names: dets (cxcywh), labels (logits)."""
 
     class Graph(torch.nn.Module):
-        def forward(self, images):
+        @staticmethod
+        def forward(images):
             level = images.mean(dim=(1, 2, 3))
             dets = torch.tensor([[[0.5, 0.5, 0.5, 0.5], [0.2, 0.2, 0.1, 0.1]]]) + 0 * level
             labels = torch.tensor([[[3.0, -3.0], [-3.0, -3.0]]]) + 0 * level

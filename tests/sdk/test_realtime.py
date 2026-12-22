@@ -180,7 +180,8 @@ class TestVideo:
                 opened.append(target)
                 self.left = 3
 
-            def isOpened(self):
+            @staticmethod
+            def isOpened():
                 return True
 
             def read(self):
@@ -191,7 +192,8 @@ class TestVideo:
                 self.left -= 1
                 return self.left >= 0
 
-            def release(self):
+            @staticmethod
+            def release():
                 pass
 
         monkeypatch.setattr(cv2, "VideoCapture", Capture)

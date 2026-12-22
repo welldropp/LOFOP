@@ -18,7 +18,8 @@ class TestDrawBoxes:
     def _image():
         return Image.new("RGB", (100, 80), color=(10, 10, 10))
 
-    def test_returns_new_image_same_size(self):
+    @staticmethod
+    def test_returns_new_image_same_size():
         source = TestDrawBoxes._image()
         out = draw_boxes(source, [(10, 10, 40, 40)])
         assert isinstance(out, Image.Image)
@@ -26,12 +27,14 @@ class TestDrawBoxes:
         # Source is not mutated (drawing changes pixels; a copy leaves it alone).
         assert source.getpixel((25, 25)) == (10, 10, 10)
 
-    def test_box_changes_pixels(self):
+    @staticmethod
+    def test_box_changes_pixels():
         out = draw_boxes(TestDrawBoxes._image(), [(10, 10, 40, 40)], width=3)
         # Some pixel on the rectangle outline must differ from the background.
         assert any(out.getpixel((x, 10)) != (10, 10, 10) for x in range(10, 41))
 
-    def test_caption_with_names_and_scores(self):
+    @staticmethod
+    def test_caption_with_names_and_scores():
         # Just exercises the label/score/name path end to end without error.
         out = draw_boxes(
             TestDrawBoxes._image(), [(5, 20, 60, 70)], labels=[1], scores=[0.9],
@@ -39,7 +42,8 @@ class TestDrawBoxes:
         )
         assert out.size == (100, 80)
 
-    def test_handles_no_boxes(self):
+    @staticmethod
+    def test_handles_no_boxes():
         out = draw_boxes(TestDrawBoxes._image(), [])
         assert out.size == (100, 80)
 

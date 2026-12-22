@@ -368,7 +368,8 @@ class DetectionTorchDataset(TorchDataset):
             return torch.zeros((0, mask_size, mask_size))
         return torch.stack(masks)
 
-    def _scaled_keypoints(self, sample: Sample, meta: LetterboxMeta) -> Tensor:
+    @staticmethod
+    def _scaled_keypoints(sample: Sample, meta: LetterboxMeta) -> Tensor:
         counts = {len(a.keypoints) for a in sample.annotations if a.keypoints}
         if len(counts) > 1:
             raise DataError(
