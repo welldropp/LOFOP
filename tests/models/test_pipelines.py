@@ -5,6 +5,8 @@ find the run in ``lofop.mlops``. The models start from random weights, so
 nothing is downloaded.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -21,6 +23,24 @@ from lofop.ocr import OCROnnxModel  # noqa: E402
 
 TRAINABLE = ("LOFOP", "LF-DETR", "RT-DETR", "D-FINE", "RF-DETR", "LOFOP-OCR", "TrOCR")
 CASES = {**{name: families.BUILDERS[name] for name in TRAINABLE}, **families.TASK_BUILDERS}
+
+
+def labels_by_score(result, scores, tie=1e-6):
+    """Labels in score order, sorted inside each run of scores closer than ``tie``.
+
+    A model trained for one step scores some of its 300 slots within 1e-8 of each other, which
+    is less than the float noise between PyTorch and ONNX Runtime (6e-8), so those may swap.
+    """
+    starts = [0, *(np.flatnonzero(-np.diff(scores) > tie) + 1), len(scores)]
+    return [sorted(result.labels[a:b]) for a, b in zip(starts, starts[1:], strict=False)]
+
+
+def test_labels_by_score_only_forgives_ties():
+    first = SimpleNamespace(labels=[0, 1, 2])
+    swapped = SimpleNamespace(labels=[1, 0, 2])
+    tied, apart = [0.5, 0.5 - 1e-8, 0.1], [0.5, 0.4, 0.1]
+    assert labels_by_score(first, tied) == labels_by_score(swapped, tied) == [[0, 1], [2]]
+    assert labels_by_score(first, apart) != labels_by_score(swapped, apart)
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -65,6 +85,6 @@ def test_train_evaluate_export_reload_predict(case, tmp_path):
     assert len(found) > 0 and found.class_names == ["box", "disc"]
     np.testing.assert_allclose(found.scores, expected.scores, atol=1e-3)
     np.testing.assert_allclose(found.boxes, expected.boxes, atol=0.1)
-    assert list(found.labels) == list(expected.labels)
+    assert labels_by_score(found, expected.scores) == labels_by_score(expected, expected.scores)
     assert (found.masks is None) == (expected.masks is None)
     assert (found.keypoints is None) == (expected.keypoints is None)
