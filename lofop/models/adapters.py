@@ -229,7 +229,8 @@ class DetrModel(LOFOP):
         self._stop_requested = True
 
     def evaluate(self, data: Any = None, *, split: str = "val", conf: float | None = None,
-                 batch_size: int | None = None, verbose: bool = True) -> Any:
+                 batch_size: int | None = None, verbose: bool = True,
+                 protocol: str = "lofop") -> Any:
         """Score this model with LOFOP's COCO-protocol evaluator::
 
             metrics = LOFOP("rtdetr-l").evaluate("coco128")
@@ -241,6 +242,9 @@ class DetrModel(LOFOP):
         model scores on any dataset using COCO class names, and the numbers
         compare directly with a native LOFOP model's ``evaluate``. ``conf``
         is the lowest score kept (default 0.05, as for native models).
+        ``protocol="coco"`` scores by the official COCO protocol instead
+        (scores from 0.001, the best 100 detections per image, AP by object
+        size; pycocotools when it is installed).
         ``batch_size`` is accepted for a uniform signature across model
         families; adapters score one image at a time.
 
@@ -256,7 +260,7 @@ class DetrModel(LOFOP):
             from lofop.sdk import _load_split
 
             data = _load_split(data, split)
-        return evaluate_adapter(self, data, conf=conf, verbose=verbose)
+        return evaluate_adapter(self, data, conf=conf, verbose=verbose, protocol=protocol)
 
     def fuse(self) -> DetrModel:
         """No-op: DETR models have no Conv+BN pairs LOFOP folds."""
@@ -1019,7 +1023,8 @@ class GroundingDINOModel(DetrModel):
         })
 
     def evaluate(self, data: Any = None, *, split: str = "val", conf: float | None = None,
-                 batch_size: int | None = None, verbose: bool = True) -> Any:
+                 batch_size: int | None = None, verbose: bool = True,
+                 protocol: str = "lofop") -> Any:
         """Score zero-shot on ``data``, prompting with its class names.
 
         Same arguments and result as :meth:`DetrModel.evaluate`. The
@@ -1036,7 +1041,7 @@ class GroundingDINOModel(DetrModel):
 
             data = _load_split(data, split)
         self._set_text_prompts(dataset_class_names(data))
-        return evaluate_adapter(self, data, conf=conf, verbose=verbose)
+        return evaluate_adapter(self, data, conf=conf, verbose=verbose, protocol=protocol)
 
     def train(self, data: Any = None, **kwargs: Any) -> Any:
         raise LofopError(

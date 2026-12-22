@@ -991,7 +991,8 @@ class Detector(LOFOP):
         return path
 
     def evaluate(self, val_data: Any = None, *, batch_size: int = 8, split: str = "val",
-                 data: Any = None, conf: float | None = None, verbose: bool = True):
+                 data: Any = None, conf: float | None = None, verbose: bool = True,
+                 protocol: str = "lofop"):
         """COCO-protocol evaluation on a canonical dataset.
 
         ``val_data`` (or ``data=``, the keyword every LOFOP model family
@@ -1002,6 +1003,13 @@ class Detector(LOFOP):
         as for every family); ``verbose`` logs a one-line summary. Both match
         the adapter and OCR models' ``evaluate``, so one call works for all.
 
+        ``protocol="coco"`` scores by the official COCO protocol, for numbers
+        to compare with published ones: scores from 0.001, the best 100
+        detections per image, boxes in original pixels, and AP by object
+        size (``map75``, ``map_small``, ``map_medium``, ``map_large``).
+        pycocotools computes it when it is installed
+        (``pip install "lofop[coco]"``); see :mod:`lofop.training.coco`.
+
         Returns:
             :class:`~lofop.training.DetectionMetrics` (``map50``,
             ``map50_95``, ``precision``, ``recall``, ``per_class_ap50``).
@@ -1010,37 +1018,49 @@ class Detector(LOFOP):
 
         from lofop.training import (
             DetectionTorchDataset,
+            evaluate_coco,
             evaluate_detections,
             evaluation_threshold,
         )
-        from lofop.training.torch_data import detection_collate
+        from lofop.training.evaluator import score_floor
+        from lofop.training.torch_data import LetterboxedImages, detection_collate
 
+        floor = score_floor(protocol)
         if val_data is None:
             val_data = data
         if val_data is None:
             raise LofopError("evaluate() needs data= (a Dataset, hub name or data: YAML)")
         if not isinstance(val_data, Dataset):
             val_data = _load_split(val_data, split)
+        coco = protocol == "coco"
+        samples = DetectionTorchDataset(val_data, image_size=self.image_size)
         loader = DataLoader(
-            DetectionTorchDataset(val_data, image_size=self.image_size),
-            batch_size=batch_size, collate_fn=detection_collate,
+            LetterboxedImages(samples) if coco else samples, batch_size=batch_size,
+            collate_fn=LetterboxedImages.collate if coco else detection_collate,
         )
         predictions, targets = [], []
         start = time.perf_counter()
         # mAP needs the low-confidence tail; see EVAL_SCORE_THRESHOLD.
-        threshold = (evaluation_threshold(self.model) if conf is None
+        threshold = (evaluation_threshold(self.model, floor) if conf is None
                      else _score_threshold(self.model, float(conf)))
         with torch.inference_mode(), threshold:
             for images, batch_targets in loader:
                 for result in self.model.predict(images.to(self.device, dtype=self.dtype)):
-                    predictions.append({k: v.cpu() for k, v in _as_float32(result).items()})
+                    predictions.append({
+                        k: v.cpu() for k, v in _as_float32(result).items()
+                        if not coco or k in ("boxes", "scores", "labels")
+                    })
                 targets.extend(batch_targets)
-        metrics = evaluate_detections(predictions, targets)
+        if coco:  # the letterbox geometry came in place of targets
+            metrics = evaluate_coco(
+                [_in_original_pixels(*pair) for pair in zip(predictions, targets)], val_data
+            )
+        else:
+            metrics = evaluate_detections(predictions, targets)
         if verbose:
-            logger.info("%s on %s (%d images, %.1fs): mAP50-95 %.4f  mAP50 %.4f  P %.3f  R %.3f",
-                        self.name, getattr(val_data, "name", "dataset"),
-                        len(val_data.samples), time.perf_counter() - start,
-                        metrics.map50_95, metrics.map50, metrics.precision, metrics.recall)
+            logger.info("%s on %s (%d images, %.1fs): %s", self.name,
+                        getattr(val_data, "name", "dataset"), len(val_data.samples),
+                        time.perf_counter() - start, metrics.summary())
         return metrics
 
     # -- deployment ----------------------------------------------------------
@@ -1316,6 +1336,14 @@ def _score_threshold(model: Any, value: float) -> Any:
         yield
     finally:
         model.score_threshold = original
+
+
+def _in_original_pixels(result: dict[str, Any], meta: LetterboxMeta) -> dict[str, Any]:
+    """The boxes, scores and labels ``predict()`` reports for one letterboxed image."""
+    boxes = unletterbox_boxes(result["boxes"].tolist(), meta)
+    keep = nonempty_boxes(boxes)
+    return {"boxes": [boxes[i] for i in keep], "scores": result["scores"][keep],
+            "labels": result["labels"][keep]}
 
 
 def _as_float32(result: dict[str, Any]) -> dict[str, Any]:

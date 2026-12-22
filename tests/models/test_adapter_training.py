@@ -63,6 +63,18 @@ def test_match_classes_is_by_name_and_case_insensitive():
     assert match_classes(["a"], ["b"]) == {}
 
 
+def test_match_classes_knows_the_voc_names_of_coco_classes():
+    """The names in the RT-DETR and D-FINE checkpoints against COCO's own."""
+    checkpoint = ["motorbike", "aeroplane", "sofa", "pottedplant", "diningtable", "tvmonitor"]
+    coco = ["airplane", "motorcycle", "potted plant", "couch", "tv", "dining table"]
+    assert match_classes(checkpoint, coco) == {0: 1, 1: 0, 2: 3, 3: 2, 4: 5, 5: 4}
+    assert match_classes(coco, checkpoint) == {0: 1, 1: 0, 2: 3, 3: 2, 4: 5, 5: 4}
+    # An exact name wins, and no dataset class is given twice.
+    assert match_classes(["sofa", "couch"], ["couch"]) == {1: 0}
+    assert match_classes(["sofa", "couch"], ["couch", "sofa"]) == {0: 1, 1: 0}
+    assert match_classes(["", "person"], ["-", "person"]) == {1: 1}
+
+
 def test_retarget_keeps_rows_of_shared_classes():
     model = tiny_rtdetr(("cat", "dog", "car"))
     same, kept = retarget_rtdetr(model, ["cat", "dog", "car"])
@@ -78,6 +90,14 @@ def test_retarget_keeps_rows_of_shared_classes():
     assert torch.equal(new_state[embed][2], old_state[embed][3])  # padding row
     box = "model.decoder.bbox_embed.0.layers.2.weight"
     assert torch.equal(new_state[box], old_state[box])  # class-free weights carried
+
+
+def test_retarget_keeps_rows_across_voc_and_coco_names():
+    model = tiny_rtdetr(("cat", "sofa", "tvmonitor"))
+    new, kept = retarget_rtdetr(model, ["tv", "couch"])
+    key = "model.decoder.class_embed.0.weight"
+    assert kept == 2
+    assert torch.equal(new.state_dict()[key], model.state_dict()[key][[2, 1]])
 
 
 # -- RT-DETR training ------------------------------------------------------------------

@@ -60,8 +60,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   0.676 because scores have a new meaning: choose the threshold again after training.
 - mAP uses the exact recall points of pycocotools. A class whose recall lands exactly on a point
   such as 7/10 scored up to 0.009 AP too high.
+- **Six COCO classes of the pretrained RT-DETR and D-FINE models scored 0 AP.** Those
+  checkpoints use the VOC names ("motorbike", "aeroplane", "sofa", "pottedplant",
+  "diningtable", "tvmonitor"), and `evaluate()` matches classes by name. Both spellings now
+  match, also when fine-tuning keeps the pretrained rows of shared classes. On 500 val2017
+  images `dfine-n` moves up by about 5 points of AP.
 
 ### Added
+- **The official COCO protocol**: `evaluate(data, protocol="coco")` for native models and
+  adapters, and `lofop evaluate --protocol coco`. Scores count from 0.001, at most 100
+  detections per image, in original pixels; the result adds `map75`, `map_small`,
+  `map_medium` and `map_large`. pycocotools computes it when it is installed (new extra
+  `lofop[coco]`); LOFOP's own evaluator gives the same numbers without it, and
+  `metrics.evaluator` names the one used. The default protocol is unchanged.
+- `benchmarks/coco_eval.py` measures the numbers to publish. It insists on pycocotools and
+  records versions, commit and settings.
+- COCO files keep the `area` of their objects (`BoxAnnotation.mask_area`), which decides
+  between small, medium and large; writing COCO files no longer replaces it by the box area.
 - **Training recipes.** `train(..., recipe="coco")` (from scratch, large data) or
   `recipe="finetune"` (from trained weights) applies tested settings per model family
   (`lofop.training.recipes`). CNN detectors get SGD with Nesterov momentum 0.937. Query

@@ -57,6 +57,7 @@ pip install "lofop[models]"     # + PyTorch, for lofop.models / lofop.training
 pip install "lofop[deploy]"     # + onnx, onnxruntime, for ONNX export
 pip install "lofop[openvino]"   # + openvino, for OpenVINO export
 pip install "lofop[tensorboard]"   # + tensorboard, for the training hook
+pip install "lofop[coco]"          # + pycocotools, for official COCO numbers
 pip install "lofop[all]"        # models + deploy + tensorboard
 ```
 
@@ -270,7 +271,12 @@ lofop evaluate --config lofop-s --checkpoint runs/train/best.pt \
 lofop evaluate --config lofop-s --checkpoint best.pt \
     --format yolo --source dataset_root/ --json -o metrics.json
 lofop evaluate --config lofop-s --checkpoint best.pt --data coco --split val   # hub dataset
+lofop evaluate --config lofop-s --checkpoint best.pt --data coco --protocol coco
 ```
+
+`--protocol coco` scores by the official COCO protocol (scores from 0.001, at most 100
+detections per image, AP by object size), with pycocotools when `lofop[coco]` is installed.
+Use it for numbers you compare with published ones.
 
 `--data` takes a hub dataset name or a data YAML and replaces `--format` / `--source`.
 

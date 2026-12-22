@@ -24,6 +24,7 @@ from typing import Any
 import torch
 from torch import Tensor
 
+from lofop.core.exceptions import LofopError
 from lofop.models.losses import pairwise_iou
 
 # The exact floats pycocotools uses (its np.linspace grids): a recall of 7/10
@@ -36,6 +37,22 @@ _RECALL_POINTS = [i * 0.01 for i in range(101)]
 #: the 0.25 inference default would hide. 0.05 is the cut LOFOP evaluated with
 #: before 1.3.0 (the old dense default), so reported mAP is unchanged.
 EVAL_SCORE_THRESHOLD = 0.05
+
+
+#: The evaluation protocols ``evaluate(protocol=...)`` knows.
+PROTOCOLS = ("lofop", "coco")
+
+
+def score_floor(protocol: str) -> float:
+    """The lowest score a protocol counts: 0.05 (LOFOP) or 0.001 (COCO)."""
+    if protocol not in PROTOCOLS:
+        raise LofopError("Unknown evaluation protocol",
+                         context={"protocol": protocol, "known": list(PROTOCOLS)})
+    if protocol == "lofop":
+        return EVAL_SCORE_THRESHOLD
+    from lofop.training.coco import COCO_SCORE_THRESHOLD
+
+    return COCO_SCORE_THRESHOLD
 
 
 @contextmanager
@@ -77,6 +94,16 @@ class DetectionMetrics:
             predicted as ``confusion_classes[j]``. The last row is false
             positives (predicted, no matching GT); the last column is false
             negatives (GT missed).
+        map75: mAP at IoU 0.75 (``None`` when it was not computed).
+        map_small: mAP of the objects under 32x32 pixels of area. The three
+            size metrics exist only under the COCO protocol, and only for
+            sizes the dataset has objects of.
+        map_medium: mAP of the objects from 32x32 to 96x96 pixels.
+        map_large: mAP of the objects over 96x96 pixels.
+        protocol: ``"lofop"`` (scores from 0.05, all detections) or
+            ``"coco"`` (scores from 0.001, the best 100 per image).
+        evaluator: What computed the mAP: ``"lofop"``, or ``"pycocotools"``
+            with its version.
     """
 
     map50: float
@@ -89,6 +116,25 @@ class DetectionMetrics:
     per_class_recall: dict[int, float] = field(default_factory=dict)
     confusion_classes: list[int] = field(default_factory=list)
     confusion_matrix: list[list[int]] = field(default_factory=list)
+    map75: float | None = None
+    map_small: float | None = None
+    map_medium: float | None = None
+    map_large: float | None = None
+    protocol: str = "lofop"
+    evaluator: str = "lofop"
+
+    def summary(self) -> str:
+        """The metrics on one line."""
+        parts = [f"mAP50-95 {self.map50_95:.4f}", f"mAP50 {self.map50:.4f}"]
+        if self.protocol == "coco":
+            parts += [f"{label} {'-' if value is None else format(value, '.4f')}"
+                      for label, value in (("mAP75", self.map75), ("small", self.map_small),
+                                           ("medium", self.map_medium),
+                                           ("large", self.map_large))]
+        parts += [f"P {self.precision:.3f}", f"R {self.recall:.3f}"]
+        if self.protocol == "coco":
+            parts.append(f"({self.protocol} protocol, {self.evaluator})")
+        return "  ".join(parts)
 
 
 def evaluate_detections(
@@ -141,7 +187,12 @@ def evaluate_detections(
         per_class_recall=per_class_recall,
         confusion_classes=confusion_classes,
         confusion_matrix=confusion_matrix,
+        map75=_mean(ap_per_threshold[_IOU_THRESHOLDS[5]]),
     )
+
+
+def _mean(by_class: dict[int, float]) -> float | None:
+    return sum(by_class.values()) / len(by_class) if by_class else None
 
 
 def _match_image(

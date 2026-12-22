@@ -3,7 +3,8 @@
 Layout: a single JSON file (``instances_*.json`` style) with ``images``,
 ``annotations``, and ``categories`` arrays. COCO boxes are ``[x, y, w, h]``
 absolute pixels and convert losslessly to the canonical xyxy form. COCO
-category ids, image ids, and ``iscrowd`` flags survive a round-trip.
+category ids, image ids, object areas and ``iscrowd`` flags survive a
+round-trip.
 """
 
 from __future__ import annotations
@@ -109,7 +110,8 @@ class CocoAdapter(DatasetAdapter):
             sample.annotations.append(
                 BoxAnnotation(bbox=(x, y, x + w, y + h), category_id=category_id,
                               attributes=attributes, segmentation=segmentation,
-                              keypoints=keypoints)
+                              keypoints=keypoints,
+                              mask_area=float(ann["area"]) if ann.get("area") else None)
             )
         if skipped:
             logger.warning("Skipped %d annotations referencing unknown images", skipped)
@@ -131,7 +133,7 @@ class CocoAdapter(DatasetAdapter):
                     "image_id": sample.id,
                     "category_id": box.category_id,
                     "bbox": [x1, y1, x2 - x1, y2 - y1],
-                    "area": box.area,
+                    "area": box.object_area,
                     "iscrowd": int(box.attributes.get("iscrowd", 0)),
                 }
                 if isinstance(box.attributes.get("text"), str):

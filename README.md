@@ -288,7 +288,8 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   `warmup_linear`, `constant`, `step`), early stopping, an optional TensorBoard hook,
   gradient clipping, atomic checkpointing with resume, an opt-in strong-augmentation recipe
   (2x2 mosaic + color jitter, original tensor-native ops), and a COCO-protocol evaluator
-  (mAP@50, mAP@50:95, precision, recall, F1, per-class precision/recall, confusion matrix).
+  (mAP@50, mAP@50:95, precision, recall, F1, per-class precision/recall, confusion matrix),
+  with an official COCO mode (`protocol="coco"`, pycocotools).
 - **Three-tier native ops** — IoU, class-aware NMS, Soft-NMS, and dense decode with a
   verified-identical Python fallback (a compiler is never required), a C++ fast path (20-200x;
   g++/clang on Linux/macOS, MinGW/clang/MSVC on Windows), and an optional CUDA tier
@@ -404,6 +405,7 @@ Optional extras:
 pip install "lofop[edge]"        # OpenVINO + LiteRT toolchains
 pip install "lofop[openvino]"    # OpenVINO only (also: litert)
 pip install "lofop[tensorboard]" # + tensorboard, for the training hook
+pip install "lofop[coco]"        # + pycocotools, for official COCO numbers
 pip install "lofop[supervision]" # + supervision, for the ecosystem bridge
 pip install "lofop[ocr]"         # + RapidOCR (PP-OCR) and docTR, for OCR adapters
 python -c "from lofop.ops import build_native; build_native()"   # optional C++ fast path
@@ -450,6 +452,7 @@ lofop train --config configs/train/coco.yaml   # data: {dataset: coco}
 model = LOFOP("lofop-s", num_classes=80)
 model.train(data="coco", epochs=300, imgsz=640, batch=32, strong_augment=True)
 model.evaluate("coco")                         # the val2017 split
+model.evaluate("coco", protocol="coco")        # official protocol: AP, AP50, AP75, APs/m/l
 ```
 
 The other hub datasets work the same way: `--name voc` (20 classes, VOC2007+2012) and

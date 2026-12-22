@@ -58,6 +58,9 @@ class BoxAnnotation:
         keypoints: Optional ``[(x, y, visibility), ...]`` in absolute pixels;
             visibility follows COCO (0 = not labeled, 1 = labeled but not
             visible, 2 = visible). ``None`` for annotations without keypoints.
+        mask_area: Area of the object's own outline in pixels (COCO ``area``),
+            when the dataset records it. COCO sorts objects into small, medium
+            and large by it.
     """
 
     bbox: tuple[float, float, float, float]
@@ -65,6 +68,7 @@ class BoxAnnotation:
     attributes: dict[str, Any] = field(default_factory=dict)
     segmentation: list[list[float]] | None = None
     keypoints: list[tuple[float, float, int]] | None = None
+    mask_area: float | None = None
 
     @property
     def width(self) -> float:
@@ -77,6 +81,11 @@ class BoxAnnotation:
     @property
     def area(self) -> float:
         return max(self.width, 0.0) * max(self.height, 0.0)
+
+    @property
+    def object_area(self) -> float:
+        """The recorded outline area (``mask_area``), else the area of the box."""
+        return self.area if self.mask_area is None else self.mask_area
 
     @property
     def is_crowd(self) -> bool:

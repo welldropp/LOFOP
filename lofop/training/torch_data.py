@@ -435,6 +435,27 @@ def _flip_index_from_names(dataset: Dataset) -> list[int] | None:
     return None
 
 
+class LetterboxedImages(TorchDataset):
+    """The images of a :class:`DetectionTorchDataset` with their geometry, no targets.
+
+    Items are ``(image, meta)``; ``meta`` maps boxes back to original pixels.
+    """
+
+    def __init__(self, data: DetectionTorchDataset) -> None:
+        self.data = data
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def __getitem__(self, index: int) -> tuple[Tensor, LetterboxMeta]:
+        image, _, _, meta = self.data._load_letterboxed(index)
+        return image, meta
+
+    @staticmethod
+    def collate(batch: list[tuple[Tensor, LetterboxMeta]]) -> tuple[Tensor, list[LetterboxMeta]]:
+        return torch.stack([image for image, _ in batch]), [meta for _, meta in batch]
+
+
 def detection_collate(
     batch: list[tuple[Tensor, dict[str, Tensor]]],
 ) -> tuple[Tensor, list[dict[str, Tensor]]]:

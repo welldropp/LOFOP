@@ -82,6 +82,7 @@ Edge toolchains are large and tied to particular hardware, so they stay opt-in:
 | `lofop[litert]` | ai-edge-litert, litert-torch | LiteRT / TFLite export (mobile, ARM NPUs) |
 | `lofop[edge]` | both | every export target of chapter 14 |
 | `lofop[tensorboard]` | tensorboard | the training hook |
+| `lofop[coco]` | pycocotools | `evaluate(protocol="coco")` with the official evaluator |
 | `lofop[supervision]` | supervision | the ecosystem bridge (chapter 13) |
 | `lofop[dev]` | pytest, ruff, build, twine, tensorboard, supervision | working on LOFOP itself |
 | `lofop[all]` | tensorboard, supervision, OpenVINO, LiteRT, rich | most things at once |
@@ -1621,6 +1622,25 @@ metrics.confusion_matrix
 metrics.confusion_classes
 ```
 
+**Numbers to publish or compare with papers** need the official protocol:
+
+```python
+metrics = model.evaluate("coco", protocol="coco")  # any detector, native or adapter
+metrics.map50_95, metrics.map50, metrics.map75     # AP, AP50, AP75
+metrics.map_small, metrics.map_medium, metrics.map_large   # None without such objects
+metrics.evaluator                                  # "pycocotools 2.0.11"
+```
+
+It counts scores from 0.001 (the default protocol stops at 0.05), at most 100 detections per
+image, and boxes in original pixels. pycocotools computes the numbers when it is installed
+(`pip install "lofop[coco]"`); without it LOFOP's own evaluator does, by the same rules, and
+says so in `metrics.evaluator`. Publish only pycocotools numbers. `benchmarks/coco_eval.py`
+measures them, refuses to run without pycocotools, and records versions and settings:
+
+```bash
+python benchmarks/coco_eval.py runs/train/best.pt dfine-n -o results/coco.json
+```
+
 Evaluation follows the COCO protocol. Crowd regions (`iscrowd`) are ignored as COCO defines
 it: they are no missed objects, and a detection inside one of its class is not counted as an
 error. Training never uses them as targets. Note a current limit: the evaluator scores
@@ -2884,7 +2904,8 @@ Detector.load(path, **kwargs) -> Detector
 .to(device) / .cuda(index=None) / .cpu() / .half() / .float() / .eval() -> Detector
 .compile(**torch_compile_kwargs) -> Detector      # .compiled says whether it ran
 .train(config: TrainConfig | None = None, /, **kwargs)   # TrainConfig fields or aliases
-.evaluate(val_data, *, batch_size=8, split="val", data=None, conf=None, verbose=True) -> DetectionMetrics
+.evaluate(val_data, *, batch_size=8, split="val", data=None, conf=None, verbose=True,
+          protocol="lofop") -> DetectionMetrics       # protocol="coco": section 8
 .export(path=None, *, format=None, half=None, int8=None, dynamic=None,
         config: ExportConfig | None = None, **kwargs) -> Path
 .save(path) -> Path

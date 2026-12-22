@@ -195,6 +195,8 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--image-root", default=None, help="image directory (COCO sources)")
     evaluate.add_argument("--size", type=int, default=640, help="evaluation resolution")
     evaluate.add_argument("--batch-size", type=int, default=8, help="evaluation batch size")
+    evaluate.add_argument("--protocol", choices=["lofop", "coco"], default="lofop",
+                          help="coco: the official COCO protocol, with AP by object size")
     evaluate.add_argument("--json", action="store_true", help="print JSON instead of text")
     evaluate.add_argument("-o", "--output", type=Path, default=None, help="write JSON metrics here")
 
@@ -517,11 +519,13 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         dataset = load_dataset(args.format_name, args.source, **_load_kwargs(args))
     else:
         raise LofopError("lofop evaluate needs --data, or --format with --source")
+    options = {} if args.protocol == "lofop" else {"protocol": args.protocol}
     if args.model:
         from lofop import LOFOP
 
         model = LOFOP(args.model, weights=args.weights)
-        metrics = model.evaluate(dataset, split=args.split, verbose=not args.json)
+        metrics = model.evaluate(dataset, split=args.split, verbose=not args.json,
+                                 **options)
     elif args.config:
         from lofop import Detector
 
@@ -529,7 +533,8 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
             args.config, num_classes=args.num_classes, checkpoint=args.checkpoint,
             image_size=args.size,
         )
-        metrics = detector.evaluate(dataset, batch_size=args.batch_size, split=args.split)
+        metrics = detector.evaluate(dataset, batch_size=args.batch_size, split=args.split,
+                                    **options)
     else:
         raise LofopError("lofop evaluate needs --config (a LOFOP model) or --model "
                          "(an RT-DETR / RF-DETR name)")
@@ -544,12 +549,22 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         "per_class_recall": metrics.per_class_recall,
         "confusion_classes": metrics.confusion_classes,
         "confusion_matrix": metrics.confusion_matrix,
+        "protocol": metrics.protocol,
+        "evaluator": metrics.evaluator,
     }
+    sizes = {"map75": metrics.map75, "map_small": metrics.map_small,
+             "map_medium": metrics.map_medium, "map_large": metrics.map_large}
+    result.update(sizes)
     if args.json:
         print(json.dumps(result, indent=2))
     else:
         print(f"mAP@50    : {metrics.map50:.4f}")
         print(f"mAP@50:95 : {metrics.map50_95:.4f}")
+        if metrics.protocol == "coco":
+            for key, value in sizes.items():
+                label = {"map75": "mAP@75"}.get(key, key.replace("map_", "mAP "))
+                print(f"{label:10s}: {'-' if value is None else format(value, '.4f')}")
+            print(f"evaluator : {metrics.evaluator}")
         print(f"precision : {metrics.precision:.4f}")
         print(f"recall    : {metrics.recall:.4f}")
         print(f"F1        : {metrics.f1:.4f}")

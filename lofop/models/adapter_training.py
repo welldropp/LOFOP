@@ -99,14 +99,40 @@ def dataset_class_names(dataset: Dataset) -> list[str]:
     return [category.name for category in dataset.categories]
 
 
+#: COCO classes that Pascal VOC, and the RT-DETR and D-FINE checkpoints, name
+#: differently; written without spaces, as :func:`_class_key` compares them.
+_CLASS_SYNONYMS = {
+    "aeroplane": "airplane", "motorbike": "motorcycle", "sofa": "couch",
+    "tvmonitor": "tv", "television": "tv",
+}
+
+
+def _class_key(name: str) -> str:
+    """A class name without case, spaces, ``_`` and ``-``, synonyms made one."""
+    key = "".join(name.lower().replace("_", " ").replace("-", " ").split())
+    return _CLASS_SYNONYMS.get(key, key)
+
+
 def match_classes(model_names: list[str], dataset_names: list[str]) -> dict[int, int]:
-    """Model label -> dataset label, matching class names case-insensitively."""
+    """Model label -> dataset label, matching class names.
+
+    Case does not matter. A dataset class no model class names exactly is
+    also matched without spaces, ``_`` and ``-`` ("pottedplant" is "potted
+    plant") and across the VOC and COCO names of one class ("sofa", "couch").
+    """
     lookup = {name.strip().lower(): index for index, name in enumerate(dataset_names)}
-    return {
+    matched = {
         index: lookup[name.strip().lower()]
         for index, name in enumerate(model_names)
         if name.strip().lower() in lookup
     }
+    free = {_class_key(name): index for index, name in enumerate(dataset_names)
+            if index not in set(matched.values())}
+    for index, name in enumerate(model_names):
+        key = _class_key(name)
+        if key and index not in matched and key in free:
+            matched[index] = free.pop(key)
+    return dict(sorted(matched.items()))
 
 
 def _image_boxes(dataset: Dataset, sample: Any, *,
@@ -135,17 +161,19 @@ def _image_boxes(dataset: Dataset, sample: Any, *,
 
 
 def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
-                     verbose: bool = True) -> DetectionMetrics:
+                     verbose: bool = True, protocol: str = "lofop") -> DetectionMetrics:
     """COCO-protocol metrics of a DETR adapter on ``dataset``.
 
     Predictions are matched to the dataset's classes by name, so a COCO
     model scores on any dataset whose class names it knows ("person", "car",
     ...) and a fine-tuned model on its own dataset. Boxes are compared in
-    original image pixels.
+    original image pixels. ``protocol="coco"`` scores by the official COCO
+    protocol (:mod:`lofop.training.coco`).
     """
     import torch
 
-    from lofop.training.evaluator import EVAL_SCORE_THRESHOLD, evaluate_detections
+    from lofop.training.coco import evaluate_coco
+    from lofop.training.evaluator import evaluate_detections, score_floor
 
     names = dataset_class_names(dataset)
     mapping = match_classes(list(model.class_names), names)
@@ -159,7 +187,7 @@ def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
     if missing:
         logger.warning("%s does not predict %d dataset class(es) (%s); they score 0 AP",
                        model.name, len(missing), ", ".join(missing[:5]))
-    threshold = EVAL_SCORE_THRESHOLD if conf is None else float(conf)
+    threshold = score_floor(protocol) if conf is None else float(conf)
     predictions, targets = [], []
     start = time.perf_counter()
     for number, sample in enumerate(dataset.samples, 1):
@@ -180,12 +208,11 @@ def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
         })
         if verbose and number % 200 == 0:
             logger.info("evaluated %d/%d images", number, len(dataset.samples))
-    metrics = evaluate_detections(predictions, targets)
+    metrics = (evaluate_coco(predictions, dataset) if protocol == "coco"
+               else evaluate_detections(predictions, targets))
     if verbose:
-        logger.info("%s on %s (%d images, %.1fs): mAP50-95 %.4f  mAP50 %.4f  P %.3f  R %.3f",
-                    model.name, dataset.name, len(dataset.samples),
-                    time.perf_counter() - start, metrics.map50_95, metrics.map50,
-                    metrics.precision, metrics.recall)
+        logger.info("%s on %s (%d images, %.1fs): %s", model.name, dataset.name,
+                    len(dataset.samples), time.perf_counter() - start, metrics.summary())
     return metrics
 
 
@@ -250,9 +277,7 @@ def retarget_rtdetr(hf_model: Any, class_names: list[str]) -> tuple[Any, int]:
     new_config.id2label = dict(enumerate(class_names))
     new_config.label2id = {name: i for i, name in enumerate(class_names)}
     new_model = type(hf_model)(new_config)
-    lookup = {name.strip().lower(): i for i, name in enumerate(old)}
-    shared = {i: lookup[name.strip().lower()] for i, name in enumerate(class_names)
-              if name.strip().lower() in lookup}
+    shared = match_classes(class_names, old)
     source, target = hf_model.state_dict(), new_model.state_dict()
     old_n, new_n = len(old), len(class_names)
     for key, value in source.items():
