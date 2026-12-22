@@ -4,7 +4,7 @@ Torch-free companion to the ONNX graph: takes the dense ``(boxes, scores)``
 arrays an exported LOFOP model produces, applies score thresholding and
 LOFOP's native class-aware NMS, and returns final detections. Depends only
 on the core framework (the C++ ops fast path applies automatically), so it
-runs next to onnxruntime, TensorRT, or OpenVINO without a PyTorch install.
+runs next to onnxruntime or OpenVINO without a PyTorch install.
 
 It also defines :class:`Results`, the one result type every LOFOP inference
 path returns -- :class:`lofop.Detector` (PyTorch), and :class:`lofop.LOFOP`

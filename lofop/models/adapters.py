@@ -590,8 +590,7 @@ def _fixed_position_embeddings(model: Any, image_size: int) -> list[tuple[Any, A
 
 
 # rfdetr format names for LOFOP's.
-_RFDETR_FORMATS = {"onnx": "onnx", "tensorrt": "tensorrt", "openvino": "openvino",
-                   "litert": "litert"}
+_RFDETR_FORMATS = {"onnx": "onnx", "openvino": "openvino", "litert": "litert"}
 
 
 class RFDETRModel(DetrModel):
@@ -668,7 +667,7 @@ class RFDETRModel(DetrModel):
         """Not offered: rfdetr manages its own inference precision."""
         raise LofopError(
             f"half() is not offered for {self.name}: rfdetr manages its own inference "
-            "precision; for FP16 deployment export it with half=True (TensorRT, OpenVINO)"
+            "precision; for FP16 deployment export it with half=True (OpenVINO)"
         )
 
     def float(self) -> RFDETRModel:
@@ -720,8 +719,7 @@ class RFDETRModel(DetrModel):
     ) -> Path:
         """Export with rfdetr's own exporters, then record LOFOP's contract.
 
-        Formats: ``onnx`` (default), ``tensorrt``/``engine`` (``half``,
-        ``int8`` with ``calibration_data``), ``openvino`` (``half``) and
+        Formats: ``onnx`` (default), ``openvino`` (``half``) and
         ``litert``/``tflite``. An ONNX export gets LOFOP's metadata, so
         ``LOFOP("rfdetr.onnx")`` runs it on the torch-free runtime.
         ``torchscript`` traces rfdetr's network with LOFOP's exporter and
@@ -752,12 +750,8 @@ class RFDETRModel(DetrModel):
             "shape": (cfg.image_size, cfg.image_size), "dynamic_batch": cfg.dynamic,
             "opset_version": min(cfg.opset, 17) if fmt == "onnx" else 17, "verbose": False,
         }
-        if fmt == "tensorrt":
-            options["fp16"] = cfg.half
         if fmt == "openvino":
             options["openvino_precision"] = "float16" if cfg.half else "float32"
-        if cfg.int8:
-            options["quantization"] = "int8"
         options.update(cfg.extra)
         target.parent.mkdir(parents=True, exist_ok=True)
         written = Path(self.rf_model.export(**options) or target)

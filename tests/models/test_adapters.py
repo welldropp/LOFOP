@@ -233,8 +233,6 @@ def test_rfdetr_export_records_contract_and_runs_torch_free(tmp_path):
 
 
 @pytest.mark.parametrize("fmt, rf_format, extra", [
-    ("tensorrt", "tensorrt", {"fp16": True}),
-    ("engine", "tensorrt", {"fp16": True}),
     ("openvino", "openvino", {"openvino_precision": "float16"}),
     ("litert", "litert", {}),
     ("tflite", "litert", {}),
@@ -242,8 +240,7 @@ def test_rfdetr_export_records_contract_and_runs_torch_free(tmp_path):
 def test_rfdetr_edge_formats_map_to_rfdetr(tmp_path, fmt, rf_format, extra):
     stand_in = FakeRF()
     model = LOFOP("rfdetr-nano", rf_model=stand_in, device="cpu")
-    half = fmt in ("tensorrt", "engine", "openvino")
-    model.export(tmp_path / "m", format=fmt, half=half)
+    model.export(tmp_path / "m", format=fmt, half=fmt == "openvino")
     options = stand_in.exports[-1]
     assert options["format"] == rf_format
     for key, value in extra.items():

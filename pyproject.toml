@@ -78,9 +78,6 @@ ocr = [
     "python-doctr>=0.8",
 ]
 # Edge deployment toolchains, one extra per target plus `edge` for all.
-tensorrt = [
-    "tensorrt>=8.6; platform_system != 'Darwin'",
-]
 openvino = [
     "openvino>=2024.0",
 ]
@@ -89,7 +86,6 @@ litert = [
     "litert-torch>=0.9",
 ]
 edge = [
-    "tensorrt>=8.6; platform_system != 'Darwin'",
     "openvino>=2024.0",
     "ai-edge-litert>=1.2",
     "litert-torch>=0.9",
@@ -148,14 +144,10 @@ branch = true
 
 [tool.coverage.report]
 show_missing = true
-# Hardware/optional paths that CI cannot exercise (TensorRT engines need an
-# NVIDIA GPU; some native-ops build branches are compiler/OS specific) keep the
-# reachable ceiling below 100, so the floor is set with headroom below the
-# measured ~90%.
+# Paths CI cannot exercise (GPU-only code; native-ops build branches that are
+# compiler/OS specific) keep the reachable ceiling below 100, so the floor is
+# set with headroom below the measured ~90%.
 fail_under = 85
-omit = [
-    "lofop/deploy/tensorrt_export.py",
-]
 
 [tool.ruff]
 line-length = 100

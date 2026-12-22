@@ -43,7 +43,7 @@ START_PREFIX = "<!-- zoo-table:start"
 HEADER = ("Model", "Task", "Input shape", "Dataset", "AP^val", "AP_50^val", "Params(M)",
           "FLOPs(G)", "Supported Exports")
 
-ALL_FORMATS = "onnx, tensorrt, openvino, litert, torchscript"
+ALL_FORMATS = "onnx, openvino, litert, torchscript"
 
 # (name, task) of every native variant in the table, in display order.
 NATIVE_ROWS: tuple[tuple[str, str], ...] = (

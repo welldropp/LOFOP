@@ -33,7 +33,7 @@ SCHEDULERS: Registry = HUB.new("scheduler")
 DATASETS: Registry = HUB.new("dataset")
 TRANSFORMS: Registry = HUB.new("transform")
 HOOKS: Registry = HUB.new("hook")
-# Export targets (``onnx``, ``tensorrt``, ...): see lofop.deploy.exporters.
+# Export targets (``onnx``, ``openvino``, ...): see lofop.deploy.exporters.
 EXPORTERS: Registry = HUB.new("exporter")
 # Label assigners for dense heads (``assigner/TaskAlignedAssigner``, ...).
 ASSIGNERS: Registry = HUB.new("assigner")

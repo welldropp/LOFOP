@@ -201,16 +201,16 @@ print(metrics.map50, metrics.map50_95, metrics.precision, metrics.recall)
 
 ```python
 det.export("model.onnx")                       # ONNX, verified via onnxruntime
-det.export("model.engine", half=True)          # TensorRT FP16 (suffix picks the format)
+det.export("model.xml", half=True)             # OpenVINO FP16 (suffix picks the format)
 det.export(format="onnx", dynamic=True)        # -> runs/export/model.onnx
 det.export("m.onnx", opset=18, verify=False)   # kwargs pass to the deploy layer
 det.export("m.onnx", nms_free=True)            # require an NMS-free graph (LF-DETR, ...)
 ```
 
 Formats are `Exporter` classes in the `lofop.registries.EXPORTERS` registry (`onnx`,
-`tensorrt`/`engine`, `openvino`, `litert`/`tflite`, `torchscript`; plugins add more). The
+`openvino`, `litert`/`tflite`, `torchscript`; plugins add more). The
 format comes from `format=`, an `ExportConfig`, or the suffix. Options a format cannot
-honour (`half`/`int8` for ONNX, `dynamic` for TensorRT) raise an error naming the formats
+honour (`half`/`int8` for ONNX, `dynamic` for LiteRT) raise an error naming the formats
 that can. Exports store the class names, image size, task and output contract, which
 `LOFOP("model.onnx")` reads back. The exported graph contains network + box decoding;
 finish inference torch-free with `lofop.deploy.postprocess_dense` for dense models or
@@ -294,7 +294,7 @@ print(f"mAP@50: {metrics.map50:.3f}" if metrics else "trained (no val set)")
 
 det.save("safety_weights.pt")
 det.export("safety.onnx")                    # portable
-det.export("safety.engine", fp16=True)       # NVIDIA deployment
+det.export("safety.xml", fp16=True)          # OpenVINO deployment (Intel)
 
 for hit in det.predict("cctv_frame.jpg", score_threshold=0.4):
     for box, score, label in zip(hit.boxes, hit.scores, hit.labels):

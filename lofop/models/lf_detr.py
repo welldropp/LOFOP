@@ -24,7 +24,7 @@ the NMS-free export contract (see :class:`lofop.deploy.onnx_export.QueryExportWr
 
 Everything here is plain tensor arithmetic and standard attention -- no
 deformable sampling, no custom operators -- so the full network exports to
-ONNX, TensorRT, OpenVINO, LiteRT and TorchScript unchanged.
+ONNX, OpenVINO, LiteRT and TorchScript unchanged.
 """
 
 from __future__ import annotations

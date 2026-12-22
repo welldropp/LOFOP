@@ -211,7 +211,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("doctor", help="report the LOFOP environment and available backends")
 
-    export = commands.add_parser("export", help="export a detector to ONNX or TensorRT")
+    export = commands.add_parser("export", help="export a detector to ONNX, OpenVINO, ...")
     export.add_argument("--config", required=True, help="model config YAML")
     export.add_argument("--checkpoint", default=None, help="weights (best.pt/last.pt) to load")
     export.add_argument(
@@ -225,7 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="ONNX: symbolic batch/height/width axes for variable input sizes",
     )
     export.add_argument("--no-verify", action="store_true", help="skip onnxruntime verification")
-    export.add_argument("--fp16", action="store_true", help="TensorRT: enable FP16 kernels")
+    export.add_argument("--fp16", action="store_true", help="OpenVINO: store FP16 weights")
     export.add_argument("-o", "--output", type=Path, required=True, help="output path")
     return parser
 
@@ -428,13 +428,10 @@ def _cmd_export(args: argparse.Namespace) -> int:
     exporter.check(config)
     path = exporter.export(model, args.output, config, image_size=args.size)
     size_mb = path.stat().st_size / 1e6
-    if exporter.format == "tensorrt":
-        print(f"Exported TensorRT engine {path} ({size_mb:.1f} MB, fp16={args.fp16})")
-    else:
-        print(
-            f"Exported {path} ({size_mb:.1f} MB, "
-            f"dynamic={args.dynamic}, verified={not args.no_verify})"
-        )
+    print(
+        f"Exported {path} ({size_mb:.1f} MB, "
+        f"dynamic={args.dynamic}, verified={not args.no_verify})"
+    )
     return 0
 
 
@@ -600,7 +597,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     print(f"Python {platform.python_version()} ({platform.system()} {platform.machine()})")
     library = find_library()
     print(f"native ops: {backend()}" + (f" ({library})" if library else " (not built)"))
-    optional = ["torch", "onnx", "onnxruntime", "tensorrt", "PIL", "yaml", "rich"]
+    optional = ["torch", "onnx", "onnxruntime", "PIL", "yaml", "rich"]
     print("optional dependencies:")
     for name in optional:
         found = importlib.util.find_spec(name) is not None

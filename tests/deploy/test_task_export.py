@@ -16,7 +16,7 @@ from PIL import Image  # noqa: E402
 from lofop import LOFOP  # noqa: E402
 from lofop.api import OnnxModel  # noqa: E402
 from lofop.core.exceptions import DependencyError, LofopError  # noqa: E402
-from lofop.deploy.exporters import get_exporter, prepare_export  # noqa: E402
+from lofop.deploy.exporters import Exporter, get_exporter, prepare_export  # noqa: E402
 from lofop.deploy.onnx_export import DenseExportWrapper, as_export_module  # noqa: E402
 from lofop.deploy.postprocess import postprocess_query, select_dense  # noqa: E402
 from lofop.registries import EXPORTERS  # noqa: E402
@@ -126,17 +126,38 @@ class TestTaskOnnx:
 class TestExporters:
     @staticmethod
     def test_registry_lists_every_format():
-        for name in ("onnx", "tensorrt", "engine", "openvino", "litert", "tflite", "torchscript"):
+        for name in ("onnx", "openvino", "litert", "tflite", "torchscript"):
             assert name in EXPORTERS
         assert get_exporter("tflite").format == "litert"
-        assert get_exporter("engine").format == "tensorrt"
 
     @staticmethod
     def test_format_inferred_from_suffix():
         for suffix, fmt in ((".xml", "openvino"), (".tflite", "litert"),
-                            (".torchscript", "torchscript"), (".engine", "tensorrt")):
+                            (".torchscript", "torchscript")):
             exporter, _, target = prepare_export(f"m{suffix}")
             assert exporter.format == fmt and target.suffix == suffix
+
+    @staticmethod
+    @pytest.mark.parametrize("path, fmt", [("m.engine", None), ("m.trt", None), ("m.plan", None),
+                                           ("m.engine", "tensorrt"), (None, "engine"),
+                                           ("m.onnx", "TensorRT")])
+    def test_tensorrt_is_refused_with_the_reason_and_the_alternative(path, fmt):
+        # Never an ONNX graph under an engine's name, never "unknown format".
+        with pytest.raises(LofopError, match="proprietary licence.*ONNX Runtime"):
+            prepare_export(path, format=fmt)
+
+    @staticmethod
+    def test_a_plugin_may_register_a_format_lofop_does_not_offer():
+        class Engine(Exporter):
+            format, suffix = "tensorrt", ".engine"
+
+        EXPORTERS.register(Engine, name="tensorrt", aliases=("engine",))
+        try:
+            assert isinstance(prepare_export("m.engine")[0], Engine)
+            assert isinstance(get_exporter("engine"), Engine)
+        finally:
+            for name in ("tensorrt", "engine"):
+                EXPORTERS._components.pop(name, None)
 
     @staticmethod
     def test_unsupported_option_rejected_early():

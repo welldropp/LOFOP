@@ -8,7 +8,7 @@ deployment-time decision, so the graph outputs dense ``(boxes, scores)`` and
 LOFOP's native C++ NMS (torch-free, works next to any ONNX runtime).
 
 Export is fixed-resolution by default: pyramid decode points are baked in for
-one input size, which is what edge runtimes (TensorRT, OpenVINO) want anyway.
+one input size, which is what edge runtimes (OpenVINO, LiteRT) want anyway.
 Pass ``dynamic=True`` for a graph with symbolic batch/height/width axes -- the
 grid points are recomputed from the input shape at run time -- for servers that
 must accept variable input sizes. Dynamic export is verified at two resolutions
@@ -54,7 +54,7 @@ logger = get_logger(__name__)
 class ExportModule(nn.Module):
     """A module with a fixed, documented set of graph outputs, ready to export.
 
-    Every exporter (ONNX, TensorRT, OpenVINO, LiteRT, TorchScript) traces one
+    Every exporter (ONNX, OpenVINO, LiteRT, TorchScript) traces one
     of these, so a new model family only has to describe its outputs once.
 
     Attributes:

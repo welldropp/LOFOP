@@ -15,6 +15,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Both names now raise a `ModelError` that gives the reason and an alternative
   (`lofop.zoo.EXCLUDED_FAMILIES`). LOFOP 1.3.2 still opens checkpoints trained with them.
   Every model `LOFOP(...)` offers is now Apache-2.0 or MIT, checked by a test.
+- **TensorRT export** (`format="tensorrt"`, `.engine` files), the `tensorrt` extra (also from
+  `lofop[edge]`), `export_tensorrt`, `build_engine_from_onnx` and `TensorRTExporter`. TensorRT
+  is under NVIDIA's proprietary licence. On NVIDIA GPUs run the ONNX export with ONNX Runtime:
+  `LOFOP("model.onnx", device="cuda")`. The old names raise a `LofopError` that says so; an
+  exporter registered under them by a plugin still works. INT8 export goes with it, since no
+  other built-in format had it; the `int8` option stays for plugin formats.
 
 ### Changed
 - **`lofop-seg`, `lofop-pos` and their `s` / `ex` sizes are NMS-free**, like the detectors.
@@ -27,7 +33,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   return its boxes without keypoints.
 
 ### Fixed
-- Exporting to OpenVINO or TensorRT (OCR models included) overwrote and then deleted an
+- Exporting to OpenVINO (OCR models included) overwrote and then deleted an
   `.onnx` file of the same name. The intermediate ONNX file now lives in a scratch folder
   (`lofop.deploy.exporters.intermediate_onnx`).
 - Exporting RT-DETR and D-FINE could fail at random with "ONNX outputs diverge": their query
@@ -87,7 +93,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   names the two licences and `lofop.zoo.is_permissive_license()` checks a licence string
   (SPDX id or common spelling). An RF-DETR model that reports MIT now loads; one that
   reports any other licence, and every rfdetr[plus] size, is still refused. The README licence table lists the OCR adapters (PP-OCR and docTR
-  Apache-2.0, TrOCR MIT) and the optional TensorRT extra.
+  Apache-2.0, TrOCR MIT).
 - **README: Phase 1 lineup.** The README's Model Zoo table and model listings now show
   only the four core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`) and
   native OCR; the third-party adapter rows are unchanged. Every other variant still loads

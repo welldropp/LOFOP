@@ -37,7 +37,7 @@ and the build order. Module-level documents (e.g. [`core-engine.md`](core-engine
 | 3e | `lofop.ocr`, `lofop.models.ocr`, `lofop.runtime.ocr` | OCR: native `LofopOCR` (DB text detector + CTC recognizer, `lofop-ocr-n/s`), PP-OCR (RapidOCR, torch-free), docTR and TrOCR adapters; `Results.texts`; `OCRMetrics` (`lofop.training.ocr_metrics`); torch-free detector + recognizer ONNX pairs | **Done** |
 | 4 | `lofop.training` | Trainer (AMP, EMA, cosine schedule, resume), COCO-protocol evaluator, checkpoints, torch data bridge | **Done** (DDP path present, not CI-exercised) |
 | 5 | `lofop.inference` | Image/video/stream predictors, batching, RTSP/webcam sources | Planned |
-| 6 | `lofop.deploy` | `EXPORTERS`: ONNX (fixed + dynamic shapes, verified), TensorRT, OpenVINO, LiteRT, TorchScript; self-describing exports; torch-free post-processing (dense NMS, NMS-free slots, masks, keypoints); REST planned | **Done** (REST planned) |
+| 6 | `lofop.deploy` | `EXPORTERS`: ONNX (fixed + dynamic shapes, verified), OpenVINO, LiteRT, TorchScript; self-describing exports; torch-free post-processing (dense NMS, NMS-free slots, masks, keypoints); REST planned | **Done** (REST planned) |
 | 7 | `lofop.cli` | `lofop` CLI: dataset (convert/validate/stats/show), train, benchmark, predict, evaluate, export, doctor | **Done** |
 | 8 | `lofop.utils` | Model benchmarking: metric table, FLOPs, FPS, size, CSV/JSON export; dataset visualization lives in `lofop.data` | **Done** |
 | -- | CI / packaging | GitHub Actions CI (lint + tests + build) and PyPI/AUR packaging | **Done** |

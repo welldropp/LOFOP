@@ -5,7 +5,7 @@ format; the torch-free PP-OCR adapter and exported models live there too.
 
 * :class:`LofopOCRModel` -- ``lofop-ocr-n`` / ``lofop-ocr-s``
   (:class:`~lofop.models.ocr_net.LofopOCR`): train, evaluate, predict and
-  export (ONNX, OpenVINO, TorchScript, TensorRT, LiteRT) with LOFOP's own
+  export (ONNX, OpenVINO, TorchScript, LiteRT) with LOFOP's own
   code. Checkpoints (``best.pt``) reopen with ``LOFOP("best.pt")``.
 * :class:`DocTRModel` -- ``doctr-mobile`` / ``doctr-resnet50`` through the
   optional ``python-doctr`` (Apache-2.0).
@@ -55,7 +55,7 @@ logger = get_logger(__name__)
 OCR_CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs" / "ocr"
 _LINE_MEAN = (0.5, 0.5, 0.5)
 _LINE_STD = (0.5, 0.5, 0.5)
-_EXPORT_FORMATS = ("onnx", "openvino", "torchscript", "tensorrt", "litert")
+_EXPORT_FORMATS = ("onnx", "openvino", "torchscript", "litert")
 
 
 def _resolve_device(model: Any, device: Any) -> torch.device:
@@ -292,12 +292,12 @@ class LofopOCRModel(OCRModel):
         """Export the detector and the recognizer as a pair.
 
         Formats: ``onnx`` (default; dynamic image and line sizes),
-        ``openvino``, ``torchscript``, ``tensorrt`` / ``engine`` (fixed
-        sizes, ``half``) and ``litert`` / ``tflite``. The recognizer is
-        written beside the detector as ``<name>.rec.<suffix>``; the
-        detector's metadata (or ``<name>.lofop.json`` where the format has
-        no metadata slot) records the OCR contract, so ``LOFOP("<name>.onnx")``
-        reads text with no torch import.
+        ``openvino`` (``half``), ``torchscript`` and ``litert`` / ``tflite``
+        (fixed sizes). The recognizer is written beside the detector as
+        ``<name>.rec.<suffix>``; the detector's metadata (or
+        ``<name>.lofop.json`` where the format has no metadata slot) records
+        the OCR contract, so ``LOFOP("<name>.onnx")`` reads text with no
+        torch import.
         """
         return export_lofop_ocr(self, path, format=format, half=bool(half), int8=bool(int8),
                                 dynamic=dynamic, image_size=image_size, opset=opset,
@@ -580,7 +580,7 @@ def _contract(model: LofopOCRModel, rec_file: str, *, fixed: tuple[int, int] | N
 
 def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: str | None,
                      half: bool, int8: bool, dynamic: bool | None, image_size: int | None,
-                     opset: int, verify: bool, **kwargs: Any) -> Path:
+                     opset: int, verify: bool, **_: Any) -> Path:
     """Export ``model``'s detector and recognizer; see :meth:`LofopOCRModel.export`."""
     from lofop.deploy.exporters import get_exporter, intermediate_onnx
 
@@ -590,10 +590,9 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
         raise LofopError(f"OCR models export to {', '.join(_EXPORT_FORMATS)}",
                          context={"format": fmt})
     if int8:
-        raise LofopError("INT8 OCR export is not offered yet; use half=True (TensorRT, "
-                         "OpenVINO)")
+        raise LofopError("INT8 OCR export is not offered yet; use half=True (OpenVINO)")
     suffix = {"onnx": ".onnx", "openvino": ".xml", "torchscript": ".torchscript",
-              "tensorrt": ".engine", "litert": ".tflite"}[fmt]
+              "litert": ".tflite"}[fmt]
     target = Path(path) if path else Path("runs/export") / f"{model.name}{suffix}"
     target = target.with_suffix(suffix)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -632,15 +631,6 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
                 with torch.no_grad():
                     traced = torch.jit.trace(graph, (example,), check_trace=False, strict=False)
                 torch.jit.save(traced, str(file), _extra_files={"lofop.json": json.dumps(contract)})
-        elif fmt == "tensorrt":
-            from lofop.deploy.tensorrt_export import build_engine_from_onnx
-
-            for graph, example, file in ((detector, det_example, target),
-                                         (recognizer, rec_example, rec_target)):
-                with intermediate_onnx(file) as intermediate:
-                    _onnx(graph, intermediate, example, opset, False, axes=None, probes=[])
-                    build_engine_from_onnx(intermediate, file, fp16=half,
-                                           workspace=int(kwargs.get("workspace", 1 << 30)))
         else:  # litert
             try:
                 converter = __import__("litert_torch")

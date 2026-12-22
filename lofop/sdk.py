@@ -1061,12 +1061,12 @@ class Detector(LOFOP):
         Args:
             path: Output file; defaults to ``runs/export/model<suffix>``.
             format: A registered format -- ``onnx`` (default),
-                ``tensorrt``/``engine``, ``openvino``, ``litert``/``tflite``,
-                ``torchscript``, or one a plugin added; otherwise
+                ``openvino``, ``litert``/``tflite``, ``torchscript``, or one a
+                plugin added; otherwise
                 ``config.format``, else inferred from the path suffix.
                 Detection, segmentation and pose variants all export.
-            half: FP16 export (TensorRT, OpenVINO).
-            int8: INT8 export (TensorRT; pass ``calibration_inputs``).
+            half: FP16 export (OpenVINO).
+            int8: INT8 export, for plugin formats that support it.
             dynamic: Symbolic batch/height/width axes (ONNX, OpenVINO).
             config: An :class:`ExportConfig`; the arguments above override
                 its fields.
@@ -1078,8 +1078,7 @@ class Detector(LOFOP):
                 a dense graph for NMS instead); ``fp16`` is an alias of
                 ``half``; anything else goes
                 to the exporter (``tolerance``, ``exporter="legacy"`` for
-                PyTorch's older ONNX exporter, ``calibration_inputs``,
-                ``workspace``, ...).
+                PyTorch's older ONNX exporter, ...).
 
         Every export records the class names, image size, task, version and
         preprocessing contract in (or beside) the file, so

@@ -127,7 +127,7 @@ struct DenseOutput {
 };
 
 // Graph execution, abstracted so the backend is a choice rather than a
-// dependency: ONNX Runtime today, TensorRT or OpenVINO by implementing this
+// dependency: ONNX Runtime today, OpenVINO or another by implementing this
 // interface, and a deterministic stub in the test suite.
 class Engine {
 public:

@@ -68,7 +68,7 @@ gives a model family (`n`/`s`/`m`) from one implementation.
 utilization is lower at equal FLOPs; no pretrained weights yet (must train from scratch until
 published checkpoints exist).
 **Performance notes:** channels-last memory format and fused SiLU help on GPU; the 7x7 depthwise
-is the layer to watch in TensorRT profiles.
+is the layer to watch in GPU profiles.
 
 ### 2.2 Neck: DeltaFusion
 

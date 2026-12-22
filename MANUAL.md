@@ -35,7 +35,7 @@ rationale see [`docs/architecture.md`](docs/architecture.md) and the per-module 
 | PyYAML, Pillow | core + data | installed automatically |
 | PyTorch >= 2.0 | models, training, export | `pip install lofop[models]` |
 | onnx, onnxruntime | ONNX export/verify | `pip install lofop[deploy]` |
-| tensorrt + CUDA GPU | TensorRT engines | NVIDIA only; `pip install lofop[tensorrt]` |
+| openvino | OpenVINO export | `pip install lofop[openvino]` |
 | A C++ compiler | optional native ops speedup | g++/clang/MSVC; never required |
 
 The **core and data layers need no PyTorch** — dataset tooling runs on an edge box or in CI without
@@ -55,7 +55,7 @@ Add optional feature sets with pip extras:
 ```bash
 pip install "lofop[models]"     # + PyTorch, for lofop.models / lofop.training
 pip install "lofop[deploy]"     # + onnx, onnxruntime, for ONNX export
-pip install "lofop[tensorrt]"   # + tensorrt, numpy (NVIDIA GPU machines only)
+pip install "lofop[openvino]"   # + openvino, for OpenVINO export
 pip install "lofop[tensorboard]"   # + tensorboard, for the training hook
 pip install "lofop[all]"        # models + deploy + tensorboard
 ```
@@ -222,19 +222,19 @@ human- and machine-readable. The full variant sweep is `python benchmarks/run_su
 lofop export --config lofop/configs/lofop-detect/s.yaml --checkpoint runs/train/best.pt \
     --size 640 -o model.onnx
 
-# TensorRT engine (NVIDIA GPU):
+# OpenVINO IR with FP16 weights (Intel CPU / iGPU / NPU):
 lofop export --config lofop/configs/lofop-detect/s.yaml --checkpoint runs/train/best.pt \
-    --format tensorrt --fp16 -o model.engine
+    --format openvino --fp16 -o model.xml
 ```
 
 | Flag | Meaning |
 |---|---|
-| `--format` | `onnx` (default) or `tensorrt` |
+| `--format` | `onnx` (default), `openvino`, `litert` or `torchscript` |
 | `--size` | input resolution baked into the graph |
 | `--opset` | ONNX opset (default 18) |
 | `--dynamic` | ONNX: symbolic batch/height/width axes for variable input sizes (multiples of 32) |
 | `--no-verify` | skip the onnxruntime verification step |
-| `--fp16` | TensorRT: enable FP16 kernels |
+| `--fp16` | OpenVINO: store FP16 weights |
 | `--checkpoint` | load weights (EMA weights are used automatically if present) |
 
 ### 4.6 `lofop predict`
@@ -278,7 +278,7 @@ lofop evaluate --config lofop-s --checkpoint best.pt --data coco --split val   #
 
 Print the environment LOFOP sees: version, Python/OS, the active box-ops
 backend (native C++ or pure Python), and which optional dependencies (torch,
-onnx, onnxruntime, tensorrt, ...) are installed. Runs without the `models`
+onnx, onnxruntime, ...) are installed. Runs without the `models`
 extra, so it is the first command to reach for when diagnosing an install.
 
 ```bash
@@ -624,7 +624,8 @@ ground truths). Use it directly via `lofop.training.evaluate_detections` (sectio
 ## 9. Export and deployment
 
 Full reference: [`docs/deploy.md`](docs/deploy.md). Two-stage by design: **model -> ONNX ->
-engine**, so ONNX Runtime and TensorRT share one verified graph and one post-processing routine.
+runtime format**, so ONNX Runtime and OpenVINO share one verified graph and one post-processing
+routine.
 
 ### 9.1 ONNX
 
@@ -636,20 +637,15 @@ The graph contains the network **plus box decoding**; NMS stays outside (runtime
 ops, and thresholds are deployment decisions). Export verifies the graph against the torch model by
 default.
 
-### 9.2 TensorRT
+### 9.2 NVIDIA GPUs
 
-```bash
-lofop export --config lofop/configs/lofop-detect/s.yaml --checkpoint runs/train/best.pt \
-    --format tensorrt --fp16 -o model.engine
-```
-
-FP16 is one flag; INT8 needs calibration data (`export_tensorrt(..., int8=True,
-calibration_inputs=[...])` in the SDK). Engines are GPU- and TensorRT-version-specific — build on
-the target hardware.
+Run the `.onnx` file with ONNX Runtime's GPU build (`pip install onnxruntime-gpu` in place of
+`onnxruntime`): `LOFOP("model.onnx", device="cuda")`. TensorRT export was removed after 1.3.2,
+because TensorRT is under NVIDIA's proprietary licence and every format LOFOP offers is open source.
 
 ### 9.3 Inference without PyTorch
 
-Serving hosts need only a runtime (onnxruntime/TensorRT) plus the torch-free LOFOP core:
+Serving hosts need only a runtime (onnxruntime) plus the torch-free LOFOP core:
 
 ```python
 import onnxruntime
@@ -720,7 +716,7 @@ det.train(data_format="coco", train_source="train.json",
           val_source="val.json", image_root="images/", epochs=100)
 for hit in det.predict("photo.jpg"):        # boxes in ORIGINAL image coordinates
     print(hit.boxes, hit.scores, hit.labels)
-det.export("model.onnx")                    # or .engine for TensorRT
+det.export("model.onnx")                    # or .xml for OpenVINO
 det.save("weights.pt")
 ```
 
@@ -774,11 +770,10 @@ print(metrics.map50, metrics.map50_95)
 
 ```python
 from lofop.training import evaluate_detections
-from lofop.deploy import export_onnx, export_tensorrt
+from lofop.deploy import export_onnx
 
 metrics = evaluate_detections(predictions, targets)     # COCO-protocol metrics
 export_onnx(model, "model.onnx", image_size=640)
-export_tensorrt(model, "model.engine", image_size=640, fp16=True)   # NVIDIA GPU
 ```
 
 ## 12. Extending LOFOP
@@ -807,7 +802,7 @@ programmatically with `PLUGINS.add(...)`. See [`docs/core-engine.md`](docs/core-
 | `No C++ compiler found` on `build_native()` | no compiler on PATH | Install g++/clang/MSVC, or ignore — the Python ops path works regardless (section 10) |
 | `Cannot read COCO file: instances.json` | the example path does not exist on your disk | point `--source` at a real file; the README commands are templates |
 | `YOLO root has no classes.txt` | pointing at a directory without the expected layout | ensure `classes.txt` + `images/` + `labels/` (section 6) |
-| `TensorRT is not installed` | building an engine without the tensorrt package/GPU | install `lofop[tensorrt]` on an NVIDIA machine, or export ONNX instead |
+| `LOFOP no longer supports TensorRT` | a `.engine` path or `format="tensorrt"` | export to ONNX and run it with ONNX Runtime (section 9.2) |
 | DataLoader hangs/errors on Windows | multiprocessing workers | set `workers: 0` in the training config |
 | `Config is frozen and cannot be modified` | mutating a frozen config | clone before editing, or freeze later |
 | Import error for `lofop.models` | torch not installed | `pip install -e ".[models]"` |

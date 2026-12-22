@@ -255,7 +255,7 @@ custom `Engine` supplies names by overriding `class_names()`.
 ### `lofop::Engine`
 
 Graph execution is an interface, which is what makes ONNX Runtime a choice
-rather than a dependency. Implement it to add a backend — TensorRT, OpenVINO,
+rather than a dependency. Implement it to add a backend — OpenVINO,
 or a fixture in your own tests:
 
 ```cpp

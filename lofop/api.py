@@ -57,7 +57,7 @@ _DEVICE_HINT = (
 )
 _PRECISION_HINT = (
     "an exported model's precision is fixed at export: "
-    "export it with half=True (TensorRT, OpenVINO) for FP16"
+    "export it with half=True (OpenVINO) for FP16"
 )
 
 
@@ -446,7 +446,7 @@ class LOFOP:
             f"compile() is not offered for {type(self).__name__}: it compiles the "
             "PyTorch detection models (LOFOP-Detect with its segmentation and pose "
             "variants, LF-DETR, RT-DETR, D-FINE); an exported model is "
-            "optimized by its runtime (ONNX Runtime graph optimizations, TensorRT)"
+            "optimized by its runtime (ONNX Runtime graph optimizations)"
         )
 
     def eval(self) -> LOFOP:
@@ -583,7 +583,7 @@ class OnnxModel(LOFOP):
         ]
         parameters, opset, weight_bytes = _onnx_parameters(self.model_path)
         providers = list(self.runtime.providers)
-        device = "cuda" if any("CUDA" in p or "Tensorrt" in p for p in providers) else "cpu"
+        device = "cuda" if any("CUDA" in p for p in providers) else "cpu"
         size = self.image_size
         title = (f'Model: "{self.model_path.name}" ({self.runtime.task}, input: (1, 3, {size}, '
                  f'{size}), device: {device}, graph: {self.runtime.output_format})')
@@ -650,13 +650,9 @@ def _model_class(model: Any) -> type[LOFOP]:
 
                 return LofopOCRModel
         if suffix in (".engine", ".plan", ".trt"):
-            raise LofopError(
-                "Running TensorRT engines from Python is not supported yet; "
-                "load the .onnx export (ONNX Runtime's TensorRT provider gives "
-                "TensorRT speed: providers=['TensorrtExecutionProvider', "
-                "'CUDAExecutionProvider'])",
-                context={"model": str(model)},
-            )
+            from lofop.deploy.exporters import TENSORRT_REMOVED
+
+            raise LofopError(TENSORRT_REMOVED, context={"model": str(model)})
         if suffix in _RUNTIME_ONLY_SUFFIXES:
             runtime = _RUNTIME_ONLY_SUFFIXES[suffix]
             raise LofopError(

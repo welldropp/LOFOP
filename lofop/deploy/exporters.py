@@ -26,7 +26,6 @@ Built in:
 format (aliases)          suffix     toolchain
 ========================  =========  ==========================================
 ``onnx``                  .onnx      onnx + onnxruntime (installed by default)
-``tensorrt`` (``engine``) .engine    ``pip install "lofop[tensorrt]"``, NVIDIA GPU
 ``openvino``              .xml       ``pip install "lofop[openvino]"``
 ``litert`` (``tflite``)   .tflite    ``pip install "lofop[litert]"``
 ``torchscript``           .torchscript  PyTorch (LibTorch C++ loads the file)
@@ -55,7 +54,7 @@ from lofop.core.exceptions import LofopError, missing_dependency
 from lofop.registries import EXPORTERS
 
 __all__ = [
-    "ExportConfig", "Exporter", "OnnxExporter", "TensorRTExporter", "OpenVinoExporter",
+    "ExportConfig", "Exporter", "OnnxExporter", "OpenVinoExporter",
     "LiteRTExporter", "TorchScriptExporter", "get_exporter", "exporter_for_path",
 ]
 
@@ -65,10 +64,10 @@ class ExportConfig:
     """Options for :meth:`lofop.Detector.export`, with IDE-visible defaults.
 
     Attributes:
-        format: Registered exporter name (``onnx``, ``tensorrt``, ...).
+        format: Registered exporter name (``onnx``, ``openvino``, ...).
         half: Export FP16 weights/kernels, where the format supports it.
-        int8: Export INT8 kernels, where the format supports it (TensorRT
-            needs ``calibration_inputs`` in ``extra``).
+        int8: Export INT8 kernels, for plugin formats that support it; no
+            built-in format does.
         dynamic: Symbolic batch/height/width axes, where supported.
         image_size: Input resolution; defaults to the detector's.
         opset: ONNX opset for ONNX-based formats.
@@ -129,7 +128,8 @@ class Exporter:
                 if all(getattr(EXPORTERS.get(name), f"supports_{o}", False) for o in unsupported)
             })
             raise LofopError(
-                f"The {self.format} exporter does not support {', '.join(unsupported)}",
+                f"The {self.format} exporter does not support {', '.join(unsupported)}"
+                + ("" if capable else "; no registered format does"),
                 context={"format": self.format, "formats_that_do": capable},
             )
 
@@ -156,30 +156,12 @@ class OnnxExporter(Exporter):
         )
 
 
-@EXPORTERS.register(name="tensorrt", aliases=("engine",))
-class TensorRTExporter(Exporter):
-    """Serialized TensorRT engine, built through an ONNX intermediate."""
-
-    format = "tensorrt"
-    suffix = ".engine"
-    supports_half = True
-    supports_int8 = True
-
-    def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
-        from lofop.deploy.tensorrt_export import export_tensorrt
-
-        return export_tensorrt(
-            model, path, image_size=config.image_size or 640,
-            fp16=config.half, int8=config.int8, **config.extra,
-        )
-
-
 @contextlib.contextmanager
 def intermediate_onnx(target: str | Path, keep: bool = False) -> Iterator[Path]:
     """The path for the ONNX file a conversion to ``target`` goes through.
 
     It lives in a scratch folder beside ``target``, removed afterwards, so
-    exporting ``model.xml`` or ``model.engine`` never overwrites or deletes a
+    exporting ``model.xml`` never overwrites or deletes a
     ``model.onnx`` exported before it. ``keep`` leaves it next to ``target``.
     """
     target = Path(target)
@@ -316,6 +298,16 @@ class TorchScriptExporter(Exporter):
         return path
 
 
+# TensorRT names and engine suffixes: offered up to 1.3.2, refused with the
+# reason since. A plugin that registers one of them takes precedence.
+_TENSORRT = frozenset({"tensorrt", "engine", "plan", "trt"})
+TENSORRT_REMOVED = (
+    "LOFOP no longer supports TensorRT: it is under NVIDIA's proprietary licence, and every "
+    "format LOFOP offers is open source. On NVIDIA GPUs, export to ONNX and run it with ONNX "
+    "Runtime: LOFOP('model.onnx', device='cuda')"
+)
+
+
 def get_exporter(name: str) -> Exporter:
     """An instance of the exporter registered as ``name``.
 
@@ -323,6 +315,8 @@ def get_exporter(name: str) -> Exporter:
         LofopError: For an unknown format, listing the registered ones.
     """
     key = name.lower()
+    if key not in EXPORTERS and key in _TENSORRT:
+        raise LofopError(TENSORRT_REMOVED, context={"known": sorted(EXPORTERS)})
     if key not in EXPORTERS:
         raise LofopError(f"Unknown export format {name!r}", context={"known": sorted(EXPORTERS)})
     return EXPORTERS.get(key)()
@@ -363,7 +357,11 @@ def prepare_export(
         if value is not None:
             setattr(cfg, name, bool(value))
     fmt = format or (config.format if config is not None else None)
-    fmt = fmt or (exporter_for_path(path) if path is not None else None) or "onnx"
+    if not fmt and path is not None:
+        suffix = Path(path).suffix.lower().lstrip(".")
+        # An engine path must not fall back to ONNX under a name it is not.
+        fmt = exporter_for_path(path) or (suffix if suffix in _TENSORRT else None)
+    fmt = fmt or "onnx"
     exporter = get_exporter(fmt)
     cfg.format = exporter.format
     cfg.image_size = cfg.image_size or default_image_size

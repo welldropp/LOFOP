@@ -48,7 +48,6 @@ optional extras installed by the user, and remain under their own licences:
   onnxscript      MIT
   onnxruntime     MIT                   (extra: deploy)
   tensorboard     Apache-2.0            (extra: tensorboard)
-  TensorRT        NVIDIA proprietary    (extra: tensorrt)
   rich            MIT                   (extra: rich)
   supervision     MIT                   (extra: supervision)
 
