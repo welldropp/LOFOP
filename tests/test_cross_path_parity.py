@@ -12,9 +12,10 @@ mapping, zero-area filtering), so the only remaining difference is the
 network arithmetic itself: PyTorch versus ONNX Runtime kernels, a few float32
 ulps apart. The tolerances below bound exactly that.
 
-Three graphs go through the paths: a dense CNN graph decoded with NMS
-(``nms_mode="greedy"``), the NMS-free CNN graph of ``lofop-n`` (its one-to-one
-branch, ``output_format: query``: top-k, no NMS anywhere) and LF-DETR's.
+Three graphs go through the paths: the dense CNN graph decoded with NMS (the
+default), the NMS-free CNN graph (``nms_mode="one_to_one"``: the one-to-one
+branch, ``output_format: query``, top-k, no NMS anywhere) and LF-DETR's.
+Segmentation and pose go through them in both modes.
 
 The C++ leg runs when ``LOFOP_CPP_PARITY_DUMP`` points at the binary built by
 ``cmake -S cpp -B build -DLOFOP_WITH_ONNXRUNTIME=ON ...`` (it is
@@ -70,9 +71,9 @@ def make_image(width: int, height: int) -> Image.Image:
 def setup(tmp_path_factory):
     root = tmp_path_factory.mktemp("parity")
     torch.manual_seed(0)
-    # The one-to-many branch with class-aware NMS: the dense graph contract.
-    detector = Detector("lofop-detect-n", class_names=CLASS_NAMES, image_size=SIZE,
-                        device="cpu", nms_mode="greedy")
+    # The default: the one-to-many branch with class-aware NMS, a dense graph.
+    detector = Detector("lofop-detect-n", class_names=CLASS_NAMES, image_size=SIZE, device="cpu")
+    assert detector.model.nms_mode == "greedy"
     detector.model.score_threshold = THRESHOLD
     detector.model.max_detections = MAX_DETECTIONS
     model_path = detector.export(root / "model.onnx")
@@ -275,7 +276,8 @@ def test_lf_detr_cpp_matches_runtime(lf_setup, shape):
 def nf_setup(setup, tmp_path_factory):
     root = tmp_path_factory.mktemp("parity-nms-free")
     torch.manual_seed(0)
-    detector = Detector("lofop-n", class_names=CLASS_NAMES, image_size=SIZE, device="cpu")
+    detector = Detector("lofop-n", class_names=CLASS_NAMES, image_size=SIZE, device="cpu",
+                        nms_mode="one_to_one")
     with torch.no_grad():  # spread the untrained scores apart, as training does
         head = detector.model.head.one_to_one
         head.cls_pred.weight.add_(torch.randn_like(head.cls_pred.weight) * 0.05)
@@ -307,16 +309,21 @@ def test_nms_free_cnn_cpp_matches_runtime(nf_setup, shape):
     assert_same(rows, from_torch(detector, images[shape]), box_tol=1e-3, score_tol=1e-6)
 
 
-# -- NMS-free segmentation and pose (one-to-one mask / keypoint towers) ------------------
+# -- segmentation and pose, with NMS (the default) and NMS-free --------------------------
 
 
-@pytest.fixture(scope="module", params=["lofop-seg", "lofop-pos"])
-def nf_task_setup(request, setup, tmp_path_factory):
-    root = tmp_path_factory.mktemp(f"parity-{request.param}")
+@pytest.fixture(scope="module", params=[
+    ("lofop-seg", "one_to_one"), ("lofop-pos", "one_to_one"), ("lofop-seg", None),
+    ("lofop-pos", None),
+], ids=lambda p: f"{p[0]}-{'nms-free' if p[1] else 'default'}")
+def task_setup(request, setup, tmp_path_factory):
+    name, mode = request.param
+    root = tmp_path_factory.mktemp(f"parity-{name}")
     torch.manual_seed(0)
-    detector = Detector(request.param, class_names=CLASS_NAMES, image_size=SIZE, device="cpu")
+    detector = Detector(name, class_names=CLASS_NAMES, image_size=SIZE, device="cpu",
+                        nms_mode=mode)
     with torch.no_grad():  # spread the untrained scores apart, as training does
-        head = detector.model.head.one_to_one
+        head = detector.model.head.one_to_one if mode else detector.model.head
         head.cls_pred.weight.add_(torch.randn_like(head.cls_pred.weight) * 0.05)
     detector.model.score_threshold = THRESHOLD
     detector.model.max_detections = MAX_DETECTIONS
@@ -325,9 +332,9 @@ def nf_task_setup(request, setup, tmp_path_factory):
 
 
 @pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
-def test_nms_free_tasks_torch_matches_runtime(nf_task_setup, shape):
-    detector, deployed, images, _ = nf_task_setup
-    assert detector.model.nms_free and deployed.runtime.output_format == "query"
+def test_tasks_torch_matches_runtime(task_setup, shape):
+    detector, deployed, images, _ = task_setup
+    assert deployed.runtime.output_format == ("query" if detector.model.nms_free else "dense")
     want, got = (
         model.predict(images[shape], conf=THRESHOLD)[0]
         for model in (detector, deployed)
@@ -343,8 +350,8 @@ def test_nms_free_tasks_torch_matches_runtime(nf_task_setup, shape):
 
 @pytest.mark.skipif(not CPP_DUMP, reason="set LOFOP_CPP_PARITY_DUMP to the C++ dump binary")
 @pytest.mark.parametrize("shape", IMAGE_SHAPES, ids=lambda s: f"{s[0]}x{s[1]}")
-def test_nms_free_tasks_cpp_boxes_match(nf_task_setup, shape):
-    """The C++ SDK reads the boxes of these graphs, without NMS."""
-    detector, _, images, path = nf_task_setup
+def test_tasks_cpp_boxes_match(task_setup, shape):
+    """The C++ SDK reads the boxes of these graphs, in either mode."""
+    detector, _, images, path = task_setup
     assert_same(from_cpp(path, images[shape]), from_torch(detector, images[shape]),
                 box_tol=BOX_TOLERANCE, score_tol=SCORE_TOLERANCE)

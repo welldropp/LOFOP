@@ -12,8 +12,8 @@ modern computer-vision engineering practices while remaining self-contained.
 > **Status:** **1.3.2** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
 > Pretrained weights are in training and will appear on the Hugging Face Hub, no upgrade needed.
 > Core engine, data subsystem (with visualization), three-tier native ops (Python /
-> C++ / optional CUDA), the LOFOP-Detect family (NMS-free detection by consistent dual
-> assignment, plus segmentation and pose variants), training engine (schedulers, early
+> C++ / optional CUDA), the LOFOP-Detect family (with an optional NMS-free decode by consistent
+> dual assignment, plus segmentation and pose variants), training engine (schedulers, early
 > stopping, strong augmentation), full
 > CLI, Python SDK, LF-DETR (native NMS-free transformers),
 > RT-DETR / RF-DETR / D-FINE adapters, Grounding DINO open-vocabulary
@@ -31,10 +31,10 @@ your first detection through tracking, NMS-free models, deployment and extending
 ## What's new in 1.3.2
 
 **New models**
-- **NMS-free CNN detectors by default**: `lofop-n/s/m/ex` and `lofop-mb-n/s` train a
-  one-to-one head branch beside the one-to-many one (consistent dual assignment) and
-  predict and export with that branch alone — no NMS in PyTorch, the runtime or the C++ SDK.
-  Exports carry `output_format: query`; `nms_mode="greedy"` brings the NMS path back.
+- **CNN detectors that can run without NMS**: `lofop-n/s/m/ex` and `lofop-mb-n/s` train a
+  one-to-one head branch beside the one-to-many one (consistent dual assignment). They decode
+  with NMS by default; `nms_mode="one_to_one"` predicts and exports with the one-to-one branch
+  alone, with no NMS in PyTorch, the runtime or the C++ SDK (`output_format: query`).
 - **Open-vocabulary detection** with Grounding DINO (`grounding-dino-tiny`, `-base`,
   Apache-2.0): `model.predict("site.jpg", text_prompts=["helmet", "safety vest"])`, also
   `lofop predict --text-prompts ...`.
@@ -211,9 +211,9 @@ Native rows: the Phase 1 core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `l
 and native OCR. Parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
 MACs of convolutions, linear layers and attention for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
-input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `lofop-seg` are
-NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the
-one-to-many branch they also train with is counted in neither. Every other LOFOP variant
+input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `lofop-seg` train
+two head branches (consistent dual assignment) and deploy one of them, so the branch that is
+not decoded is counted in neither. The two have the same size. Every other LOFOP variant
 still loads by name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is
 `pending` until COCO pretraining completes and the weights are published.
 
@@ -253,10 +253,10 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   `lofop-s-v21`, `lofop-seg-v21`, `lf-detr-n-v21`) use fusable batch-norm heads, NMS-free
   masks and a lighter LF-DETR decoder: 17-38% fewer FLOPs
   ([SDK Book](SDK_BOOK.md#v21-options-lighter-heads-nms-free-segmentation-faster-lf-detr)).
-  **NMS-free**: the head trains a one-to-one branch beside its one-to-many one (consistent
-  dual assignment), and inference keeps the one-to-one branch's top-scoring locations with
-  no NMS, in PyTorch, `lofop.runtime` and the C++ SDK. `nms_mode="greedy"` decodes the
-  one-to-many branch with NMS instead.
+  **NMS or NMS-free**: the head trains a one-to-one branch beside its one-to-many one
+  (consistent dual assignment). By default the one-to-many branch is decoded with NMS;
+  `nms_mode="one_to_one"` keeps the one-to-one branch's top-scoring locations with no NMS,
+  in PyTorch, `lofop.runtime` and the C++ SDK.
   Design + trade-offs: [`docs/lofop-detect.md`](docs/lofop-detect.md).
 - **Instance segmentation** — `lofop-seg`: a prototype-based mask branch (StencilHead, 16
   prototypes) on `lofop-n`; trains from COCO polygons through the same SDK/CLI and attaches
@@ -470,15 +470,18 @@ model.train(data={"format": "yolo", "train_source": "data/train", "val_source": 
 Each YOLO folder holds `classes.txt`, `images/` and `labels/`. For COCO JSON, give
 `"format": "coco"`, the JSON files as sources and `train_image_root` / `val_image_root`.
 
-**4. Detect without NMS** (crowded scenes, a fixed post-processing cost):
+**4. Detect without NMS** (a fixed post-processing cost, no IoU threshold):
 
 ```python
-model = LOFOP("lofop-s", num_classes=80)       # the CNN detectors are NMS-free by default
-model.train(data="coco", epochs=300)
+model = LOFOP("lofop-s", num_classes=80, nms_mode="one_to_one")    # default: "greedy" (NMS)
+model.train(data="coco", epochs=300)           # trains both head branches in either mode
 model.export("lofop-s.onnx", nms_free=True)    # fails loudly for a model with NMS (lofop-s-v1)
 
-model = LOFOP("lf-detr-n", num_classes=80)     # or the transformer family
+model = LOFOP("lf-detr-n", num_classes=80)     # the transformer family never needs NMS
 ```
+
+Compare both modes on your validation data first: `model.model.nms_mode = "greedy"` switches
+a trained model. In our small benchmark NMS scores higher.
 
 **5. Segment**:
 
@@ -489,10 +492,9 @@ model.predict("street.jpg")[0].masks           # (K, H, W) bool
 LOFOP(model.export("lofop-seg.onnx")).predict("street.jpg")     # same masks, no PyTorch
 ```
 
-`lofop-seg` and `lofop-pos` (with their `s` and `ex` sizes) are NMS-free like the detectors:
-a one-to-one branch keeps one location per object and reads that object's mask coefficients
-or keypoints from a tower trained on the same assignment. After a short training run,
-compare it with `nms_mode="greedy"`, which decodes the one-to-many branch with NMS.
+`lofop-seg` and `lofop-pos` (with their `s` and `ex` sizes) have both modes, like the
+detectors: with `nms_mode="one_to_one"`, a one-to-one branch keeps one location per object and
+reads that object's mask coefficients or keypoints from a tower trained on the same assignment.
 
 **6. Run live video**:
 
@@ -542,8 +544,8 @@ lofop doctor   # environment + backend diagnostics
 ```
 
 Measured on the fixed-protocol benchmark (`benchmarks/quality_benchmark.py`, 30 CPU epochs,
-128px synthetic shapes, 3 seeds): mAP@50 0.84 ± 0.02 NMS-free (the default) and 0.93 ± 0.02 with
-`nms_mode="greedy"`. Accuracy on a real dataset awaits a full GPU training run — the protocol
+128px synthetic shapes, 3 seeds): mAP@50 0.93 ± 0.02 with NMS (the default) and 0.84 ± 0.02 with
+`nms_mode="one_to_one"`. Accuracy on a real dataset awaits a full GPU training run — the protocol
 is documented in `docs/lofop-detect.md`, and the table renders `-` until numbers are measured.
 
 **Python SDK** — the one-import path ([full reference](docs/sdk.md)):

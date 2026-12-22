@@ -7,10 +7,11 @@ reads the skeleton off the winning location of every detection -- no
 heatmaps, no second stage. Variants: ``lofop-pos``, ``lofop-s-pose``,
 ``lofop-ex-pose``.
 
-These variants are NMS-free: their :class:`~lofop.models.ApexHead` has the
-one-to-one branch, and the VertexHead a matching one-to-one keypoint tower,
-trained on the same one-location-per-object assignment. Inference runs those
-two alone, with no NMS. The ``-v1`` pose configs keep the single branch.
+These variants can also run NMS-free: their :class:`~lofop.models.ApexHead`
+has a one-to-one branch, and the VertexHead a matching one-to-one keypoint
+tower, trained on the same one-location-per-object assignment.
+``nms_mode="one_to_one"`` runs those two alone, with no NMS. The ``-v1`` pose
+configs keep the single branch.
 """
 
 from __future__ import annotations

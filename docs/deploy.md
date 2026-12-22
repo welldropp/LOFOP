@@ -59,7 +59,12 @@ detections.boxes, detections.scores, detections.labels     # final results
 onnxruntime + LOFOP-core inference stack has no deep-learning-framework dependency. This is
 exactly the stack the `docker/Dockerfile-onnx` image ships.
 
-### NMS-free graphs (`lofop-n/s/m/ex/mb-n/mb-s`, LF-DETR, `lofop-q-*`)
+### NMS-free graphs (LF-DETR, `lofop-q-*`, and the CNN models on request)
+
+The CNN models export a dense graph for NMS by default. One that decodes with
+`nms_mode="one_to_one"`, or `export(..., nms_free=True)`, exports its one-to-one head branch
+instead. The dense graph records the model's `nms_iou` and `max_detections`, which
+`lofop.runtime` uses unless you pass your own; the C++ SDK takes both from its `Options`.
 
 An NMS-free model exports the same `(boxes, scores)` pair, one row per query slot (per
 pyramid location of the one-to-one head branch for the CNN detectors), and its metadata

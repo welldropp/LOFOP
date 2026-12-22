@@ -371,7 +371,8 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
     ``state_dict`` from LOFOP 1.3, loaded into ``lofop-n``-style
     architectures that now have the branch) load into everything else; the
     model then decodes its trained one-to-many branch with NMS
-    (``nms_mode="greedy"``) and a warning says so.
+    (``nms_mode="greedy"``), and a warning says that NMS-free decoding needs
+    more training.
     """
     if fused:
         model.fuse()
@@ -386,7 +387,7 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
         logger.warning(
             "%s has no weights for the NMS-free one-to-one branch (saved by "
             "LOFOP 1.3 or earlier, or trained with nms_free off); decoding its one-to-many "
-            "branch with NMS. Fine-tune it to train the one-to-one branch.", source,
+            "branch with NMS. Fine-tune it before using nms_mode='one_to_one'.", source,
         )
         return
     if not fused and not has_folded(model):
@@ -487,13 +488,13 @@ class Detector(LOFOP):
         pretrained: Load the variant's released weights from the LOFOP hub
             (``LOFOP("lofop-n", pretrained=True)`` is ``LOFOP("lofop-n.pt")``);
             raises :class:`LofopError` when they have not been published.
-        nms_mode: Duplicate-removal strategy. The NMS-free variants
-            (``lofop-n/s/m/ex``, ``lofop-mb-n/s``) default to
-            ``"one_to_one"``: their one-to-one head branch's top-scoring
-            locations, with no NMS. ``"greedy"`` (the default of every other
-            CNN variant, and the NMS-free ones' fallback) is class-aware NMS
-            on the one-to-many branch, ``"soft"`` decays scores instead
-            (better in crowds), and ``"free"`` keeps 3x3 score peaks.
+        nms_mode: Duplicate-removal strategy of the CNN variants.
+            ``"greedy"`` (the default) is class-aware NMS, ``"soft"`` decays
+            scores instead (better in crowds), and ``"free"`` keeps 3x3 score
+            peaks. ``"one_to_one"`` needs no NMS: it keeps the top-scoring
+            locations of the one-to-one head branch that ``lofop-n/s/m/ex``,
+            their seg / pose variants and ``lofop-mb-n/s`` also train.
+            Checkpoints remember the mode.
 
     Attributes:
         model: The underlying :class:`LofopDetect` torch module -- fully
@@ -868,6 +869,10 @@ class Detector(LOFOP):
         }
         if self.model_config is not None:
             record["config"] = self.model_config
+            mode = getattr(self.model, "nms_mode", None)  # query models have none
+            if mode is not None:
+                record["config"] = {**self.model_config, "model": {
+                    **self.model_config["model"], "nms_mode": mode}}
         if has_folded(self.model):
             record["fused"] = True  # reloading fuses the rebuilt model first
         return record
@@ -1104,10 +1109,10 @@ class Detector(LOFOP):
                 its fields.
             **kwargs: ``image_size``, ``opset``, ``verify`` and ``nms_free``
                 set the config fields (``nms_free=True`` insists on an
-                NMS-free graph: ``lofop-n/s/m/ex`` (seg and pose too), ``lofop-mb-n/s``, LF-DETR
-                and its ``-seg`` variants, ``lofop-q-*``; on the NMS-free CNN
-                detectors ``nms_free=False`` exports the one-to-many branch as
-                a dense graph for NMS instead); ``fp16`` is an alias of
+                NMS-free graph: ``lofop-n/s/m/ex`` (seg and pose too) and
+                ``lofop-mb-n/s`` then export their one-to-one branch instead
+                of the dense graph for NMS; LF-DETR, its ``-seg`` variants
+                and ``lofop-q-*`` always export one); ``fp16`` is an alias of
                 ``half``; anything else goes
                 to the exporter (``tolerance``, ``exporter="legacy"`` for
                 PyTorch's older ONNX exporter, ...).
@@ -1121,7 +1126,7 @@ class Detector(LOFOP):
             LofopError: For an unknown format, or an option it does not
                 support (the error lists the formats that do).
         """
-        # An NMS-free CNN detector has both branches: it can export either.
+        # A CNN detector with both head branches can export either.
         dual = isinstance(self.model, LofopDetect) and self.model.head.nms_free
         exporter, cfg, target = prepare_export(
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,

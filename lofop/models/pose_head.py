@@ -9,8 +9,8 @@ second-stage crop, so pose costs one extra tower. Used by
 
 ``one_to_one=True`` adds a second keypoint tower for the one-to-one branch of
 an NMS-free :class:`~lofop.models.ApexHead` (consistent dual assignment): it
-trains on the one-location-per-object assignment, and an NMS-free model reads
-each kept location's skeleton from it.
+trains on the one-location-per-object assignment, and a model decoding
+NMS-free (``nms_mode="one_to_one"``) reads each kept location's skeleton from it.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ class VertexHead(nn.Module):
         num_convs: Depth of the shared keypoint tower.
         one_to_one: Add the one-to-one keypoint tower for an NMS-free
             detector. ``False`` (the default here) keeps the layout of
-            checkpoints saved before pose became NMS-free.
+            checkpoints saved before pose had this branch.
 
     Forward takes ``[P3, P4, P5]`` and returns two lists (one entry per
     level): offsets (B, 2*K, H, W) in stride units, interleaved

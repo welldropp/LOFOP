@@ -144,12 +144,14 @@ def test_adapters_are_scored_by_the_protocol(tmp_path, seed):
     assert set(asked) == {0.001}
 
 
-def test_native_models_are_scored_on_what_predict_returns(tmp_path):
+@pytest.mark.parametrize("mode", ["greedy", "one_to_one"])
+def test_native_models_are_scored_on_what_predict_returns(tmp_path, mode):
     """The boxes of ``predict()``, in original pixels, scored by the toolkit."""
     path, _ = make_case(tmp_path, 3)
     torch.manual_seed(0)
-    detector = Detector("lofop-n", class_names=NAMES, image_size=128, device="cpu")
+    detector = Detector("lofop-n", class_names=NAMES, image_size=128, device="cpu", nms_mode=mode)
     detector.model.score_threshold = 0.4
+    detector.model.nms_iou = 0.98  # untrained boxes overlap: keep more than the cap of 100
     found = []
     for image in range(1, IMAGES + 1):
         [result] = detector.predict(str(tmp_path / f"{image}.png"), conf=0.001)

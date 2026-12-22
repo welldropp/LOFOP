@@ -35,8 +35,8 @@ image (B,3,H,W)
        [SPPF + attention on C5, learnable normalized fusion weights]
   -> ApexHead (decoupled, DFL)          per-level: class logits, ltrb distance
      one-to-many + one-to-one branches  distributions, quality logit
-  -> inference: one-to-one branch, decode + top-k, no NMS
-                (nms_mode "greedy": one-to-many branch, decode + C++ batched NMS)
+  -> inference: one-to-many branch, decode + C++ batched NMS (nms_mode "greedy", the default)
+                or one-to-one branch, decode + top-k, no NMS (nms_mode "one_to_one")
      training:  TaskAlignedAssigner (one-to-many) + OneToOneAssigner (one-to-one), losses summed
 ```
 
@@ -51,7 +51,7 @@ architecture: `Detector("n-v1", checkpoint="best.pt", num_classes=N)`. Checkpoin
 LOFOP 1.3 also record their config and class names, and `LOFOP("best.pt")` rebuilds them
 directly. Sections 2.1-2.5 describe the
 v1 components; section 2.6 describes what v2 changes; section 2.7 describes the one-to-one branch
-that makes the CNN detectors NMS-free.
+that lets the CNN detectors run without NMS.
 
 ### 2.1 Backbone: RidgeNet
 
@@ -111,8 +111,9 @@ scenes are the known weakness.
 cost is dominated by NMS, which is exactly the op moved to C++.
 
 This section describes the head's one-to-many branch, which NMS decodes. The `n`/`s`/`m`/`ex`/`mb-*`
-configs, with their segmentation and pose variants, add a one-to-one branch and decode it with
-no NMS (section 2.7); the `-v1` models, and `nms_mode="greedy"`, decode as described here.
+configs, with their segmentation and pose variants, add a one-to-one branch that
+`nms_mode="one_to_one"` decodes with no NMS (section 2.7); by default they decode as described
+here, like the `-v1` models.
 
 ### 2.4 Label assignment: DynamicTopKAssigner
 
@@ -276,7 +277,8 @@ become the *one-to-many branch*. Training runs both on the same pyramid features
 `compute_losses` sums both: the one-to-many terms keep their names and the one-to-one terms
 appear as `o2o_cls`, `o2o_box`, `o2o_quality` (and `o2o_dfl`), all inside `total`.
 
-Inference and export run **only the one-to-one branch**. Detections are its top-scoring
+With `nms_mode="one_to_one"`, inference and export run **only the one-to-one branch** (the
+default, `"greedy"`, runs only the one-to-many branch, with NMS). Detections are its top-scoring
 locations: per location its best class, scores `>= score_threshold`, sorted stably from the
 highest, at most `max_detections`. There is no NMS and no IoU threshold. The ONNX graph is the
 backbone, neck and one-to-one branch with the decode and that top-k, and its contract says
@@ -350,7 +352,7 @@ mAP@50, so differences of a point or two are run-to-run noise; the large gaps ar
 branches (`python benchmarks/quality_benchmark.py --seeds 0 1 2 --jobs 3`), mean and standard
 deviation over 3 seeds:
 
-| | one-to-one branch, no NMS (`nms_mode="one_to_one"`, the default) | one-to-many branch + NMS (`nms_mode="greedy"`) |
+| | one-to-one branch, no NMS (`nms_mode="one_to_one"`) | one-to-many branch + NMS (`nms_mode="greedy"`, the default) |
 |---|---:|---:|
 | mAP@50 | 0.841 ± 0.019 | 0.926 ± 0.017 |
 | mAP@50:95 | 0.665 ± 0.018 | 0.707 ± 0.007 |
@@ -395,16 +397,19 @@ positive per object is a slow teacher: three times the epochs cut the
 duplicates from 43 to 14, while mAP@50 did not rise because 128 training images overfit by then
 (the one-to-many branch fell to 0.931 as well). Published results for consistent dual assignment
 train for hundreds of epochs on COCO-scale data, where the one-to-one branch closes most of the
-gap; LOFOP has not run that experiment yet, so no COCO claim is made here. For a short run or a
-small dataset, decode with `nms_mode="greedy"`.
+gap; LOFOP has not run that experiment yet, so no COCO claim is made here. These measurements are
+why `nms_mode="greedy"` is the default.
 
-**Fallback:** the one-to-many branch is still trained, so NMS stays one setting away:
-`nms_mode="greedy"` (or `"soft"`, `"free"`) on the model or `LOFOP(..., nms_mode=...)`
-decodes it with NMS, and `export(..., nms_free=False)` writes the dense graph with the NMS
+**Choosing the mode:** both branches are always trained, so the other one is a setting away, with
+no retraining: `nms_mode="one_to_one"` (or `"soft"`, `"free"`) on the model or
+`LOFOP(..., nms_mode=...)`. Checkpoints remember it. `export(..., nms_free=True)` writes the
+NMS-free graph of a model in any mode, and `nms_free=False` the dense graph with the NMS
 contract. `nms_mode="one_to_one"` on a head without the branch raises.
 
 **Older weights:** a checkpoint saved before the branch existed (every key present except
 `head.one_to_one.*`) loads with a warning and `nms_mode="greedy"`, decoding exactly as before.
+LOFOP 1.3.2 decoded its detection models with the one-to-one branch and did not record the mode,
+so those checkpoints now decode with NMS; `LOFOP("best.pt", nms_mode="one_to_one")` restores it.
 `ApexHead(nms_free=False)` stays the constructor default, so the `-v1` configs and every head
 built without `nms_free: true` are unchanged.
 

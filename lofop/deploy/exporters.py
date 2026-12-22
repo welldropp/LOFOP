@@ -78,8 +78,9 @@ class ExportConfig:
             runtime only thresholds and sorts, marked
             ``output_format: query``. ``False`` requires a dense graph that
             needs NMS. ``None`` (default) exports whichever the model decodes.
-            The NMS-free CNN models have both branches, so either request
-            picks one (``False``: the one-to-many branch, for NMS); a request
+            The CNN models among them have both branches and decode with
+            NMS by default, so either request picks one (``True``: the
+            one-to-one branch, ``False``: the one-to-many branch); a request
             another model cannot meet raises :class:`LofopError` naming the
             models that can.
         extra: Format-specific options passed through to the exporter.

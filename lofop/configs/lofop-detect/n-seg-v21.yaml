@@ -1,8 +1,8 @@
-# LOFOP-Detect n + instance segmentation, v2.1: NMS-free like lofop-seg, with
+# LOFOP-Detect n + instance segmentation, v2.1: lofop-seg with
 # lighter towers (opt-in).
-# The head is NMS-free (one-to-one branch, as lofop-n), and the StencilHead
-# adds a one-to-one coefficient tower trained on the one-to-one assignment,
-# so inference keeps the one-to-one branch's top locations and reads their
+# The head has a one-to-one branch (as lofop-n), and the StencilHead a
+# one-to-one coefficient tower trained on the one-to-one assignment, so
+# nms_mode: one_to_one keeps that branch's top locations and reads their
 # masks with no NMS. Head and mask towers use the v2.1 batch-norm options
 # (see n-v21.yaml).
 extends: [n-v21.yaml]

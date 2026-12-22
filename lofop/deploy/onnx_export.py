@@ -20,10 +20,10 @@ masks and skeletons for the detections NMS keeps (see
 :mod:`lofop.runtime.detector`). NMS-free models (LF-DETR, ``lofop-q-*``) export through
 :class:`QueryExportWrapper`: the same ``(boxes, scores)`` pair, one row per
 query slot, marked ``output_format: query`` so runtimes skip suppression.
-NMS-free CNN models (``lofop-n/s/m/ex``, ``lofop-mb-n/s``, the seg and pose variants: an
-:class:`~lofop.models.ApexHead` with ``nms_free=True``) export their one-to-one
-branch through :class:`DenseExportWrapper`, also marked ``output_format:
-query``: every location is a slot, ranked and capped with no suppression.
+A CNN model decoding NMS-free (``nms_mode="one_to_one"``, or
+``export(..., nms_free=True)``) exports its one-to-one branch through
+:class:`DenseExportWrapper`, also marked ``output_format: query``: every
+location is a slot, ranked and capped with no suppression.
 Every file records its contract -- task,
 output layout, preprocessing -- as ``lofop.*`` metadata, so a runtime never
 has to guess how to read it.
@@ -124,8 +124,8 @@ class DenseExportWrapper(ExportModule):
     true``), so ``lofop.runtime`` and the C++ SDK (``Decoding::Auto``) take
     each location's best class, keep scores at or above the threshold, sort
     and cap them -- with no NMS, exactly as ``LofopDetect.predict`` decodes.
-    Otherwise (``nms_mode="greedy"`` on such a model) the one-to-many
-    branch is exported as a dense graph, for NMS.
+    Otherwise (``nms_mode="greedy"``, the default) the one-to-many branch
+    is exported as a dense graph, for NMS.
     """
 
     def __init__(self, model: LofopDetect) -> None:
@@ -152,12 +152,14 @@ class DenseExportWrapper(ExportModule):
         contract: dict[str, Any] = {
             "task": self.task, "output_format": "dense",
             "preprocess": {"resize": "letterbox"},
+            "max_detections": int(self.model.max_detections),
         }
-        if self.one_to_one:
+        if not self.one_to_one:
+            contract["nms_iou"] = float(self.model.nms_iou)
+        else:
             contract.update({
                 "output_format": "query", "nms_free": True,
                 "box_format": "xyxy", "box_units": "pixels", "score_kind": "probabilities",
-                "max_detections": int(self.model.max_detections),
             })
         if self.task == "segment":
             contract["mask_threshold"] = float(self.model.mask_threshold)
@@ -307,8 +309,8 @@ class QueryExportWrapper(ExportModule):
 def as_export_module(model: Any) -> ExportModule:
     """The :class:`ExportModule` that exports ``model``.
 
-    Dense LOFOP models -- NMS-free CNN detectors included, which export
-    their one-to-one branch -- are wrapped in :class:`DenseExportWrapper`,
+    Dense LOFOP models -- CNN detectors decoding NMS-free included, which
+    export their one-to-one branch -- are wrapped in :class:`DenseExportWrapper`,
     query models (LF-DETR, ``lofop-q-*``) in :class:`QueryExportWrapper`; an
     :class:`ExportModule` (as the RT-DETR adapter builds) is used as is.
 

@@ -2,9 +2,10 @@
 
 Assembles a registered backbone, neck, and head; computes training losses via
 dynamic label assignment; decodes predictions through the native C++
-class-aware NMS -- or, with an NMS-free head (consistent dual assignment, the
-default of the ``lofop-n/s/m/ex`` and ``lofop-mb-n/s`` configs), takes the
-one-to-one branch's top-scoring locations with no NMS at all.
+class-aware NMS -- or, with ``nms_mode="one_to_one"`` on an NMS-free head
+(consistent dual assignment, as the ``lofop-n/s/m/ex`` and ``lofop-mb-n/s``
+configs build), takes the one-to-one branch's top-scoring locations with no
+NMS at all.
 Everything is config-driven -- see lofop/configs/lofop-detect/.
 Design: docs/lofop-detect.md.
 """
@@ -81,16 +82,15 @@ class LofopDetect(nn.Module):
         nms_iou: IoU threshold for class-aware NMS.
         max_detections: Detections kept per image after NMS.
         nms_mode: Duplicate-removal strategy at inference.
-            ``"one_to_one"`` (the default when the head is NMS-free, i.e.
-            built with ``nms_free=True``) decodes the head's one-to-one
-            branch: each location's best class, the top ``max_detections``
-            scoring at least ``score_threshold``, no suppression at all.
-            The others decode the one-to-many branch (the only branch of a
-            head without ``nms_free``): ``"greedy"`` (the default there) is
-            classic class-aware NMS; ``"soft"`` decays overlapping scores
-            instead of dropping (better in crowds); ``"free"`` keeps only
-            locations that are the local score peak of their 3x3
-            neighborhood on their pyramid level.
+            ``"greedy"`` (the default) is classic class-aware NMS;
+            ``"soft"`` decays overlapping scores instead of dropping (better
+            in crowds); ``"free"`` keeps only locations that are the local
+            score peak of their 3x3 neighborhood on their pyramid level.
+            These three decode the one-to-many branch. ``"one_to_one"``
+            decodes the one-to-one branch of an NMS-free head (built with
+            ``nms_free=True``) instead: each location's best class, the top
+            ``max_detections`` scoring at least ``score_threshold``, no
+            suppression at all.
         soft_nms_sigma: Gaussian decay width for ``nms_mode="soft"``.
         assigner: The label assigner used in training: a built assigner,
             or ``None`` for :class:`~lofop.models.assigner.DynamicTopKAssigner`
@@ -172,9 +172,7 @@ class LofopDetect(nn.Module):
         self.score_threshold = score_threshold
         self.nms_iou = nms_iou
         self.max_detections = max_detections
-        self.nms_mode = nms_mode if nms_mode is not None else (
-            "one_to_one" if head.nms_free else "greedy"
-        )
+        self.nms_mode = nms_mode if nms_mode is not None else "greedy"
         self.soft_nms_sigma = soft_nms_sigma
         self.o2o_weight = float(o2o_weight)
         self._channels_last = False

@@ -7,12 +7,12 @@ dynamic assignment, and inference attaches a cropped, thresholded mask to
 every detection. Variants: ``lofop-seg``, ``lofop-s-seg``,
 ``lofop-ex-seg``.
 
-These variants are NMS-free (the ``-v1`` ones are not): with an NMS-free
-:class:`~lofop.models.ApexHead` and a StencilHead built with
-``one_to_one=True``, the one-to-one branch's kept locations read their mask
-coefficients from the one-to-one coefficient tower, which is trained on the
-one-to-one assignment (against the shared prototypes, detached). Inference
-then runs no NMS, like the NMS-free detectors.
+These variants can also run NMS-free (the ``-v1`` ones cannot): with an
+NMS-free :class:`~lofop.models.ApexHead` and a StencilHead built with
+``one_to_one=True``, ``nms_mode="one_to_one"`` keeps the one-to-one branch's
+top locations and reads their mask coefficients from the one-to-one
+coefficient tower, which is trained on the one-to-one assignment (against the
+shared prototypes, detached). Inference then runs no NMS.
 """
 
 from __future__ import annotations

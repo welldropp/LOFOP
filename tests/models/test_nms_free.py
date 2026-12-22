@@ -1,7 +1,7 @@
 """NMS-free CNN models: consistent dual assignment in ApexHead.
 
 Covers the one-to-one branch (built, run, supervised), the one-to-one
-assigner, the zero-NMS top-k decode, the greedy fallback, the exported
+assigner, the zero-NMS top-k decode, the default decode with NMS, the exported
 ``output_format: query`` graph (PyTorch vs lofop.runtime; the C++ leg lives in
 tests/test_cross_path_parity.py), loading weights saved without the branch,
 and the PyTorch-first conveniences (compile, half) on these models.
@@ -43,6 +43,11 @@ def tiny(name="lofop-n", **kwargs):
     return Detector(name, num_classes=3, image_size=SIZE, device="cpu", **kwargs)
 
 
+def free(name="lofop-n"):
+    """A tiny model that decodes without NMS."""
+    return tiny(name, nms_mode="one_to_one")
+
+
 def targets():
     return [
         {"boxes": torch.tensor([[8.0, 8.0, 40.0, 40.0], [30.0, 20.0, 60.0, 50.0]]),
@@ -64,18 +69,21 @@ def grad_sum(module):
 
 
 @pytest.mark.parametrize("name", NMS_FREE_VARIANTS)
-def test_cnn_detect_variants_are_nms_free_by_default(name):
+def test_cnn_detect_variants_have_both_branches_and_default_to_nms(name):
     model = Detector(name, num_classes=80, device="cpu").model
     assert model.head.nms_free and isinstance(model.head.one_to_one, OneToOneBranch)
-    assert model.nms_mode == "one_to_one" and model.nms_free
     assert isinstance(model.one_to_one_assigner, OneToOneAssigner)
+    assert model.nms_mode == "greedy" and not model.nms_free
+    model.nms_mode = "one_to_one"
+    assert model.nms_free
 
 
 @pytest.mark.parametrize("name", TASK_VARIANTS)
-def test_segmentation_and_pose_are_nms_free_by_default(name):
+def test_segmentation_and_pose_have_both_branches_and_default_to_nms(name):
     model = Detector(name, num_classes=3, device="cpu").model
-    assert model.head.nms_free and model.nms_mode == "one_to_one"
+    assert model.head.nms_free and model.nms_mode == "greedy"
     assert (model.mask_head if "seg" in name else model.keypoint_head).one_to_one
+    assert Detector(name, num_classes=3, device="cpu", nms_mode="one_to_one").model.nms_free
 
 
 @pytest.mark.parametrize("name", ["lofop-n-v1", "lofop-s-v1", "lofop-n-seg-v1",
@@ -101,15 +109,19 @@ def test_one_to_one_assigner_is_consistent_with_the_one_to_many_assigner():
 
 
 def test_inference_parameters_leave_out_the_training_only_branch():
-    model = tiny().model
+    model = free().model
     total = sum(p.numel() for p in model.parameters())
     inference = sum(p.numel() for p in model.inference_parameters())
     one_to_many = sum(p.numel() for p in model.head.branch_parameters("one_to_many"))
     one_to_one = sum(p.numel() for p in model.head.one_to_one.parameters())
     assert one_to_many == one_to_one > 0
     assert inference == total - one_to_many
+    used = {id(p) for p in model.inference_parameters()}
+    assert used >= {id(p) for p in model.head.one_to_one.parameters()}
     model.nms_mode = "greedy"  # NMS decodes the one-to-many branch instead
     assert sum(p.numel() for p in model.inference_parameters()) == total - one_to_one
+    used = {id(p) for p in model.inference_parameters()}
+    assert not used & {id(p) for p in model.head.one_to_one.parameters()}
 
 
 # -- the head ---------------------------------------------------------------------------
@@ -286,16 +298,37 @@ def test_one_to_one_assigner_supervises_one_location_per_box(monkeypatch):
     assert seen == [(2, 2), (1, 1)]
 
 
-def test_detector_trains_and_reloads_nms_free(tmp_path):
+@pytest.mark.parametrize("mode", ["one_to_one", "greedy"])
+def test_detector_trains_and_reloads_in_its_decode_mode(tmp_path, mode):
     from lofop.data.synthetic import generate_shapes_dataset
 
     data = generate_shapes_dataset(tmp_path / "shapes", num_images=8, image_size=SIZE, seed=3)
-    model = tiny()
+    model = tiny(nms_mode=mode)
     metrics = model.train(train_data=data, val_data=data, epochs=1, batch_size=4, workers=0,
                           checkpoint_dir=tmp_path / "run", device="cpu")
     assert 0.0 <= metrics.map50 <= 1.0
     again = LOFOP(tmp_path / "run" / "best.pt", device="cpu")
-    assert again.model.head.nms_free and again.model.nms_mode == "one_to_one"
+    assert again.model.head.nms_free and again.model.nms_mode == mode
+    other = LOFOP(tmp_path / "run" / "best.pt", device="cpu", nms_mode="soft")
+    assert other.model.nms_mode == "soft"  # the caller still decides
+
+
+def test_a_checkpoint_remembers_a_mode_set_on_the_model(tmp_path):
+    model = tiny()
+    model.model.nms_mode = "one_to_one"
+    again = LOFOP(model.save(tmp_path / "free.pt"), device="cpu")
+    assert again.model.nms_mode == "one_to_one"
+    model.model.nms_mode = "greedy"
+    assert LOFOP(model.save(tmp_path / "nms.pt"), device="cpu").model.nms_mode == "greedy"
+
+
+def test_a_checkpoint_that_names_no_mode_decodes_with_nms(tmp_path):
+    """LOFOP 1.3.2 wrote none: its models follow the default."""
+    path = tiny().save(tmp_path / "old.pt")
+    checkpoint = torch.load(path, weights_only=False)
+    del checkpoint["lofop"]["config"]["model"]["nms_mode"]
+    torch.save(checkpoint, path)
+    assert LOFOP(path, device="cpu").model.nms_mode == "greedy"
 
 
 # -- zero-NMS inference -----------------------------------------------------------------
@@ -311,7 +344,7 @@ def no_suppression(monkeypatch):
 
 def test_inference_is_top_k_of_the_one_to_one_branch_with_no_nms(monkeypatch):
     no_suppression(monkeypatch)
-    model = tiny().model.eval()
+    model = free().model.eval()
     model.score_threshold, model.max_detections = 0.05, 7
     images = torch.rand(2, 3, SIZE, SIZE)
     results = model.predict(images)
@@ -334,7 +367,7 @@ def test_inference_is_top_k_of_the_one_to_one_branch_with_no_nms(monkeypatch):
 
 def test_threshold_and_cap(monkeypatch):
     no_suppression(monkeypatch)
-    model = tiny().model.eval()
+    model = free().model.eval()
     images = torch.rand(1, 3, SIZE, SIZE)
     model.score_threshold, model.max_detections = 0.0, 0
     everything = model.predict(images)[0]
@@ -347,7 +380,7 @@ def test_threshold_and_cap(monkeypatch):
 
 def test_predict_in_training_mode_still_decodes_one_to_one(monkeypatch):
     no_suppression(monkeypatch)
-    model = tiny().model
+    model = free().model
     model.score_threshold = 0.0
     images = torch.rand(1, 3, SIZE, SIZE)
     model.eval()
@@ -360,12 +393,13 @@ def test_predict_in_training_mode_still_decodes_one_to_one(monkeypatch):
     assert torch.allclose(got["scores"], expected["scores"])
 
 
-def test_greedy_fallback_decodes_the_one_to_many_branch_with_nms(monkeypatch):
+@pytest.mark.parametrize("options", [{}, {"nms_mode": "greedy"}], ids=["default", "greedy"])
+def test_the_default_decodes_the_one_to_many_branch_with_nms(monkeypatch, options):
     calls = []
     original = detector_module.nms
     monkeypatch.setattr(detector_module, "nms",
                         lambda *a, **k: calls.append(1) or original(*a, **k))
-    model = tiny(nms_mode="greedy").model.eval()
+    model = tiny(**options).model.eval()
     model.score_threshold = 0.0
     hooks = []
     model.head.cls_tower.register_forward_hook(lambda *_: hooks.append("many"))
@@ -431,7 +465,8 @@ def test_the_one_to_one_keypoint_loss_leaves_the_backbone_alone():
 
 def test_pose_predicts_from_the_tower_its_mode_decodes():
     torch.manual_seed(0)
-    model = Detector("lofop-pos", num_classes=2, num_keypoints=3, device="cpu").model.eval()
+    model = Detector("lofop-pos", num_classes=2, num_keypoints=3, device="cpu",
+                     nms_mode="one_to_one").model.eval()
     model.score_threshold, model.max_detections = 0.0, 5
     x = torch.rand(1, 3, 128, 128)
     before = model.predict(x)[0]["keypoints"]
@@ -465,7 +500,7 @@ def test_old_task_weights_load_and_decode_with_nms(name, tower, tmp_path, caplog
 @pytest.fixture(scope="module")
 def exported(tmp_path_factory):
     root = tmp_path_factory.mktemp("nms_free_export")
-    model = tiny()
+    model = free()
     model.model.score_threshold, model.model.max_detections = 0.01, 30
     return model, model.export(root / "model.onnx"), root
 
@@ -520,7 +555,30 @@ def test_export_nms_free_flag_picks_the_branch(exported):
         model.model.nms_mode = "one_to_one"
 
 
-def test_dense_fallback_export_matches_torch_greedy(exported):
+def test_the_default_export_is_a_dense_graph_for_nms(tmp_path):
+    pytest.importorskip("onnxruntime")
+    from lofop.runtime import Detector as RuntimeDetector
+
+    runtime = RuntimeDetector(tiny().export(tmp_path / "model.onnx"))
+    assert runtime.output_format == "dense" and not runtime.metadata.get("nms_free")
+
+
+def test_a_dense_export_follows_the_models_nms_settings(tmp_path):
+    """Its NMS runs in the runtime, which must use the model's IoU and cap."""
+    pytest.importorskip("onnxruntime")
+    model = tiny()
+    model.model.nms_iou, model.model.max_detections = 0.3, 12
+    path = model.export(tmp_path / "model.onnx")
+    ours = model.predict(picture(), conf=0.01)[0]
+    theirs = LOFOP(path).predict(picture(), conf=0.01)[0]
+    assert 0 < len(ours) <= 12 and list(ours.labels) == list(theirs.labels)
+    assert np.abs(np.array(ours.boxes) - np.array(theirs.boxes)).max() < 1e-3
+    loose = LOFOP(path, nms_iou=0.95, max_detections=300)  # the caller still decides
+    assert (loose.runtime.nms_iou, loose.runtime.max_detections) == (0.95, 300)
+    assert len(loose.predict(picture(), conf=0.01)[0]) > len(theirs)
+
+
+def test_dense_export_matches_torch_greedy(exported):
     pytest.importorskip("onnxruntime")
     model, _, root = exported
     model.model.nms_mode = "greedy"
@@ -572,8 +630,9 @@ def test_weights_without_the_one_to_one_branch_load_and_fall_back_to_nms(tmp_pat
 # -- PyTorch-first conveniences ----------------------------------------------------------
 
 
-def test_compile_predicts_like_the_uncompiled_model(tmp_path):
-    model = tiny()
+@pytest.mark.parametrize("mode", ["one_to_one", "greedy"])
+def test_compile_predicts_like_the_uncompiled_model(tmp_path, mode):
+    model = tiny(nms_mode=mode)
     image = picture()
     before = model.predict(image, conf=0.0)[0]
     assert model.compile(backend="eager") is model and model.compiled
@@ -585,7 +644,7 @@ def test_compile_predicts_like_the_uncompiled_model(tmp_path):
 
 
 def test_half_runs_the_nms_free_decode():
-    model = tiny().half()
+    model = free().half()
     result = model.predict(picture(), conf=0.0)[0]
     assert model.dtype == torch.float16 and len(result) > 0
     assert all(isinstance(score, float) for score in result.scores)

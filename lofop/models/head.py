@@ -18,8 +18,9 @@ same shape beside its own (*one-to-many*) towers -- consistent dual
 assignment. In training both run: the one-to-many branch learns from several
 positives per object (rich gradients for the shared backbone and neck), the
 one-to-one branch from exactly one, so it learns to fire once per object. At
-inference only the one-to-one branch runs and its top-scoring locations are
-the detections, with no Non-Maximum Suppression.
+inference the model runs one of them (:class:`~lofop.models.LofopDetect`'s
+``nms_mode``): the one-to-many branch with Non-Maximum Suppression, or the
+one-to-one branch, whose top-scoring locations are the detections without it.
 
 v2.1 options (all off by default, so existing configs and checkpoints are
 unchanged): ``norm="bn"`` builds the towers from
@@ -189,12 +190,12 @@ class ApexHead(nn.Module):
         cls_width: Width of the classification tower (default ``width``).
         reg_width: Width of the regression tower (default ``width``).
         nms_free: Add the one-to-one branch (consistent dual assignment):
-            trained beside the one-to-many towers, it alone runs at
-            inference, one location per object, so no NMS is needed. The
+            trained beside the one-to-many towers on one location per
+            object, so a model can decode it alone with no NMS. The
             ``lofop-n/s/m/ex`` and ``lofop-mb-n/s`` configs turn it on, as
             do their segmentation and pose variants; ``False`` (the default
             here) keeps the single-branch head that the ``-v1`` configs --
-            and checkpoints saved before a model became NMS-free -- use.
+            and checkpoints saved before a model had the branch -- use.
         norm: ``"gn"`` (default): group-norm towers, as in v2. ``"bn"``
             (v2.1): shared convolutions with one batch-norm per level
             (:class:`~lofop.models.blocks.LevelTower`), folded away by
@@ -341,9 +342,9 @@ class ApexHead(nn.Module):
         """The parameters only ``branch`` uses.
 
         ``"one_to_many"`` is the head's own towers and output convolutions,
-        ``"one_to_one"`` the :class:`OneToOneBranch` (none without it). An
-        NMS-free model deploys only its one-to-one branch, so its
-        inference-time parameter count leaves the one-to-many ones out.
+        ``"one_to_one"`` the :class:`OneToOneBranch` (none without it). A
+        model deploys the branch it decodes, so its inference-time parameter
+        count leaves the other one's out.
         """
         if branch not in BRANCHES:
             raise ModelError("Unknown head branch", context={"got": branch, "known": BRANCHES})

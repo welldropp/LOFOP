@@ -195,7 +195,7 @@ Detector(
     image_size=None,            # square inference resolution (640, or the checkpoint's)
     device=None,                # "cpu" / "cuda"; auto-selects CUDA when available
     num_keypoints=None,         # pose variants only
-    nms_mode=None,              # "one_to_one" | "greedy" | "soft" | "free"; CNN variants
+    nms_mode=None,              # "greedy" (default) | "one_to_one" | "soft" | "free"; CNN variants
     pretrained=False,           # True: download the variant's published weights
 )
 ```
@@ -416,29 +416,31 @@ path written is set as `save_path` on each returned `Results`; without `save=Tru
 stays `None` and nothing touches the disk. To draw a result yourself, use
 `result.plot()` or `result.save(path)` (chapter 4).
 
-### Duplicate removal: NMS-free by default
+### Duplicate removal: NMS, or NMS-free
 
-The CNN detectors `lofop-n`, `-s`, `-m`, `-ex`, `lofop-mb-n` and `-mb-s` are **NMS-free**:
-their head carries a second, *one-to-one* branch trained beside the usual *one-to-many*
-one (consistent dual assignment, chapter 7 and `docs/lofop-detect.md` section 2.7). At
-inference only the one-to-one branch runs, and the detections are simply its top-scoring
+The CNN models decode with class-aware NMS by default (`nms_mode="greedy"`). The detectors
+`lofop-n`, `-s`, `-m`, `-ex`, `lofop-mb-n` and `-mb-s` can also run **NMS-free**: their head
+carries a second, *one-to-one* branch trained beside the usual *one-to-many* one (consistent
+dual assignment, chapter 7 and `docs/lofop-detect.md` section 2.7). With
+`nms_mode="one_to_one"` only that branch runs, and the detections are simply its top-scoring
 locations: each location's best class, those at or above the confidence threshold, highest
 first, at most `max_detections`. There is no NMS and no IoU threshold, in PyTorch, in
 `lofop.runtime` and in the C++ SDK alike.
 
-The one-to-many branch is still there, so NMS stays available as a fallback:
-
 ```python
-det = Detector("lofop-n", num_classes=80)            # nms_mode "one_to_one": no NMS
+det = Detector("lofop-n", num_classes=80)            # nms_mode "greedy": NMS
 det = Detector("lofop-n", num_classes=80, nms_mode="soft")
-det.model.nms_mode = "greedy"          # changeable at runtime
-det.model.nms_free                     # False now: NMS on the one-to-many branch
+det.model.nms_mode = "one_to_one"      # changeable at runtime, no retraining
+det.model.nms_free                     # True now: the one-to-one branch, no NMS
 ```
+
+Training trains both branches in every mode, and `save()` and training checkpoints remember
+the mode. NMS is the default because it scores higher in our small benchmark (chapter 7).
 
 | Mode | Behaviour | Use when |
 |---|---|---|
-| `one_to_one` *(default; also seg / pose)* | top-k of the one-to-one branch; no NMS | general use, exports with no NMS step |
-| `greedy` *(default of `-v1`)* | classic class-aware NMS on the one-to-many branch | the fallback; a short training run |
+| `greedy` *(default)* | classic class-aware NMS on the one-to-many branch | general use |
+| `one_to_one` | top-k of the one-to-one branch; no NMS | exports with no NMS step; compare its mAP with `greedy` first |
 | `soft` | decays overlapping scores instead of dropping them | crowded scenes, touching objects |
 | `free` | keeps only 3&times;3 local score peaks; no suppression loop | latency matters |
 
@@ -528,23 +530,25 @@ characters as they are, and `plot()` writes each string in place of the class na
 ## 5. Choosing a model
 
 Two native families, LOFOP (CNN, dense heads) and LF-DETR (transformer), all pure
-configuration. All of them are **NMS-free** except the `-v1` models. Measured parameter counts at 80 classes (the parameters inference uses; the
-NMS-free CNN models train a second head branch, chapter 7):
+configuration. LF-DETR and the `lofop-q-*` variants never need NMS. The CNN models decode with
+NMS by default, and those marked *NMS optional* can also run without it
+(`nms_mode="one_to_one"`, chapter 3); the `-v1` models cannot. Measured parameter counts at 80
+classes (the parameters inference uses; the CNN models train a second head branch, chapter 7):
 
 | Name | Class | Params | Task | Notes |
 |---|---|---:|---|---|
-| `lofop-mb-n` | LofopDetect | 0.91M | detection | **NMS-free**, SwiftNetV2 backbone, smallest |
-| `lofop-mb-s` | LofopDetect | 3.46M | detection | **NMS-free**, SwiftNetV2 backbone |
-| `lofop-n` | LofopDetect | 1.79M | detection | **NMS-free**, edge-first |
-| `lofop-s` | LofopDetect | 5.12M | detection | **NMS-free**, reference variant, the default |
-| `lofop-m` | LofopDetect | 11.00M | detection | **NMS-free**, balanced GPU variant |
-| `lofop-ex` | LofopDetect | 21.69M | detection | **NMS-free**, highest accuracy |
-| `lofop-seg` | LofopSegment | 1.94M | + masks | **NMS-free**, prototype mask branch |
-| `lofop-s-seg` | LofopSegment | 5.47M | + masks | **NMS-free** |
-| `lofop-ex-seg` | LofopSegment | 22.64M | + masks | **NMS-free** |
-| `lofop-pos` / `lofop-pose` | LofopPose | 1.89M | + keypoints | **NMS-free**, 17 keypoints by default |
-| `lofop-s-pose` | LofopPose | 5.33M | + keypoints | **NMS-free** |
-| `lofop-ex-pose` | LofopPose | 22.22M | + keypoints | **NMS-free** |
+| `lofop-mb-n` | LofopDetect | 0.91M | detection | NMS optional, SwiftNetV2 backbone, smallest |
+| `lofop-mb-s` | LofopDetect | 3.46M | detection | NMS optional, SwiftNetV2 backbone |
+| `lofop-n` | LofopDetect | 1.79M | detection | NMS optional, edge-first |
+| `lofop-s` | LofopDetect | 5.12M | detection | NMS optional, reference variant, the default |
+| `lofop-m` | LofopDetect | 11.00M | detection | NMS optional, balanced GPU variant |
+| `lofop-ex` | LofopDetect | 21.69M | detection | NMS optional, highest accuracy |
+| `lofop-seg` | LofopSegment | 1.94M | + masks | NMS optional, prototype mask branch |
+| `lofop-s-seg` | LofopSegment | 5.47M | + masks | NMS optional |
+| `lofop-ex-seg` | LofopSegment | 22.64M | + masks | NMS optional |
+| `lofop-pos` / `lofop-pose` | LofopPose | 1.89M | + keypoints | NMS optional, 17 keypoints by default |
+| `lofop-s-pose` | LofopPose | 5.33M | + keypoints | NMS optional |
+| `lofop-ex-pose` | LofopPose | 22.22M | + keypoints | NMS optional |
 | `lf-detr-n` | LFDETR | 2.22M | detection | **NMS-free** transformer, chapter 11 |
 | `lf-detr-s` | LFDETR | 6.16M | detection | **NMS-free** transformer |
 | `lf-detr-ex` | LFDETR | 23.86M | detection | **NMS-free**, attention at strides 16 and 32 |
@@ -852,9 +856,9 @@ Native rows: parameters and FLOPs measured by `scripts/generate_zoo_table.py` (F
 MACs of convolutions, linear layers and attention for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
 input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` (with their
-seg / pose variants) and `lofop-mb-n/s` are NMS-free (consistent dual assignment) and deploy
-their one-to-one head branch only, so the one-to-many branch they also train with is counted in
-neither. AP is `pending` until COCO pretraining completes and the weights are published.
+seg / pose variants) and `lofop-mb-n/s` train two head branches (consistent dual assignment)
+and deploy one of them, so the branch that is not decoded is counted in neither. The two have
+the same size. AP is `pending` until COCO pretraining completes and the weights are published.
 
 Published figures, quoted from the authors (not re-measured by LOFOP):
 
@@ -1474,6 +1478,8 @@ The `-v1` models keep `DynamicTopKAssigner` and the plain neck, so they train as
 ```python
 model = LOFOP("lofop-s", num_classes=2)
 model.train(data="data.yaml", epochs=300)
+model.predict("street.jpg")              # one-to-many branch + NMS, the default
+model.model.nms_mode = "one_to_one"
 model.predict("street.jpg")              # one-to-one branch, no NMS
 ```
 
@@ -1498,9 +1504,13 @@ NMS (means of 6 seeds; `docs/lofop-detect.md` section 2.7 has every measurement)
 either way, so you can pick at inference:
 
 ```python
-model = LOFOP("runs/train/best.pt", nms_mode="greedy")   # one-to-many branch + NMS
-model.export("model.onnx", nms_free=False)               # dense graph + NMS
+model = LOFOP("runs/train/best.pt", nms_mode="one_to_one")   # one-to-one branch, no NMS
+model.export("model.onnx")                                   # an NMS-free graph
 ```
+
+Validation during training scores the mode the model decodes with, so `best.pt` is the best
+epoch for that mode: set `nms_mode="one_to_one"` before training a model you will deploy
+NMS-free.
 
 To change the one-to-one assigner, name one in the config:
 
@@ -1520,9 +1530,8 @@ saved by LOFOP 1.3.2 or earlier, before those models had the branch.
 **Segmentation and pose** (`lofop-seg`, `lofop-pos` and their `s` / `ex` sizes) train both
 branches too. The mask head has a second coefficient tower and the keypoint head a second
 keypoint tower (`one_to_one: true` in `mask_head` / `keypoint_head`), supervised on the
-one-to-one assignment (losses `o2o_mask`, `o2o_kpt`). `predict` and `export` run those
-towers alone; `nms_mode="greedy"` runs the one-to-many ones with NMS. The comparison above
-applies to them as well: after a short run, check both decodes.
+one-to-one assignment (losses `o2o_mask`, `o2o_kpt`). `nms_mode="one_to_one"` runs those
+towers alone; the default runs the one-to-many ones with NMS.
 
 ### v2.1 options: lighter heads, NMS-free segmentation, faster LF-DETR
 
@@ -1566,11 +1575,10 @@ model:
   backbone and neck; the forward pass is unchanged. **`o2o_weight`** scales its loss terms.
 - **NMS-free segmentation** (`lofop-seg` has it too). With an NMS-free head and `mask_head.one_to_one: true`, the
   StencilHead gets a second coefficient tower trained on the one-to-one assignment
-  (against the shared prototypes, detached). `predict` keeps the one-to-one branch's top
-  locations and reads their masks with no NMS. The ONNX export is a query graph
-  (`nms_free: true`), and `lofop.runtime` builds the masks without PyTorch.
-  `nms_mode="greedy"` still decodes the one-to-many branch and its own coefficients with
-  NMS.
+  (against the shared prototypes, detached). With `nms_mode="one_to_one"`, `predict` keeps
+  the one-to-one branch's top locations and reads their masks with no NMS, the ONNX export
+  is a query graph (`nms_free: true`), and `lofop.runtime` builds the masks without PyTorch.
+  The default decodes the one-to-many branch and its own coefficients with NMS.
 - **`cross_attention_levels: [1, 2]`** (LF-DETR) makes the decoder's cross-attention read
   only the P4/P5 tokens: 2,000 of the 8,400 at 640 px. Query selection still ranks every
   level, so small objects can still seed queries. `num_queries` sets the query count (and
@@ -1703,8 +1711,8 @@ same bilinear upsampling, box crop and threshold as `predict`. Measured on one m
 PyTorch and the ONNX runtime returned the same 22 detections with no mask pixel
 disagreeing.
 
-Masks come out without NMS: each object's one-to-one location carries its own mask
-coefficients (chapter 7). `lf-detr-seg` puts the same prototype masks on LF-DETR's query
+With `nms_mode="one_to_one"` masks come out without NMS: each object's one-to-one location
+carries its own mask coefficients (chapter 7). `lf-detr-seg` puts the same prototype masks on LF-DETR's query
 slots (chapter 11).
 
 ## 10. Pose estimation
@@ -1720,8 +1728,8 @@ print(hit.keypoints[0])     # [[x, y, visibility], ...] in original image pixels
 
 **VertexHead** regresses, at every pyramid location and for each keypoint, an `(x, y)`
 offset from the location centre plus a visibility logit. A detection's skeleton is read
-off at its winning location &mdash; no heatmaps, no second-stage crop, and no NMS: a
-second keypoint tower is trained on the one-to-one assignment (chapter 7).
+off at its winning location &mdash; no heatmaps and no second-stage crop. A second keypoint
+tower is trained on the one-to-one assignment, for `nms_mode="one_to_one"` (chapter 7).
 
 `num_keypoints` defaults to 17 (the COCO person skeleton) and is configurable:
 
@@ -2144,19 +2152,18 @@ match the ONNX export to float tolerance, compile with
 `core.compile_model(path, "CPU", {"INFERENCE_PRECISION_HINT": "f32"})`.
 
 `nms_free=True` makes the NMS-free requirement explicit: the export goes ahead only for a
-model whose graph needs no NMS (`lofop-n/s/m/ex`, `lofop-mb-n/s`, `lf-detr-*`,
-`lf-detr-*-seg`, `lofop-q-*`, RT-DETR, RF-DETR), and a dense model raises `LofopError`
-naming the models that qualify. Use it in a deployment script that must never ship an
-NMS step. `nms_free=False` asserts the opposite. Left out, the graph is whatever the
-model decodes. The NMS-free CNN detectors carry both head branches (chapter 3), so for
-them the flag picks one: `nms_free=False` exports the one-to-many branch as a dense graph
-that runtimes decode with NMS.
+model that has a graph without NMS (`lofop-n/s/m/ex` with their seg / pose variants,
+`lofop-mb-n/s`, `lf-detr-*`, `lf-detr-*-seg`, `lofop-q-*`, RT-DETR, RF-DETR), and any other
+raises `LofopError` naming the models that qualify. Use it in a deployment script that must
+never ship an NMS step. `nms_free=False` asserts the opposite. Left out, the graph is whatever
+the model decodes. The CNN models carry both head branches (chapter 3), so for them the flag
+picks one, whatever their `nms_mode`.
 
 ```python
 LOFOP("lf-detr-s-seg").export("model.onnx", nms_free=True)   # ok
-LOFOP("lofop-s").export("model.onnx")                        # NMS-free graph (one-to-one)
-LOFOP("lofop-s").export("dense.onnx", nms_free=False)        # one-to-many branch + NMS
-LOFOP("lofop-seg").export("model.onnx", nms_free=True)       # LofopError
+LOFOP("lofop-s").export("model.onnx")                        # one-to-many branch, for NMS
+LOFOP("lofop-s").export("free.onnx", nms_free=True)          # NMS-free graph (one-to-one)
+LOFOP("lofop-s-v1").export("model.onnx", nms_free=True)      # LofopError
 ```
 
 Every model exports: dense detection, segmentation and pose, LF-DETR and the
@@ -2169,8 +2176,9 @@ in the graph's metadata (`lofop.*` entries), OpenVINO in the IR's runtime info,
 TorchScript in an embedded `lofop.json`, LiteRT in a `.lofop.json` file beside the
 model. The contract holds the class names, image size, task (`detect` / `segment` /
 `pose`), LOFOP version, output layout (`dense` for NMS models, `query` for NMS-free
-ones, with `nms_free: true` on the NMS-free CNN detectors), the preprocessing (`letterbox`, or `stretch` with mean/std for the third-party
-DETRs) and the names of the graph outputs. So `LOFOP("model.onnx")` returns named
+ones, with `nms_free: true` on a CNN model's one-to-one graph), the NMS settings of a dense
+graph (`nms_iou`, `max_detections`), the preprocessing (`letterbox`, or `stretch` with mean/std
+for the third-party DETRs) and the names of the graph outputs. So `LOFOP("model.onnx")` returns named
 detections &mdash; with masks or keypoints for seg / pose models, with no NMS for
 LF-DETR &mdash; and nothing has to be configured by hand.
 
@@ -2248,7 +2256,7 @@ detections = postprocess_dense(
 )
 ```
 
-For an NMS-free graph (LF-DETR) the last step is `select_slots` instead: each slot's
+For an NMS-free graph (LF-DETR, or a CNN model's one-to-one branch) the last step is `select_slots` instead: each slot's
 best class, thresholded and sorted, no suppression:
 
 ```python
@@ -2293,7 +2301,7 @@ from lofop.runtime import Detector
 det = Detector(
     "model.onnx",
     score_threshold=0.25,
-    nms_iou=0.6,
+    nms_iou=0.6,              # default: the value stored in the file, as for the cap
     max_detections=300,
     class_names=["cat", "dog"],
     soft_nms=False,
@@ -2822,15 +2830,13 @@ Exactly what it says; the error reports both numbers.
 and how large your validation set is, since it is evaluated every epoch. Variant `ex` is
 roughly 7&times; the cost of `n`.
 
-**Predictions are duplicated.** On an NMS-free model (`det.model.nms_free` is `True`)
-the one-to-one branch has not yet learned to fire once per object: train longer, raise
-`conf`, or decode with NMS (`nms_mode="greedy"`, chapter 3). With NMS, lower `nms_iou`
-or try `nms_mode="soft"`. LF-DETR does not duplicate by construction.
+**Predictions are duplicated.** Lower `nms_iou` or try `nms_mode="soft"`. With `nms_mode="one_to_one"` (`det.model.nms_free` is `True`) the
+one-to-one branch has not yet learned to fire once per object: train longer, raise `conf`,
+or go back to NMS (`nms_mode="greedy"`, chapter 3). LF-DETR does not duplicate by construction.
 
 **`nms_mode 'one_to_one' needs an NMS-free head`**
-The model was built without the one-to-one branch: a segmentation or pose model, a
-`-v1` model, or a checkpoint saved before LOFOP's CNN detectors became NMS-free (it
-loads with `nms_mode="greedy"` and a warning). Use `"greedy"`, `"soft"` or `"free"`,
+The model was built without the one-to-one branch: a `-v1` model, or a config without
+`head.nms_free: true`. Use `"greedy"`, `"soft"` or `"free"`,
 or retrain from the current config.
 
 **Everything is detected as one class.** A single-class model detects one class. Train
@@ -2854,7 +2860,7 @@ and, loaded on first use, `LOFOP`, `Results`, `list_models` (all torch-free) and
 
 ```python
 LOFOP(model, **kwargs) -> Detector | OnnxModel     # both are LOFOP instances
-OnnxModel(model, *, score_threshold=0.25, nms_iou=0.6, max_detections=300,
+OnnxModel(model, *, score_threshold=0.25, nms_iou=None, max_detections=None,
           class_names=None, image_size=None, device=None, providers=None,
           nms_mode=None, **runtime_kwargs)
 .predict / .track / .add_callback / .names / .summary()   # as on Detector

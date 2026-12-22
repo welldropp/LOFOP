@@ -93,7 +93,8 @@ class Detector:
         model: Path to a ``.onnx`` file produced by
             :func:`lofop.deploy.export_onnx`.
         score_threshold: Minimum class score for a candidate to survive.
-        nms_iou: IoU threshold for class-aware NMS.
+        nms_iou: IoU threshold for class-aware NMS (default: the one the
+            export recorded, else 0.6).
         max_detections: Cap on detections returned per image (default: the
             cap the export recorded, else 300).
         class_names: Optional class-index to name mapping. Defaults to the
@@ -117,7 +118,7 @@ class Detector:
         model: str | Path,
         *,
         score_threshold: float = 0.25,
-        nms_iou: float = 0.6,
+        nms_iou: float | None = None,
         max_detections: int | None = None,
         class_names: Sequence[str] | None = None,
         image_size: int | None = None,
@@ -131,7 +132,6 @@ class Detector:
                 "ONNX model not found", context={"path": str(self.model_path)}
             )
         self.score_threshold = float(score_threshold)
-        self.nms_iou = float(nms_iou)
         self.soft_nms = bool(soft_nms)
         self.pad_value = float(pad_value)
 
@@ -143,6 +143,11 @@ class Detector:
         self.max_detections = int(
             max_detections if max_detections is not None
             else stored_cap if isinstance(stored_cap, int) else 300
+        )
+        stored_iou = self.metadata.get("nms_iou")
+        self.nms_iou = float(
+            nms_iou if nms_iou is not None
+            else stored_iou if isinstance(stored_iou, (int, float)) else 0.6
         )
         self.task = str(self.metadata.get("task", "detect"))
         self.output_format = str(self.metadata.get("output_format", "dense"))

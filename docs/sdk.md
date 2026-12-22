@@ -204,7 +204,7 @@ det.export("model.onnx")                       # ONNX, verified via onnxruntime
 det.export("model.xml", half=True)             # OpenVINO FP16 (suffix picks the format)
 det.export(format="onnx", dynamic=True)        # -> runs/export/model.onnx
 det.export("m.onnx", opset=18, verify=False)   # kwargs pass to the deploy layer
-det.export("m.onnx", nms_free=True)            # require an NMS-free graph (LF-DETR, ...)
+det.export("m.onnx", nms_free=True)            # an NMS-free graph, or an error
 ```
 
 Formats are `Exporter` classes in the `lofop.registries.EXPORTERS` registry (`onnx`,
@@ -214,10 +214,10 @@ honour (`half`/`int8` for ONNX, `dynamic` for LiteRT) raise an error naming the 
 that can. Exports store the class names, image size, task and output contract, which
 `LOFOP("model.onnx")` reads back. The exported graph contains network + box decoding;
 finish inference torch-free with `lofop.deploy.postprocess_dense` for dense models or
-`lofop.deploy.postprocess.select_slots` for NMS-free ones (the `lofop-n/s/m/ex/mb-n/mb-s`
-models with their seg / pose variants, LF-DETR, `lf-detr-seg`, `lofop-q-*`). `nms_free=True` fails with a `LofopError`
-for a model that needs NMS (`-v1`); `nms_free=False` exports an NMS-free
-CNN model's one-to-many branch as a dense graph. See [docs/deploy.md](deploy.md).
+`lofop.deploy.postprocess.select_slots` for NMS-free ones (LF-DETR, `lf-detr-seg`,
+`lofop-q-*`, and the CNN models with `nms_mode="one_to_one"`). The CNN models export a dense
+graph by default; `nms_free=True` exports their one-to-one branch as an NMS-free graph, and
+fails with a `LofopError` for a model that has none (`-v1`). See [docs/deploy.md](deploy.md).
 
 ## Weights: `save()` / `checkpoint=`
 

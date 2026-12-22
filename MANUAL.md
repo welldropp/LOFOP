@@ -460,13 +460,13 @@ duplicate-removal strategies at inference:
 
 | Mode | What it does | When to use |
 |---|---|---|
-| `one_to_one` (default of `n`/`s`/`m`/`ex`/`mb-n`/`mb-s`) | NMS-free: the head's one-to-one branch, top-k with no suppression | general use; exports with no NMS step |
-| `greedy` (default of seg, pose and `-v1`) | classic class-aware NMS on the one-to-many branch | the fallback; short training runs |
+| `greedy` (default) | classic class-aware NMS on the one-to-many branch | general use |
+| `one_to_one` | NMS-free: the head's one-to-one branch, top-k with no suppression | exports with no NMS step, no IoU threshold; compare its mAP with `greedy` first |
 | `soft` | decays overlapping scores (gaussian, `soft_nms_sigma`) instead of dropping | crowded scenes with touching objects |
 | `free` | keeps only 3x3 local score peaks -- pure tensor math, no suppression loop | latency-critical paths; large candidate counts |
 
-`one_to_one` needs a head trained with its one-to-one branch (`head.nms_free: true`, the
-default of the six detection configs); see `docs/lofop-detect.md` section 2.7.
+`one_to_one` needs a head trained with its one-to-one branch (`head.nms_free: true`, as in
+every config except the `-v1` ones); see `docs/lofop-detect.md` section 2.7.
 
 Config keys: `model.nms_mode`, `model.soft_nms_sigma`. At runtime:
 `det.model.nms_mode = "soft"`.

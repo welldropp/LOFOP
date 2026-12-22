@@ -23,16 +23,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   other built-in format had it; the `int8` option stays for plugin formats.
 
 ### Changed
-- **`lofop-seg`, `lofop-pos` and their `s` / `ex` sizes are NMS-free**, like the detectors.
+- **The CNN models decode with NMS by default** (`nms_mode="greedy"`). 1.3.2 decoded
+  `lofop-n/s/m/ex` and `lofop-mb-n/s` without it. On our small benchmark (synthetic shapes, 3
+  seeds) the same weights score 0.926 mAP@50 with NMS and 0.841 without; no COCO result exists
+  yet. NMS-free decoding stays: `LOFOP(..., nms_mode="one_to_one")` or
+  `export(..., nms_free=True)`.
+  - A detection checkpoint from 1.3.2 now returns the detections of its NMS branch. Pass
+    `nms_mode="one_to_one"` when loading it to keep the old ones.
+  - Files exported earlier keep their own output format and are decoded as before.
+  - New checkpoints record the mode, so a model set to `one_to_one` reloads that way.
+- **`lofop-seg`, `lofop-pos` and their `s` / `ex` sizes can run NMS-free**, like the detectors.
   They train a one-to-one head branch with its own mask-coefficient or keypoint tower
-  (`VertexHead(one_to_one=True)` is new; losses `o2o_mask`, `o2o_kpt`), and predict and export
-  with it alone (`output_format: query`). Their inference parameter counts do not change. After
-  a short training run compare with `nms_mode="greedy"`, the previous NMS decode. Checkpoints
-  saved earlier load and decode with NMS as before. The `-v1` configs are unchanged.
+  (`VertexHead(one_to_one=True)` is new; losses `o2o_mask`, `o2o_kpt`), which
+  `nms_mode="one_to_one"` predicts and exports with alone (`output_format: query`). Their
+  inference parameter counts do not change. Checkpoints saved earlier load and decode with NMS
+  as before. The `-v1` configs are unchanged.
 - An exported NMS-free pose model needs this version of `lofop.runtime`; older versions
   return its boxes without keypoints.
 
 ### Fixed
+- A dense export did not say which NMS settings its model uses, so a model with its own
+  `nms_iou` or `max_detections` returned other detections from `LOFOP("model.onnx")` than from
+  PyTorch. The file now records both and the runtime uses them unless you pass your own.
 - Exporting to OpenVINO (OCR models included) overwrote and then deleted an
   `.onnx` file of the same name. The intermediate ONNX file now lives in a scratch folder
   (`lofop.deploy.exporters.intermediate_onnx`).

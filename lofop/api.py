@@ -503,7 +503,8 @@ class OnnxModel(LOFOP):
     Args:
         model: Path to the ``.onnx`` file.
         score_threshold: Default confidence threshold.
-        nms_iou: IoU threshold for class-aware NMS.
+        nms_iou: IoU threshold for class-aware NMS (default: the export's
+            own, else 0.6).
         max_detections: Cap on detections per image (default: the export's
             own, else 300).
         class_names: Class names; defaults to those the export stored.
@@ -519,7 +520,7 @@ class OnnxModel(LOFOP):
         model: str | Path,
         *,
         score_threshold: float = 0.25,
-        nms_iou: float = 0.6,
+        nms_iou: float | None = None,
         max_detections: int | None = None,
         class_names: list[str] | None = None,
         image_size: int | None = None,
