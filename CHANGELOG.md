@@ -42,6 +42,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   return its boxes without keypoints.
 
 ### Fixed
+- **Pose training crashed on an image whose objects have no keypoints** ("Target size must be the
+  same as input size"), so one unlabelled person stopped the run. Such objects now train their
+  boxes only. A dataset without any keypoints, or with another number of them than the model
+  predicts, gets an error that says what to change.
 - Training options a model does not have gave a raw Python error or nothing at all: TrOCR ignored
   `resume=` and `devices=`, and under `torchrun` RT-DETR, D-FINE and the OCR models trained one
   separate copy per process into the same folder. `resume`, `devices`, `device="0,1"` and
@@ -107,6 +111,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Book): train, evaluate, predict, track, export formats, run tracking, resume, multi-GPU,
   `lofop.runtime` and the C++ SDK. The tests run every claim on small random models, the export
   formats with their real converters where those are installed.
+- One pipeline test per trainable family (`tests/models/test_pipelines.py`): train an epoch,
+  evaluate, export, reload the export, predict with both, find the run in `lofop.mlops`.
 - **Mask AP for segmentation models** (`lofop-seg`, `lf-detr-seg`, `rfdetr-seg-*`), which were
   scored on their boxes only. `evaluate()` and every training epoch return `mask_map50` and
   `mask_map50_95`; `protocol="coco"` adds `mask_map75` and the three sizes and gives exactly the

@@ -237,6 +237,8 @@ class DetectionTorchDataset(TorchDataset):
         self.include_keypoints = include_keypoints
         self.evaluation_masks = evaluation_masks and not self.augment and has_outlines(dataset)
         self.class_index = dataset.category_index()
+        #: Keypoints per object: the same for every image, also one that labels none.
+        self.num_keypoints = max(keypoint_counts(dataset), default=0) if include_keypoints else 0
         if flip_index is None and include_keypoints:
             flip_index = _flip_index_from_names(dataset)
         self.flip_index = list(flip_index) if flip_index is not None else None
@@ -435,9 +437,7 @@ class DetectionTorchDataset(TorchDataset):
                 "Inconsistent keypoint counts within one image",
                 context={"image": sample.image, "counts": sorted(counts)},
             )
-        num_kp = counts.pop() if counts else 0
-        if num_kp == 0:
-            return torch.zeros((len(objects), 0, 3))
+        num_kp = counts.pop() if counts else self.num_keypoints
         rows = []
         for ann in objects:
             if ann.keypoints:
@@ -450,12 +450,18 @@ class DetectionTorchDataset(TorchDataset):
                 ])
             else:
                 rows.append([[0.0, 0.0, 0.0]] * num_kp)
-        return torch.tensor(rows, dtype=torch.float32)
+        return torch.tensor(rows, dtype=torch.float32).reshape(len(objects), num_kp, 3)
 
 
 def _objects(sample: Sample) -> list[BoxAnnotation]:
     """The annotations that are single objects: COCO crowd regions are not targets."""
     return [ann for ann in sample.annotations if not ann.is_crowd]
+
+
+def keypoint_counts(dataset: Dataset) -> set[int]:
+    """How many keypoints the dataset's objects have, leaving out those with none."""
+    return {len(ann.keypoints) for sample in dataset.samples for ann in _objects(sample)
+            if ann.keypoints}
 
 
 def _flip_index_from_names(dataset: Dataset) -> list[int] | None:

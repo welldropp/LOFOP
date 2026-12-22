@@ -18,6 +18,7 @@ np = pytest.importorskip("numpy")
 transformers = pytest.importorskip("transformers")
 
 import families  # noqa: E402
+import test_pipelines  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from lofop import LOFOP, Detector  # noqa: E402
@@ -91,6 +92,8 @@ def test_every_model_belongs_to_the_family_that_serves_it(built):
 
 
 def test_yes_cells_are_tested_somewhere():
+    trainable = {family.name for family in FAMILIES if family.train}
+    assert trainable == set(test_pipelines.TRAINABLE)
     for family in FAMILIES:
         assert family.runtime == ("onnx" in family.export)
         if not family.train:

@@ -405,6 +405,23 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
     ) from error
 
 
+def _check_keypoints(dataset: Dataset, expected: int) -> None:
+    """Refuse to train a pose model on a dataset without its number of keypoints."""
+    from lofop.training.torch_data import keypoint_counts
+
+    counts = sorted(keypoint_counts(dataset))
+    if not counts:
+        raise LofopError(
+            "Pose training needs keypoints, and no object of this dataset has any. Label them "
+            "(COCO \"keypoints\"), or train boxes with LOFOP('lofop-n')",
+            context={"dataset": dataset.name})
+    if counts != [expected]:
+        raise LofopError(
+            f"This pose model predicts {expected} keypoints per object and the dataset has "
+            f"{' or '.join(map(str, counts))}; build it to match with "
+            f"LOFOP(..., num_keypoints={counts[0]})", context={"dataset": dataset.name})
+
+
 #: State-dict prefixes of the one-to-one branch: boxes and classes, masks, keypoints.
 _ONE_TO_ONE_KEYS = ("head.one_to_one.", "mask_head.o2o_", "keypoint_head.o2o_")
 
@@ -759,6 +776,8 @@ class Detector(LOFOP):
             if strong_augment is None:
                 strong_augment = recipe.dataset.get("strong_augment")
         extras = self._task_extras()
+        if extras["include_keypoints"]:
+            _check_keypoints(train_data, self.model.keypoint_head.num_keypoints)
         train_ds = DetectionTorchDataset(
             train_data, image_size=self.image_size, augment=True,
             strong_augment=bool(strong_augment), **extras, **dataset_options,
