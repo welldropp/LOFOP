@@ -207,3 +207,24 @@ class TestDistributed:
         # Only rank 0 writes checkpoints.
         assert rank0["saved"] and rank1["saved"] == []
         assert (tmp_path / "ckpt" / "last.pt").is_file()
+
+    @pytest.mark.parametrize("models", [("lofop-n", "lofop-n-v1", "lofop-seg"),
+                                        ("lofop-pos", "lf-detr-n", "lf-detr-seg")])
+    def test_batches_without_objects_do_not_stop_training(self, tmp_path, models):
+        """Objects, none, objects on one rank only, objects: every step must work."""
+        worker = Path(__file__).with_name("_ddp_empty_worker.py")
+        env = dict(os.environ, OMP_NUM_THREADS="1",
+                   PYTHONPATH=os.pathsep.join([str(Path(__file__).parents[2]),
+                                               os.environ.get("PYTHONPATH", "")]))
+        result = subprocess.run(
+            [sys.executable, "-m", "torch.distributed.run", "--standalone",
+             "--nproc_per_node", "2", str(worker), str(tmp_path), *models],
+            env=env, capture_output=True, text=True, timeout=300,
+        )
+        assert result.returncode == 0, result.stderr[-3000:]
+        rank0 = torch.load(tmp_path / "rank0.pt", weights_only=True)
+        rank1 = torch.load(tmp_path / "rank1.pt", weights_only=True)
+        assert set(rank0) == set(models)
+        for name in models:
+            for key, value in rank0[name].items():
+                assert torch.isfinite(value).all() and torch.equal(value, rank1[name][key]), key

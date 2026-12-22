@@ -46,6 +46,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   RF-DETR still receives the flag, and `rfdetr-seg-*` training no longer refuses COCO files
   because a crowd has no polygon. `BoxAnnotation.is_crowd` is new; the unaugmented
   `DetectionTorchDataset` adds `crowd_boxes` / `crowd_labels` for images with crowds.
+- **Multi-GPU training stopped with an error after a batch without objects**, for every native
+  model: the box outputs (and mask or keypoint outputs) got no gradient, and
+  DistributedDataParallel fails on the next step. These loss terms now start from a zero that
+  is connected to those outputs (`lofop.models.losses.connected_zero`). Losses and gradients of
+  batches with objects are bit-for-bit the same.
 - mAP uses the exact recall points of pycocotools. A class whose recall lands exactly on a point
   such as 7/10 scored up to 0.009 AP too high.
 

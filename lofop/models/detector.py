@@ -21,7 +21,13 @@ from lofop.core.exceptions import ModelError
 from lofop.models.assigner import DynamicTopKAssigner, OneToOneAssigner
 from lofop.models.blocks import fuse_modules
 from lofop.models.head import ApexHead, HeadOutputs
-from lofop.models.losses import ciou_loss, dfl_loss, giou_loss, sigmoid_focal_loss
+from lofop.models.losses import (
+    ciou_loss,
+    connected_zero,
+    dfl_loss,
+    giou_loss,
+    sigmoid_focal_loss,
+)
 from lofop.ops import nms, soft_nms
 from lofop.registries import MODELS
 
@@ -329,7 +335,7 @@ class LofopDetect(nn.Module):
         box_loss = self._BOX_LOSSES[self.box_loss]
 
         total_cls = images.new_zeros(())
-        total_box = images.new_zeros(())
+        total_box = connected_zero(box)  # keeps the box output in the graph without objects
         total_dfl = images.new_zeros(())
         total_quality = images.new_zeros(())
         total_pos = 0

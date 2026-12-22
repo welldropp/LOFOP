@@ -26,6 +26,7 @@ from torch import Tensor, nn
 from lofop.core.exceptions import ModelError
 from lofop.models.detector import LofopDetect, flatten_levels
 from lofop.models.head import ApexHead
+from lofop.models.losses import connected_zero
 from lofop.models.seg_head import StencilHead
 from lofop.registries import MODELS
 
@@ -125,7 +126,7 @@ class LofopSegment(LofopDetect):
         scale_x = proto_w / images.shape[-1]
         scale_y = proto_h / images.shape[-2]
 
-        total_mask = images.new_zeros(())
+        total_mask = connected_zero(prototypes, coeff)
         instances = 0
         for image_index, (target, info) in enumerate(zip(targets, aux)):
             gt_masks = target.get("masks")

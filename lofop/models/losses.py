@@ -37,6 +37,18 @@ def sigmoid_focal_loss(
     return alpha_t * (1.0 - p_t) ** gamma * ce
 
 
+def connected_zero(*tensors: Tensor) -> Tensor:
+    """A zero loss that depends on every tensor, for terms a batch may lack.
+
+    A batch without objects has no box, mask or keypoint loss. The outputs
+    behind those terms would then get no gradient at all, and
+    DistributedDataParallel fails on the next step because it waits for one.
+    Starting each such term from this zero gives them a zero gradient. It sums
+    an empty slice, so the value is exactly 0 even if an output overflowed.
+    """
+    return sum(tensor.flatten()[:0].sum() for tensor in tensors)
+
+
 def pairwise_iou(boxes_a: Tensor, boxes_b: Tensor) -> Tensor:
     """IoU between two box sets, xyxy. Shapes (N,4) x (M,4) -> (N,M)."""
     area_a = (boxes_a[:, 2] - boxes_a[:, 0]).clamp(min=0) * \

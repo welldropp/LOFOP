@@ -24,6 +24,7 @@ from torch import Tensor, nn
 from lofop.core.exceptions import ModelError
 from lofop.models.detector import LofopDetect, flatten_levels
 from lofop.models.head import ApexHead
+from lofop.models.losses import connected_zero
 from lofop.models.pose_head import VertexHead
 from lofop.registries import MODELS
 
@@ -105,8 +106,8 @@ class LofopPose(LofopDetect):
         offsets = flatten_levels(maps[0], 2 * num_kp)
         visibilities = flatten_levels(maps[1], num_kp)
 
-        total_offset = images.new_zeros(())
-        total_visibility = images.new_zeros(())
+        total_offset = connected_zero(offsets)
+        total_visibility = connected_zero(visibilities)
         visible_count = 0
         location_count = 0
         for image_index, (target, info) in enumerate(zip(targets, aux)):
