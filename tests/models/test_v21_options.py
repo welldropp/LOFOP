@@ -73,7 +73,7 @@ def test_v2_defaults_build_the_group_norm_towers():
     assert any(isinstance(m, torch.nn.GroupNorm) for m in head.cls_tower)
     assert head.norm == "gn" and not head.light_cls and head.o2o_grad_scale == 0.0
     model = LOFOP("lofop-seg").model
-    assert model.mask_head.norm == "gn" and model.nms_mode == "one_to_one"
+    assert model.mask_head.norm == "gn" and model.nms_mode == "greedy"
     assert LOFOP("lf-detr-n").model.head.cross_attention_levels is None
 
 
@@ -198,7 +198,7 @@ def test_o2o_weight_scales_the_one_to_one_terms():
 def test_nms_free_seg_trains_both_mask_branches():
     torch.manual_seed(0)
     model = LOFOP("lofop-seg-v21", num_classes=3).model.train()
-    assert model.nms_mode == "one_to_one" and model.mask_head.one_to_one
+    assert model.nms_mode == "greedy" and model.mask_head.one_to_one
     losses = model.compute_losses(torch.rand(2, 3, 128, 128), _targets())
     assert {"mask", "o2o_mask", "o2o_cls"} <= set(losses)
     losses["total"].backward()
@@ -209,7 +209,7 @@ def test_nms_free_seg_trains_both_mask_branches():
 
 
 def test_nms_free_seg_predicts_from_the_one_to_one_tower(monkeypatch):
-    model = LOFOP("lofop-seg-v21", num_classes=3).model.eval()
+    model = LOFOP("lofop-seg-v21", num_classes=3, nms_mode="one_to_one").model.eval()
     model.score_threshold = 0.0
     model.max_detections = 5
     calls = []
@@ -226,10 +226,14 @@ def test_nms_free_seg_predicts_from_the_one_to_one_tower(monkeypatch):
 
 
 def test_seg_inference_parameters_skip_the_unused_coefficient_tower():
-    model = LOFOP("lofop-seg-v21").model
-    used = {id(p) for p in model.inference_parameters()}
-    assert not any(id(p) in used for p in model.mask_head.coeff_tower.parameters())
-    assert all(id(p) in used for p in model.mask_head.o2o_coeff_tower.parameters())
+    model = LOFOP("lofop-seg-v21", nms_mode="one_to_one").model
+    head = model.mask_head
+    for used_tower, unused_tower in ((head.o2o_coeff_tower, head.coeff_tower),
+                                     (head.coeff_tower, head.o2o_coeff_tower)):
+        used = {id(p) for p in model.inference_parameters()}
+        assert not any(id(p) in used for p in unused_tower.parameters())
+        assert all(id(p) in used for p in used_tower.parameters())
+        model.nms_mode = "greedy"
 
 
 def test_nms_free_seg_needs_the_one_to_one_tower():
@@ -247,7 +251,7 @@ def test_nms_free_seg_exports_a_query_graph(tmp_path):
 
     from lofop.deploy.exporters import ExportConfig
 
-    model = LOFOP("lofop-seg-v21", num_classes=3)
+    model = LOFOP("lofop-seg-v21", num_classes=3, nms_mode="one_to_one")
     path = model.export(tmp_path / "seg.onnx", config=ExportConfig(image_size=128))
     meta = {p.key: p.value for p in onnx.load(str(path)).metadata_props}
     assert meta["lofop.output_format"] == '"query"' and meta["lofop.nms_free"] == "true"

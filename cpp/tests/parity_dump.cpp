@@ -8,6 +8,9 @@
 //
 //   lofop_parity_dump <model.onnx> <image.ppm> <score_threshold> <max_detections>
 //
+// A negative <max_detections> takes the limit stored in the model; the NMS IoU
+// always comes from the model.
+//
 // Output: one line per detection, "label score x1 y1 x2 y2<TAB>name", in rank
 // order. The name is whatever the SDK resolved with no Options::class_names --
 // the model's own lofop.class_names metadata -- after a tab, since names may

@@ -34,6 +34,7 @@ from lofop.models.denoising import (
     DenoisingQueries,
     drop_unused_denoising_keys,
 )
+from lofop.models.losses import connected_zero
 from lofop.registries import HEADS
 
 
@@ -311,7 +312,7 @@ def slate_losses(
     device = class_logits.device
     batch, layers = class_logits.shape[0], class_logits.shape[1]
     total_cls = class_logits.new_zeros(())
-    total_box = class_logits.new_zeros(())
+    total_box = connected_zero(boxes_normalised)  # in the graph even without objects
     total_giou = class_logits.new_zeros(())
     matched_objects = 0
 

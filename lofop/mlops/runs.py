@@ -39,7 +39,8 @@ from lofop.core.exceptions import LofopError
 from lofop.registries import EVENTS
 from lofop.version import __version__
 
-_FINAL_METRIC_KEYS = ("map50", "map50_95", "precision", "recall", "f1")
+_FINAL_METRIC_KEYS = ("map50", "map50_95", "precision", "recall", "f1",
+                      "mask_map50", "mask_map50_95")
 
 
 def _environment() -> dict[str, Any]:

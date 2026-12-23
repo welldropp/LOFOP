@@ -172,7 +172,7 @@ class TestDetectorWiring:
 
         det = Detector("lofop-n", num_classes=2, image_size=64, device="cpu")
         seen = []
-        original = detector_module.sigmoid_focal_loss
+        original = detector_module.quality_focal_loss  # the loss of soft targets
 
         def spy(logits, targets, **kwargs):
             seen.append(targets.detach().clone())
@@ -187,7 +187,7 @@ class TestDetectorWiring:
                 alignment[:3] = torch.tensor([0.9, 0.5, 0.1])
                 return assigned, alignment.clone(), alignment
 
-        monkeypatch.setattr(detector_module, "sigmoid_focal_loss", spy)
+        monkeypatch.setattr(detector_module, "quality_focal_loss", spy)
         det.model.assigner = Fixed()
         det.model.train()
         targets = [{"boxes": torch.tensor([[4.0, 4.0, 40.0, 40.0]]), "labels": torch.tensor([1])}]

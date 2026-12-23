@@ -6,6 +6,7 @@ with rfdetr's prediction interface.
 """
 
 import json
+import re
 import subprocess
 import sys
 import types
@@ -21,6 +22,7 @@ from PIL import Image  # noqa: E402
 from lofop import LOFOP, Results  # noqa: E402
 from lofop.api import OnnxModel  # noqa: E402
 from lofop.core.exceptions import LofopError, ModelError  # noqa: E402
+from lofop.hub_revisions import HUB_REVISIONS  # noqa: E402
 from lofop.models.adapters import RFDETRModel, RTDETRModel  # noqa: E402
 from lofop.zoo import (  # noqa: E402
     ADAPTER_MODELS,
@@ -233,8 +235,6 @@ def test_rfdetr_export_records_contract_and_runs_torch_free(tmp_path):
 
 
 @pytest.mark.parametrize("fmt, rf_format, extra", [
-    ("tensorrt", "tensorrt", {"fp16": True}),
-    ("engine", "tensorrt", {"fp16": True}),
     ("openvino", "openvino", {"openvino_precision": "float16"}),
     ("litert", "litert", {}),
     ("tflite", "litert", {}),
@@ -242,14 +242,14 @@ def test_rfdetr_export_records_contract_and_runs_torch_free(tmp_path):
 def test_rfdetr_edge_formats_map_to_rfdetr(tmp_path, fmt, rf_format, extra):
     stand_in = FakeRF()
     model = LOFOP("rfdetr-nano", rf_model=stand_in, device="cpu")
-    half = fmt in ("tensorrt", "engine", "openvino")
-    model.export(tmp_path / "m", format=fmt, half=half)
+    model.export(tmp_path / "m", format=fmt, half=fmt == "openvino")
     options = stand_in.exports[-1]
     assert options["format"] == rf_format
     for key, value in extra.items():
         assert options[key] == value
 
 
+@pytest.mark.torchscript
 def test_rfdetr_torchscript_traces_a_copy_of_the_network(tmp_path):
     class Network(torch.nn.Module):
         """rfdetr's network interface: export() mode and query outputs."""
@@ -282,6 +282,7 @@ def test_rfdetr_torchscript_traces_a_copy_of_the_network(tmp_path):
     assert not rf.model.model.export_mode  # export() ran on a copy, not the live model
 
 
+@pytest.mark.torchscript
 def test_rfdetr_torchscript_needs_a_network(tmp_path):
     model = LOFOP("rfdetr-nano", rf_model=FakeRF(), device="cpu")
     with pytest.raises(LofopError, match="no network to trace"):
@@ -324,13 +325,17 @@ def test_rtdetr_loads_the_mapped_checkpoint(monkeypatch):
     tiny_model = transformers.RTDetrForObjectDetection(_tiny_rtdetr_config(transformers))
     processor = transformers.RTDetrImageProcessor(size={"height": 64, "width": 64})
 
-    def tiny_from(source):
-        loaded["source"] = source
+    def tiny_from(source, **options):
+        loaded.update(source=source, options=options)
         return tiny_model
+
+    def processor_from(source, **options):
+        loaded["processor"] = (source, options)
+        return processor
 
     fake = types.SimpleNamespace(
         AutoModelForObjectDetection=types.SimpleNamespace(from_pretrained=tiny_from),
-        AutoImageProcessor=types.SimpleNamespace(from_pretrained=lambda source: processor),
+        AutoImageProcessor=types.SimpleNamespace(from_pretrained=processor_from),
     )
     monkeypatch.setitem(sys.modules, "transformers", fake)
     model = LOFOP("rtdetr-x", device="cpu")
@@ -338,8 +343,24 @@ def test_rtdetr_loads_the_mapped_checkpoint(monkeypatch):
     assert isinstance(model, RTDETRModel) and model.image_size == 64
     LOFOP("rtdetr-v2-m", device="cpu")
     assert loaded["source"] == "PekingU/rtdetr_v2_r34vd"
+    # Audit A45: published models load at a fixed commit, the processor too.
+    pinned = {"revision": HUB_REVISIONS["PekingU/rtdetr_v2_r34vd"]}
+    assert loaded["options"] == pinned
+    assert loaded["processor"] == ("PekingU/rtdetr_v2_r34vd", pinned)
+    LOFOP("rtdetr-l", device="cpu", revision="main")
+    assert loaded["options"] == {"revision": "main"} == loaded["processor"][1]
     LOFOP("rtdetr-l", weights="my/finetuned", device="cpu")
-    assert loaded["source"] == "my/finetuned"
+    assert loaded["source"] == "my/finetuned" and loaded["options"] == {}
+
+
+def test_every_published_hub_model_has_a_pinned_commit():
+    from lofop.ocr import OCR_MODELS
+    from lofop.zoo import ADAPTER_MODELS
+
+    sources = {s.source for s in ADAPTER_MODELS.values() if s.family != "rfdetr"}
+    sources |= {s.source for s in OCR_MODELS.values() if s.family == "trocr"}
+    assert sources == set(HUB_REVISIONS)
+    assert all(re.fullmatch(r"[0-9a-f]{40}", commit) for commit in HUB_REVISIONS.values())
 
 
 def test_rtdetr_refuses_other_architectures():
@@ -422,6 +443,7 @@ def test_rtdetr_export_rejects_other_resolutions(rtdetr, tmp_path):
         rtdetr.export(tmp_path / "rt.onnx", image_size=128)
 
 
+@pytest.mark.torchscript
 def test_rtdetr_torchscript(rtdetr, tmp_path):
     path = rtdetr.export(tmp_path / "rt.torchscript", verify=False)
     extra = {"lofop.json": ""}

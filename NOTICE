@@ -14,14 +14,36 @@ Every component in this repository -- the LOFOP-Detect model family
 (RidgeNet, SwiftNet, DeltaFusion, ApexHead, StencilHead, VertexHead,
 SlateHead), the native C++ and CUDA kernels, the assignment solver, the
 tracking subsystem (motion model, association, tracker), the data subsystem,
-the training engine, and the deployment path -- is an original implementation
+the training engine, and the deployment path -- is an independent implementation
 written for this project.
 
 Where LOFOP implements a published algorithm or a standard mathematical
 method, it does so from the mathematics or the published description, not by
 adapting another project's source. Such methods are not themselves
 copyrightable; the implementations here are LOFOP's own expression of them.
-This applies in particular to:
+This applies in particular to these methods of the native models, with thanks
+to their authors:
+
+  * consistent dual assignment, for detection without NMS:
+      Wang et al., "YOLOv10: Real-Time End-to-End Object Detection",
+      NeurIPS 2024;
+  * task-aligned label assignment:
+      Feng et al., "TOOD: Task-aligned One-stage Object Detection", ICCV 2021;
+  * BiFPN's weighted feature fusion:
+      Tan et al., "EfficientDet: Scalable and Efficient Object Detection",
+      CVPR 2020;
+  * structural re-parameterisation:
+      Ding et al., "RepVGG: Making VGG-style ConvNets Great Again", CVPR 2021;
+  * the ConvNeXt block and patchify stem:
+      Liu et al., "A ConvNet for the 2020s", CVPR 2022;
+  * Distribution Focal Loss and Quality Focal Loss:
+      Li et al., "Generalized Focal Loss: Learning Qualified and Distributed
+      Bounding Boxes for Dense Object Detection", NeurIPS 2020;
+  * the CIoU loss:
+      Zheng et al., "Distance-IoU Loss: Faster and Better Learning for
+      Bounding Box Regression", AAAI 2020;
+
+and to:
 
   * the recursive linear estimator ("Kalman filter") in lofop/tracking/motion.py,
     implemented from the standard predict/correct equations with LOFOP's own
@@ -48,7 +70,6 @@ optional extras installed by the user, and remain under their own licences:
   onnxscript      MIT
   onnxruntime     MIT                   (extra: deploy)
   tensorboard     Apache-2.0            (extra: tensorboard)
-  TensorRT        NVIDIA proprietary    (extra: tensorrt)
   rich            MIT                   (extra: rich)
   supervision     MIT                   (extra: supervision)
 
@@ -74,10 +95,16 @@ source code or weights from them are included in this repository:
 LOFOP refuses models under any other licence, so that everything LOFOP(...)
 loads is Apache-2.0 or MIT: the rfdetr[plus] models, DEIMv2 (DEIMv2 License,
 non-commercial use only) and models built on DINOv3 weights (Meta's DINOv3
-License). LOFOP 1.3.2 and earlier offered deim-n and the DINOv3-based
-LF-BACKV3 family; checkpoints trained from those stay under the DEIMv2 License
-and the DINOv3 License ("Built with DINOv3" attribution, Acceptable Use
-Policy) respectively. The native OCR models (lofop-ocr-n, lofop-ocr-s) implement
+License).
+
+LICENCE CORRECTION. LOFOP 1.3.2 offered DEIMv2 (deim-n) and listed it as
+Apache-2.0. That was wrong: the DEIMv2 License covers its code, architecture
+and weights and allows non-commercial use only. LOFOP 1.3.2 also offered the
+DINOv3-based LF-BACKV3 family. LOFOP 1.4.0 removes both. Checkpoints trained
+from them with LOFOP 1.3.2 stay under the DEIMv2 License and the DINOv3
+License ("Built with DINOv3" attribution, Acceptable Use Policy) respectively.
+
+The native OCR models (lofop-ocr-n, lofop-ocr-s) implement
 the published Differentiable Binarization text-detection method and CTC
 line recognition from their descriptions; the code is LOFOP's own.
 

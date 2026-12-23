@@ -17,7 +17,10 @@ LOFOP model are compared with the same numbers.
   When the dataset's classes differ from the model's, the class heads are
   rebuilt for the new classes and rows of classes both share are kept.
 * **RF-DETR** trains with rfdetr's own trainer (``pip install
-  "lofop[detr-train]"``); LOFOP writes the dataset in the layout rfdetr reads.
+  "lofop[detr-train]"``); LOFOP writes the dataset in the layout rfdetr reads
+  and follows the run through a PyTorch Lightning callback
+  (:mod:`lofop.mlops.lightning`), which reports every epoch and checkpoint and
+  stops the run when ``stop_training()`` is called.
 
 Training runs on CUDA. CPU training is refused unless ``device="cpu"`` is
 passed explicitly, so a missing GPU never turns a run into a silent,
@@ -31,6 +34,7 @@ import json
 import math
 import random
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -99,21 +103,60 @@ def dataset_class_names(dataset: Dataset) -> list[str]:
     return [category.name for category in dataset.categories]
 
 
+#: COCO classes that Pascal VOC, and the RT-DETR and D-FINE checkpoints, name
+#: differently; written without spaces, as :func:`_class_key` compares them.
+_CLASS_SYNONYMS = {
+    "aeroplane": "airplane", "motorbike": "motorcycle", "sofa": "couch",
+    "tvmonitor": "tv", "television": "tv",
+}
+
+
+def _class_key(name: str) -> str:
+    """A class name without case, spaces, ``_`` and ``-``, synonyms made one."""
+    key = "".join(name.lower().replace("_", " ").replace("-", " ").split())
+    return _CLASS_SYNONYMS.get(key, key)
+
+
 def match_classes(model_names: list[str], dataset_names: list[str]) -> dict[int, int]:
-    """Model label -> dataset label, matching class names case-insensitively."""
+    """Model label -> dataset label, matching class names.
+
+    Case does not matter. A dataset class no model class names exactly is
+    also matched without spaces, ``_`` and ``-`` ("pottedplant" is "potted
+    plant") and across the VOC and COCO names of one class ("sofa", "couch").
+    """
     lookup = {name.strip().lower(): index for index, name in enumerate(dataset_names)}
-    return {
+    matched = {
         index: lookup[name.strip().lower()]
         for index, name in enumerate(model_names)
         if name.strip().lower() in lookup
     }
+    free = {_class_key(name): index for index, name in enumerate(dataset_names)
+            if index not in set(matched.values())}
+    for index, name in enumerate(model_names):
+        key = _class_key(name)
+        if key and index not in matched and key in free:
+            matched[index] = free.pop(key)
+    return dict(sorted(matched.items()))
 
 
 def _image_boxes(dataset: Dataset, sample: Any) -> tuple[list[list[float]], list[int]]:
-    """A sample's valid boxes (xyxy pixels, clipped) and contiguous labels."""
+    """A sample's valid boxes (xyxy pixels, clipped) and contiguous labels, without crowds."""
+    boxes, labels, _ = _image_objects(dataset, sample)
+    return boxes, labels
+
+
+def _image_objects(dataset: Dataset, sample: Any, *, crowd: bool = False,
+                   ) -> tuple[list[list[float]], list[int], list[Any]]:
+    """A sample's valid boxes, their labels and the annotations they come from.
+
+    COCO crowd regions are no objects: they are left out, or with ``crowd``
+    returned alone.
+    """
     index = dataset.category_index()
-    boxes, labels = [], []
+    boxes, labels, annotations = [], [], []
     for annotation in sample.annotations:
+        if annotation.is_crowd != crowd:
+            continue
         x1, y1, x2, y2 = (float(v) for v in annotation.bbox)
         x1, x2 = max(0.0, min(x1, sample.width)), max(0.0, min(x2, sample.width))
         y1, y2 = max(0.0, min(y1, sample.height)), max(0.0, min(y2, sample.height))
@@ -121,24 +164,60 @@ def _image_boxes(dataset: Dataset, sample: Any) -> tuple[list[list[float]], list
             continue  # flat or unknown boxes carry no signal
         boxes.append([x1, y1, x2, y2])
         labels.append(index[annotation.category_id])
-    return boxes, labels
+        annotations.append(annotation)
+    return boxes, labels, annotations
 
 
 # -- evaluation ------------------------------------------------------------------------
 
 
+class _Files:
+    """The images of some files, opened as ``predict()`` opens a path."""
+
+    def __init__(self, paths: list[str]) -> None:
+        self.paths = paths
+
+    def __len__(self) -> int:
+        return len(self.paths)
+
+    def __getitem__(self, index: int) -> Any:
+        from lofop.deploy.postprocess import as_pil_image
+
+        return as_pil_image(self.paths[index])
+
+
+def _images(dataset: Dataset, workers: int | None) -> Iterable[Any]:
+    """What to call ``predict()`` with per sample: images read ahead, or their paths."""
+    from torch.utils.data import DataLoader
+
+    from lofop.training.torch_data import evaluation_workers
+
+    paths = [str(dataset.image_path(sample)) for sample in dataset.samples]
+    if workers is None:  # opened images come through a pipe and need no shared memory
+        workers = evaluation_workers(len(paths), 1, 1)
+    if not workers:
+        return paths
+    return DataLoader(_Files(paths), batch_size=None, num_workers=workers)
+
+
 def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
-                     verbose: bool = True) -> DetectionMetrics:
+                     verbose: bool = True, protocol: str = "lofop",
+                     workers: int | None = None) -> DetectionMetrics:
     """COCO-protocol metrics of a DETR adapter on ``dataset``.
 
     Predictions are matched to the dataset's classes by name, so a COCO
     model scores on any dataset whose class names it knows ("person", "car",
     ...) and a fine-tuned model on its own dataset. Boxes are compared in
-    original image pixels.
+    original image pixels, and so are the masks of a segmentation model when
+    the dataset has outlines. ``protocol="coco"`` scores by the official COCO
+    protocol (:mod:`lofop.training.coco`). ``workers`` processes read the
+    image files (``None``: up to 4 for 64 images or more, where that is safe).
     """
     import torch
 
-    from lofop.training.evaluator import EVAL_SCORE_THRESHOLD, evaluate_detections
+    from lofop.data.masks import encode_masks, has_outlines, outline_rle
+    from lofop.training.coco import evaluate_coco
+    from lofop.training.evaluator import evaluate_detections, score_floor, with_mask_iou
 
     names = dataset_class_names(dataset)
     mapping = match_classes(list(model.class_names), names)
@@ -152,30 +231,43 @@ def evaluate_adapter(model: Any, dataset: Dataset, *, conf: float | None = None,
     if missing:
         logger.warning("%s does not predict %d dataset class(es) (%s); they score 0 AP",
                        model.name, len(missing), ", ".join(missing[:5]))
-    threshold = EVAL_SCORE_THRESHOLD if conf is None else float(conf)
+    threshold = score_floor(protocol) if conf is None else float(conf)
     predictions, targets = [], []
     start = time.perf_counter()
-    for number, sample in enumerate(dataset.samples, 1):
-        boxes, labels = _image_boxes(dataset, sample)
-        targets.append({"boxes": torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
-                        "labels": torch.tensor(labels, dtype=torch.long)})
-        [result] = model.predict(str(dataset.image_path(sample)), conf=threshold)
+    images = _images(dataset, workers)
+    outlined = has_outlines(dataset)
+    for number, (sample, image) in enumerate(zip(dataset.samples, images), 1):
+        [result] = model.predict(image, conf=threshold)
         keep = [i for i, label in enumerate(result.labels) if int(label) in mapping]
-        predictions.append({
+        masks = getattr(result, "masks", None) if outlined else None
+        masks = None if masks is None else masks[keep]
+        target: dict[str, Any] = {}
+        for prefix, crowd in (("", False), ("crowd_", True)):
+            boxes, labels, annotations = _image_objects(dataset, sample, crowd=crowd)
+            target[f"{prefix}boxes"] = torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4)
+            target[f"{prefix}labels"] = torch.tensor(labels, dtype=torch.long)
+            if masks is not None and protocol == "lofop":
+                target[f"{prefix}masks"] = [outline_rle(annotation, *masks.shape[1:])
+                                            for annotation in annotations]
+        targets.append(target)
+        prediction: dict[str, Any] = {
             "boxes": torch.tensor([result.boxes[i] for i in keep],
                                   dtype=torch.float32).reshape(-1, 4),
             "scores": torch.tensor([result.scores[i] for i in keep], dtype=torch.float32),
             "labels": torch.tensor([mapping[int(result.labels[i])] for i in keep],
                                    dtype=torch.long),
-        })
+        }
+        if masks is not None:
+            prediction["masks"] = encode_masks(masks) if protocol == "coco" else masks
+        predictions.append(with_mask_iou(prediction, target) if protocol == "lofop"
+                           else prediction)
         if verbose and number % 200 == 0:
             logger.info("evaluated %d/%d images", number, len(dataset.samples))
-    metrics = evaluate_detections(predictions, targets)
+    metrics = (evaluate_coco(predictions, dataset) if protocol == "coco"
+               else evaluate_detections(predictions, targets))
     if verbose:
-        logger.info("%s on %s (%d images, %.1fs): mAP50-95 %.4f  mAP50 %.4f  P %.3f  R %.3f",
-                    model.name, dataset.name, len(dataset.samples),
-                    time.perf_counter() - start, metrics.map50_95, metrics.map50,
-                    metrics.precision, metrics.recall)
+        logger.info("%s on %s (%d images, %.1fs): %s", model.name, dataset.name,
+                    len(dataset.samples), time.perf_counter() - start, metrics.summary())
     return metrics
 
 
@@ -197,6 +289,7 @@ class DetrTrainSettings:
     freeze_backbone: bool = False
     patience: int = 0
     seed: int = 0
+    eval_interval: int = 1
 
 
 def resolve_device(model: Any, device: Any) -> Any:
@@ -240,9 +333,7 @@ def retarget_rtdetr(hf_model: Any, class_names: list[str]) -> tuple[Any, int]:
     new_config.id2label = dict(enumerate(class_names))
     new_config.label2id = {name: i for i, name in enumerate(class_names)}
     new_model = type(hf_model)(new_config)
-    lookup = {name.strip().lower(): i for i, name in enumerate(old)}
-    shared = {i: lookup[name.strip().lower()] for i, name in enumerate(class_names)
-              if name.strip().lower() in lookup}
+    shared = match_classes(class_names, old)
     source, target = hf_model.state_dict(), new_model.state_dict()
     old_n, new_n = len(old), len(class_names)
     for key, value in source.items():
@@ -275,13 +366,13 @@ class _RTDETRData:
 
     def __getitem__(self, index: int) -> tuple[Any, dict[str, Any]]:
         import torch
-        from PIL import Image, ImageOps
+        from PIL import ImageOps
 
+        from lofop.data.orientation import open_sample_image
         from lofop.runtime.detector import stretch_image
 
         sample = self.samples[index]
-        with Image.open(self.dataset.image_path(sample)) as opened:
-            image = opened.convert("RGB")
+        image = open_sample_image(self.dataset.image_path(sample), sample.width, sample.height)
         width, height = image.size
         boxes, labels = _image_boxes(self.dataset, sample)
         sx, sy = width / max(sample.width, 1), height / max(sample.height, 1)
@@ -404,10 +495,13 @@ def train_rtdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
                                   batches=len(loader), loss=loss.item())
         model.hf_model.eval()
         epoch_loss = running / max(count, 1)
-        metrics = evaluate_adapter(model, val, verbose=False) if val is not None else None
+        judged = (val is None or (epoch + 1) % settings.eval_interval == 0
+                  or epoch + 1 == settings.epochs or model._stop_requested)
+        metrics = (evaluate_adapter(model, val, verbose=False, workers=settings.workers)
+                   if val is not None and judged else None)
         _save_rtdetr(model, output / "last")
         value = metrics.map50_95 if metrics is not None else -epoch_loss
-        if value > best_value:
+        if judged and value > best_value:
             best_value, best_metrics, best_epoch, stale = value, metrics, epoch, 0
             _save_rtdetr(model, output / "best")
             model.events.emit("checkpoint.saved", path=str(output / "best"), epoch=epoch)
@@ -421,7 +515,7 @@ def train_rtdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
         if model._stop_requested:
             model.events.emit("train.stopped", epoch=epoch)
             break
-        if settings.patience and stale >= settings.patience:
+        if judged and settings.patience and stale >= settings.patience:
             model.events.emit("train.early_stop", epoch=epoch, best=best_value)
             break
     if best_epoch >= 0 and best_epoch != epoch:
@@ -438,17 +532,40 @@ def train_rtdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
 # -- RF-DETR -------------------------------------------------------------------------
 
 
-def _coco_split(dataset: Dataset, segment: bool) -> dict[str, Any]:
+def _upright_copy(path: Path, sample: Any, copy: Path) -> Path:
+    """``path``, or ``copy`` written from it when rfdetr would read the image wrongly.
+
+    rfdetr releases differ: older ones ignore the EXIF rotation of a photo,
+    newer ones always apply it. A copy without the tag, in the orientation the
+    annotations use, is right for all of them. It also cuts 16-bit images off
+    at 255, so those get an 8-bit copy.
+    """
+    from PIL import Image
+
+    from lofop.data.orientation import has_orientation, open_sample_image
+    from lofop.data.pixels import is_deep
+
+    with Image.open(path) as opened:
+        if not has_orientation(opened) and not is_deep(opened):
+            return path
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    open_sample_image(path, sample.width, sample.height).save(copy, quality=95, subsampling=0)
+    return copy
+
+
+def _coco_split(dataset: Dataset, segment: bool, copies: Path) -> dict[str, Any]:
     images, annotations = [], []
-    for sample in dataset.samples:
-        images.append({"id": sample.id, "file_name": str(dataset.image_path(sample).resolve()),
+    for number, sample in enumerate(dataset.samples):
+        path = dataset.image_path(sample).resolve()
+        image = _upright_copy(path, sample, copies / f"{number:06d}_{path.stem}.jpg")
+        images.append({"id": sample.id, "file_name": str(image),
                        "width": sample.width, "height": sample.height})
         index = dataset.category_index()
         for annotation in sample.annotations:
             x1, y1, x2, y2 = (float(v) for v in annotation.bbox)
             if x2 - x1 < 1e-3 or y2 - y1 < 1e-3 or annotation.category_id not in index:
                 continue
-            if segment and not annotation.segmentation:
+            if segment and not annotation.segmentation and not annotation.is_crowd:
                 raise LofopError(
                     "Segmentation training needs polygon masks on every box; "
                     f"{dataset.name} has a box without one",
@@ -460,6 +577,8 @@ def _coco_split(dataset: Dataset, segment: bool) -> dict[str, Any]:
                     "iscrowd": int(annotation.attributes.get("iscrowd", 0) or 0)}
             if annotation.segmentation:
                 item["segmentation"] = annotation.segmentation
+            elif segment:  # a crowd's run lengths break rfdetr before 1.8: its box stands in
+                item["segmentation"] = [[x1, y1, x2, y1, x2, y2, x1, y2]]
             annotations.append(item)
     return {
         "images": images, "annotations": annotations,
@@ -473,7 +592,9 @@ def write_rfdetr_dataset(train: Dataset, val: Dataset, root: Path, *,
     """Write ``train`` / ``val`` in the COCO folder layout rfdetr trains from.
 
     Only annotation files are written; they point at the original images by
-    absolute path, so nothing is copied. ``test`` repeats ``val``.
+    absolute path. Photos with an EXIF rotation are the exception: they are
+    copied upright, since rfdetr releases disagree on that tag. ``test``
+    repeats ``val``.
     """
     if dataset_class_names(train) != dataset_class_names(val):
         raise LofopError("The train and val splits list different classes",
@@ -484,13 +605,42 @@ def write_rfdetr_dataset(train: Dataset, val: Dataset, root: Path, *,
         target = root / folder
         target.mkdir(parents=True, exist_ok=True)
         (target / "_annotations.coco.json").write_text(
-            json.dumps(_coco_split(split, segment)), encoding="utf-8")
+            json.dumps(_coco_split(split, segment, root.resolve() / "upright" / folder)),
+            encoding="utf-8")
     return root
+
+
+#: LOFOP metric name -> what rfdetr logs when it validates an epoch.
+_RFDETR_METRICS = {
+    "map50_95": "val/mAP_50_95", "map50": "val/mAP_50", "map75": "val/mAP_75",
+    "precision": "val/precision", "recall": "val/recall", "f1": "val/F1",
+    "mask_map50_95": "val/segm_mAP_50_95", "mask_map50": "val/segm_mAP_50",
+}
+
+
+def rfdetr_unfollowed() -> str | None:
+    """Why LOFOP cannot follow or stop an RF-DETR run here; ``None`` when it can."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    from lofop.mlops.lightning import can_follow
+
+    try:
+        release = tuple(int(part) for part in version("rfdetr").split(".")[:2])
+    except (PackageNotFoundError, ValueError):
+        release = None
+    if release is not None and release < (1, 6):
+        return "rfdetr 1.6 is the first release LOFOP can follow (pip install -U rfdetr)"
+    if not can_follow():
+        return ("PyTorch Lightning does not find LOFOP's callback; install both again "
+                '(pip install --force-reinstall --no-deps lofop, pip install "lofop[detr-train]")')
+    return None
 
 
 def train_rfdetr(model: Any, train: Dataset, val: Dataset | None, settings: DetrTrainSettings,
                  device: Any, **rfdetr_kwargs: Any) -> DetectionMetrics | None:
     """Fine-tune ``model`` (an RFDETRModel) with rfdetr's own trainer."""
+    from lofop.mlops.lightning import follow
+
     if val is None:
         raise LofopError("RF-DETR training needs a val split: rfdetr picks its best "
                          "checkpoint on it (pass val_data= or a data: YAML with val)")
@@ -509,19 +659,33 @@ def train_rfdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
         options.update(early_stopping=True, early_stopping_patience=settings.patience)
     if not settings.amp:
         options["amp_dtype"] = "fp32"
+    if settings.eval_interval > 1:
+        options["eval_interval"] = settings.eval_interval
     options.update(rfdetr_kwargs)
     model.events.emit("train.start", epochs=settings.epochs, device=str(device))
+    follower = None
     try:
-        model.rf_model.train(**options)
+        if rfdetr_unfollowed() is None:
+            with follow(model.events, output_dir=output, metric_names=_RFDETR_METRICS,
+                        stop_requested=lambda: model._stop_requested) as follower:
+                model.rf_model.train(**options)
+            follower.report_checkpoints()  # the final best model
+        else:
+            model.rf_model.train(**options)
     except ImportError as exc:
         raise DependencyError(
             'RF-DETR training needs rfdetr\'s training extras: pip install "lofop[detr-train]"',
             context={"error": str(exc)},
         ) from exc
+    if follower is not None and follower.stopped:
+        model.events.emit("train.stopped", epoch=follower.epoch)
+    if follower is None or not follower.attached:
+        logger.warning("rfdetr reported no epochs to LOFOP, so the run history holds only the "
+                       "final metrics: %s", rfdetr_unfollowed() or "its trainer took no callbacks")
     from lofop.models.adapters import _rfdetr_class_names
 
     model.class_names = model._class_override or _rfdetr_class_names(model.rf_model)
-    metrics = evaluate_adapter(model, val, verbose=True)
+    metrics = evaluate_adapter(model, val, verbose=True, workers=settings.workers)
     model.events.emit("train.end", metrics=metrics.__dict__)
     best = output / "checkpoint_best_total.pth"
     logger.info("rfdetr saved its checkpoints in %s; reload with LOFOP(%r, weights=%r)",

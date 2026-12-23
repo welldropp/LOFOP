@@ -12,10 +12,29 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from lofop.data.dataset import Dataset
+from lofop.core.logging import get_logger
+from lofop.data.dataset import BoxAnnotation, Dataset
 from lofop.registries import HUB
 
+logger = get_logger(__name__)
+
 FORMATS = HUB.get_or_new("dataset_format")
+
+
+def objects_only(dataset: Dataset, format_name: str) -> dict[int, list[BoxAnnotation]]:
+    """The annotations of each sample (by index) without COCO crowd regions.
+
+    A crowd region covers many objects with one box, and COCO marks it so
+    that training and evaluation skip it. ``format_name`` has no such mark:
+    written as an ordinary object, the region would be trained on.
+    """
+    kept = {i: [a for a in sample.annotations if not a.is_crowd]
+            for i, sample in enumerate(dataset.samples)}
+    dropped = sum(len(s.annotations) - len(kept[i]) for i, s in enumerate(dataset.samples))
+    if dropped:
+        logger.warning("Left out %d crowd region(s) of %r: %s has no mark for them, and they are "
+                       "not single objects", dropped, dataset.name, format_name)
+    return kept
 
 
 class DatasetAdapter(ABC):

@@ -43,6 +43,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,7 @@ from lofop.training.evaluator import (
     DetectionMetrics,
     evaluate_detections,
     evaluation_threshold,
+    with_mask_iou,
 )
 from lofop.training.schedulers import build_scheduler
 from lofop.training.torch_data import DetectionTorchDataset, detection_collate
@@ -142,6 +144,21 @@ def setup_distributed(device: str | None = None) -> tuple[bool, int, torch.devic
         local_device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", "0")))
         torch.cuda.set_device(local_device)
     return True, dist.get_rank(), local_device
+
+
+def _patient_group() -> Any:
+    """A process group for waiting on rank 0, or ``None`` (the default group).
+
+    While rank 0 evaluates or saves, the other ranks wait. A collective of
+    the default group gives up after 10 minutes under NCCL, and a large
+    validation set can take longer. This group communicates over the CPU
+    (gloo) and waits a day; a process that dies still ends the wait at once,
+    because its connections close.
+    """
+    dist = torch.distributed
+    if not dist.is_gloo_available():
+        return None
+    return dist.new_group(backend="gloo", timeout=timedelta(days=1))
 
 
 def revert_sync_batchnorm(module: nn.Module) -> nn.Module:
@@ -230,11 +247,15 @@ class Trainer:
         scheduler_kwargs: Extra keyword arguments for the scheduler factory
             (e.g. ``{"min_factor": 0.1}`` or ``{"milestones": [0.6, 0.9]}``).
         amp: Mixed precision (effective on CUDA; no-op on CPU).
-        workers: DataLoader worker processes.
+        workers: DataLoader worker processes, for training and evaluation.
         checkpoint_dir: Where ``last.pt``/``best.pt`` are written.
         patience: Stop early after this many epochs without validation-metric
             improvement (``None`` disables early stopping).
         min_delta: Minimum metric gain that counts as an improvement.
+        eval_interval: Evaluate on ``val_data`` every this many epochs, and
+            always after the last one (default: every epoch). Epochs without
+            an evaluation write ``last.pt`` only; ``patience`` still counts
+            epochs.
         events: Event bus (defaults to the framework bus).
         device: Compute device; auto-selects CUDA when available. Under
             torchrun with CUDA each process uses ``cuda:LOCAL_RANK``.
@@ -270,7 +291,7 @@ class Trainer:
             one-dimensional parameters (layer scales) from weight decay;
             decay then regularizes only convolution and linear weights.
         backbone_lr_scale: Learning-rate factor of the parameters under
-            ``model.backbone`` (DETR recipes train the backbone at 0.1x).
+            ``model.backbone`` (the DETR ``finetune`` recipe uses 0.1).
         clip_grad_norm: Maximum gradient norm per optimizer step (default
             10.0); ``None`` or 0 disables clipping.
 
@@ -313,9 +334,12 @@ class Trainer:
         no_decay_norm_bias: bool = False,
         backbone_lr_scale: float = 1.0,
         clip_grad_norm: float | None = 10.0,
+        eval_interval: int = 1,
     ) -> None:
         if grad_accum_steps < 1:
             raise ValueError(f"grad_accum_steps must be >= 1, got {grad_accum_steps}")
+        if eval_interval < 1:
+            raise ValueError(f"eval_interval must be >= 1, got {eval_interval}")
         if has_folded(model):
             raise ValueError(
                 "The model was fused for inference (batch-norms folded, RepConv branches "
@@ -323,6 +347,7 @@ class Trainer:
             )
         self.checkpoint_extra = dict(checkpoint_extra) if checkpoint_extra else None
         self.distributed, self.rank, local_device = setup_distributed(device)
+        self._patient_group = _patient_group() if self.distributed else None
         self.device = local_device or torch.device(
             device or ("cuda" if torch.cuda.is_available() else "cpu")
         )
@@ -346,6 +371,8 @@ class Trainer:
         self.train_data = train_data
 
         self.batch_size = batch_size
+        self.workers = workers
+        self.eval_interval = int(eval_interval)
         self.seed = int(seed if seed is not None else torch.initial_seed() % 2**31)
         seed = self.seed
         sampler: Sampler[int] = (
@@ -483,13 +510,15 @@ class Trainer:
                 self.events.emit("train.stopped", epoch=epoch, next_batch=int(stop.args[0]),
                                  path=str(self.checkpoints.directory / "last.pt"))
                 return metrics
-            metrics = None
-            if self.val_data is not None and self._is_main_process:
-                metrics = self.evaluate()
-            metric_value = metrics.map50_95 if metrics else -epoch_loss
-            if self.distributed:
-                metric_value = self._broadcast(metric_value)
-            if metric_value > self.best_value + self.min_delta:
+            metrics, metric_value = None, None
+            judged = self.val_data is None or self._evaluates_after(epoch)
+            if judged:
+                if self.val_data is not None and self._is_main_process:
+                    metrics = self.evaluate()
+                metric_value = metrics.map50_95 if metrics else -epoch_loss
+                if self.distributed:
+                    metric_value = self._broadcast(metric_value)
+            if judged and metric_value > self.best_value + self.min_delta:
                 self.best_value, self.epochs_without_gain = metric_value, 0
             else:
                 self.epochs_without_gain += 1
@@ -498,7 +527,10 @@ class Trainer:
                 "train.epoch_end", epoch=epoch, loss=epoch_loss,
                 metrics=metrics.__dict__ if metrics else None,
             )
-            if self.patience is not None and self.epochs_without_gain >= self.patience:
+            if self.distributed:  # rank 0 may still have been saving or logging
+                torch.distributed.barrier(group=self._patient_group)
+            if (judged and self.patience is not None
+                    and self.epochs_without_gain >= self.patience):
                 logger.info(
                     "Early stopping at epoch %d: no improvement for %d epochs",
                     epoch, self.epochs_without_gain,
@@ -544,10 +576,17 @@ class Trainer:
                         self.close_mosaic_epochs, epoch)
             self.events.emit("train.close_mosaic", epoch=epoch)
 
+    def _evaluates_after(self, epoch: int) -> bool:
+        """Whether ``epoch`` ends with an evaluation; the same answer on every rank."""
+        return ((epoch + 1) % self.eval_interval == 0 or epoch + 1 >= self.epochs
+                or (not self.distributed and self._stop.is_set()))
+
     def _broadcast(self, value: float) -> float:
-        """Rank 0's value on every rank."""
-        tensor = torch.tensor([value], dtype=torch.float64, device=self.device)
-        torch.distributed.broadcast(tensor, src=0)
+        """Rank 0's value on every rank, however long rank 0 takes to have it."""
+        on_cpu = self._patient_group is not None
+        tensor = torch.tensor([value], dtype=torch.float64,
+                              device="cpu" if on_cpu else self.device)
+        torch.distributed.broadcast(tensor, src=0, group=self._patient_group)
         return float(tensor.item())
 
     def _train_epoch(self, epoch: int) -> float:
@@ -623,13 +662,16 @@ class Trainer:
         """Evaluate the EMA weights on the validation dataset."""
         loader = DataLoader(
             self.val_data, batch_size=batch_size, collate_fn=detection_collate,
+            num_workers=self.workers,
         )
         model = self.ema.module.to(self.device)
         predictions, targets = [], []
         with evaluation_threshold(model):
             for images, batch_targets in loader:
-                for result in model.predict(images.to(self.device)):
-                    predictions.append({key: value.cpu() for key, value in result.items()})
+                for result, target in zip(model.predict(images.to(self.device)), batch_targets):
+                    result = with_mask_iou(result, target)
+                    predictions.append({key: value.cpu() if torch.is_tensor(value) else value
+                                        for key, value in result.items()})
                 targets.extend(batch_targets)
         metrics = evaluate_detections(predictions, targets)
         logger.info(

@@ -7,10 +7,11 @@ reads the skeleton off the winning location of every detection -- no
 heatmaps, no second stage. Variants: ``lofop-pos``, ``lofop-s-pose``,
 ``lofop-ex-pose``.
 
-These variants are NMS-free: their :class:`~lofop.models.ApexHead` has the
-one-to-one branch, and the VertexHead a matching one-to-one keypoint tower,
-trained on the same one-location-per-object assignment. Inference runs those
-two alone, with no NMS. The ``-v1`` pose configs keep the single branch.
+These variants can also run NMS-free: their :class:`~lofop.models.ApexHead`
+has a one-to-one branch, and the VertexHead a matching one-to-one keypoint
+tower, trained on the same one-location-per-object assignment.
+``nms_mode="one_to_one"`` runs those two alone, with no NMS. The ``-v1`` pose
+configs keep the single branch.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from torch import Tensor, nn
 from lofop.core.exceptions import ModelError
 from lofop.models.detector import LofopDetect, flatten_levels
 from lofop.models.head import ApexHead
+from lofop.models.losses import connected_zero
 from lofop.models.pose_head import VertexHead
 from lofop.registries import MODELS
 
@@ -105,8 +107,8 @@ class LofopPose(LofopDetect):
         offsets = flatten_levels(maps[0], 2 * num_kp)
         visibilities = flatten_levels(maps[1], num_kp)
 
-        total_offset = images.new_zeros(())
-        total_visibility = images.new_zeros(())
+        total_offset = connected_zero(offsets)
+        total_visibility = connected_zero(visibilities)
         visible_count = 0
         location_count = 0
         for image_index, (target, info) in enumerate(zip(targets, aux)):

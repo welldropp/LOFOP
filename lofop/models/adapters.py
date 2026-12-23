@@ -49,9 +49,12 @@ from pathlib import Path
 from typing import Any
 
 from lofop.api import LOFOP
+from lofop.capabilities import check_training
+from lofop.core.device import resolve_device
 from lofop.core.exceptions import LofopError, ModelError, missing_dependency
 from lofop.core.logging import get_logger
 from lofop.deploy.postprocess import Results, as_pil_image, postprocess_query
+from lofop.hub_revisions import hub_options
 from lofop.version import __version__
 from lofop.zoo import (
     EXCLUDED_RFDETR_CLASSES,
@@ -116,7 +119,7 @@ class DetrModel(LOFOP):
         if self.spec.family != self.family:
             raise ModelError(f"{model!r} is not an {self.family} model")
         torch = _require("torch", "PyTorch")
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         self.dtype = torch.float32
         self.score_threshold = float(score_threshold)
         self.max_detections = int(max_detections)
@@ -161,6 +164,7 @@ class DetrModel(LOFOP):
         output_dir: str | Path | None = None,
         freeze_backbone: bool = False,
         patience: int = 0,
+        eval_interval: int = 1,
         seed: int = 0,
         train_data: Any = None,
         val_data: Any = None,
@@ -186,10 +190,14 @@ class DetrModel(LOFOP):
         ``LOFOP("rtdetr-l", weights=".../best")``; RF-DETR writes rfdetr's
         ``checkpoint_best_total.pth``, reloaded the same way. Afterwards this
         object holds the best weights. ``stop_training()`` ends the run after
-        the current batch (RT-DETR). RT-DETR also stops early after
+        the current batch. RT-DETR also stops early after
         ``patience`` epochs without a better val mAP (``0`` = never);
-        ``freeze_backbone`` trains only the encoder and decoder. Extra keywords
-        go to rfdetr's trainer for RF-DETR.
+        ``eval_interval=5`` evaluates every fifth epoch (and after the last)
+        instead of every one. ``freeze_backbone`` trains only the encoder and
+        decoder. Extra keywords go to rfdetr's trainer for RF-DETR, so
+        ``resume="<output_dir>/last.ckpt"`` continues a run and
+        ``devices=2, strategy="ddp"`` uses two GPUs; RT-DETR and D-FINE have
+        neither (:mod:`lofop.capabilities`).
 
         Returns:
             The best :class:`~lofop.training.DetectionMetrics` on the val
@@ -197,11 +205,14 @@ class DetrModel(LOFOP):
         """
         from lofop.models import adapter_training as training
 
+        check_training(self.label, kwargs, device)
+        self._stop_requested = False
         if batch is not None:
             batch_size = int(batch)
-        if epochs < 1 or batch_size < 1:
-            raise LofopError("epochs and batch_size must be at least 1",
-                             context={"epochs": epochs, "batch_size": batch_size})
+        if epochs < 1 or batch_size < 1 or eval_interval < 1:
+            raise LofopError("epochs, batch_size and eval_interval must be at least 1",
+                             context={"epochs": epochs, "batch_size": batch_size,
+                                      "eval_interval": eval_interval})
         target = training.resolve_device(self, device)
         train, val = training.load_splits(data, train_data, val_data)
         run = name or f"{self.name}-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -211,9 +222,8 @@ class DetrModel(LOFOP):
             workers=max(0, int(workers)), amp=bool(amp),
             output_dir=Path(output_dir) if output_dir else Path(project) / run,
             freeze_backbone=bool(freeze_backbone), patience=max(0, int(patience)),
-            seed=int(seed),
+            seed=int(seed), eval_interval=int(eval_interval),
         )
-        self._stop_requested = False
         self._training = True
         try:
             return self._train(train, val, settings, target, imgsz, **kwargs)
@@ -229,7 +239,8 @@ class DetrModel(LOFOP):
         self._stop_requested = True
 
     def evaluate(self, data: Any = None, *, split: str = "val", conf: float | None = None,
-                 batch_size: int | None = None, verbose: bool = True) -> Any:
+                 batch_size: int | None = None, verbose: bool = True,
+                 protocol: str = "lofop", workers: int | None = None) -> Any:
         """Score this model with LOFOP's COCO-protocol evaluator::
 
             metrics = LOFOP("rtdetr-l").evaluate("coco128")
@@ -241,6 +252,11 @@ class DetrModel(LOFOP):
         model scores on any dataset using COCO class names, and the numbers
         compare directly with a native LOFOP model's ``evaluate``. ``conf``
         is the lowest score kept (default 0.05, as for native models).
+        ``protocol="coco"`` scores by the official COCO protocol instead
+        (scores from 0.001, the best 100 detections per image, AP by object
+        size; pycocotools when it is installed). ``workers`` processes read
+        the image files (default: up to 4 for 64 images or more, where that
+        is safe).
         ``batch_size`` is accepted for a uniform signature across model
         families; adapters score one image at a time.
 
@@ -256,7 +272,8 @@ class DetrModel(LOFOP):
             from lofop.sdk import _load_split
 
             data = _load_split(data, split)
-        return evaluate_adapter(self, data, conf=conf, verbose=verbose)
+        return evaluate_adapter(self, data, conf=conf, verbose=verbose, protocol=protocol,
+                                workers=workers)
 
     def fuse(self) -> DetrModel:
         """No-op: DETR models have no Conv+BN pairs LOFOP folds."""
@@ -270,10 +287,7 @@ class DetrModel(LOFOP):
 
     def to(self, device: Any) -> DetrModel:
         """Move the model to ``device``; returns ``self`` for chaining."""
-        torch = _require("torch", "PyTorch")
-        target = torch.device(device)
-        if target.type == "cuda" and not torch.cuda.is_available():
-            raise LofopError("CUDA is not available", context={"device": str(device)})
+        target = resolve_device(device)
         self._move(target)
         self.device = target
         return self
@@ -313,7 +327,9 @@ class RTDETRModel(DetrModel):
 
     Returned by ``LOFOP("rtdetr-l")`` and the other RT-DETR names; see
     :class:`DetrModel` for the arguments. ``hf_model`` / ``processor`` accept
-    already-loaded ``transformers`` objects instead of downloading.
+    already-loaded ``transformers`` objects instead of downloading. The
+    published models load at the commit LOFOP was tested with
+    (:mod:`lofop.hub_revisions`); ``revision`` picks another one.
     """
 
     family = "rtdetr"
@@ -322,16 +338,18 @@ class RTDETRModel(DetrModel):
     default_model = "rtdetr-l"
 
     def __init__(self, model: str | None = None, *, hf_model: Any = None,
-                 processor: Any = None, **kwargs: Any) -> None:
+                 processor: Any = None, revision: str | None = None, **kwargs: Any) -> None:
         model = model or self.default_model
         super().__init__(model, **kwargs)
         source = str(self.weights or self.spec.source)
+        version = hub_options(source, revision)
         if hf_model is None:
             transformers = _require("transformers", "transformers")
-            hf_model = transformers.AutoModelForObjectDetection.from_pretrained(source)
+            hf_model = transformers.AutoModelForObjectDetection.from_pretrained(
+                source, **version)
             if processor is None:
                 try:
-                    processor = transformers.AutoImageProcessor.from_pretrained(source)
+                    processor = transformers.AutoImageProcessor.from_pretrained(source, **version)
                 except Exception:  # processor config is optional; defaults below match
                     processor = None
         model_type = getattr(getattr(hf_model, "config", None), "model_type", None)
@@ -364,7 +382,8 @@ class RTDETRModel(DetrModel):
                **kwargs: Any) -> Any:
         from lofop.models.adapter_training import train_rtdetr
 
-        if kwargs:
+        kwargs = {k: v for k, v in kwargs.items() if k not in ("resume", "devices")}
+        if kwargs:  # those two are off, or check_training() had refused them
             raise LofopError(
                 f"Unknown train() option(s) for {self.label}: {', '.join(sorted(kwargs))}")
         if imgsz is not None:
@@ -590,8 +609,9 @@ def _fixed_position_embeddings(model: Any, image_size: int) -> list[tuple[Any, A
 
 
 # rfdetr format names for LOFOP's.
-_RFDETR_FORMATS = {"onnx": "onnx", "tensorrt": "tensorrt", "openvino": "openvino",
-                   "litert": "litert"}
+_RFDETR_FORMATS = {"onnx": "onnx", "openvino": "openvino", "litert": "litert"}
+# Formats LOFOP writes from rfdetr's network itself.
+_TRACED_FORMATS = ("torch_export", "torchscript")
 
 
 class RFDETRModel(DetrModel):
@@ -603,6 +623,7 @@ class RFDETRModel(DetrModel):
     """
 
     family = "rfdetr"
+    label = "RF-DETR"
 
     def __init__(self, model: str = "rfdetr-small", *, rf_model: Any = None,
                  weights: str | Path | None = None, score_threshold: float = 0.25,
@@ -653,6 +674,27 @@ class RFDETRModel(DetrModel):
         if hasattr(context, "inference_model"):
             context.inference_model = None
 
+    def stop_training(self) -> None:
+        """Ask a running :meth:`train` to stop after the current batch.
+
+        rfdetr then validates, writes its checkpoints and ``train`` returns;
+        continue with ``train(..., resume="<output_dir>/last.ckpt")``.
+
+        Raises:
+            LofopError: If this installation gives LOFOP no way to reach
+                rfdetr's trainer (rfdetr before 1.6), so the run goes on.
+        """
+        from lofop.models.adapter_training import rfdetr_unfollowed
+
+        reason = rfdetr_unfollowed() if self._training else None
+        if reason is not None:
+            raise LofopError(
+                f"LOFOP cannot stop this {self.name} run: {reason}. Interrupt the process "
+                "(Ctrl+C) to end it; its checkpoints are in the output folder",
+                context={"model": self.name},
+            )
+        super().stop_training()
+
     def _train(self, train: Any, val: Any, settings: Any, device: Any, imgsz: int | None,
                **kwargs: Any) -> Any:
         from lofop.models.adapter_training import train_rfdetr
@@ -668,7 +710,7 @@ class RFDETRModel(DetrModel):
         """Not offered: rfdetr manages its own inference precision."""
         raise LofopError(
             f"half() is not offered for {self.name}: rfdetr manages its own inference "
-            "precision; for FP16 deployment export it with half=True (TensorRT, OpenVINO)"
+            "precision; for FP16 deployment export it with half=True (OpenVINO)"
         )
 
     def float(self) -> RFDETRModel:
@@ -720,20 +762,20 @@ class RFDETRModel(DetrModel):
     ) -> Path:
         """Export with rfdetr's own exporters, then record LOFOP's contract.
 
-        Formats: ``onnx`` (default), ``tensorrt``/``engine`` (``half``,
-        ``int8`` with ``calibration_data``), ``openvino`` (``half``) and
+        Formats: ``onnx`` (default), ``openvino`` (``half``) and
         ``litert``/``tflite``. An ONNX export gets LOFOP's metadata, so
         ``LOFOP("rfdetr.onnx")`` runs it on the torch-free runtime.
-        ``torchscript`` traces rfdetr's network with LOFOP's exporter and
-        stores the same contract in the archive (``lofop.json``).
+        ``torch_export`` and ``torchscript`` take rfdetr's network through
+        LOFOP's exporters, with the same contract in the archive
+        (``lofop.json``).
         """
-        from lofop.deploy.exporters import prepare_export
+        from lofop.deploy.exporters import has_torchscript, prepare_export
 
         exporter, cfg, target = prepare_export(
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
             default_image_size=self.image_size, nms_free_graph=True, **kwargs,
         )
-        if exporter.format == "torchscript":
+        if exporter.format in _TRACED_FORMATS:
             return exporter.export(
                 _rfdetr_export_module(self, cfg.image_size), target, cfg,
                 class_names=list(self.class_names), image_size=cfg.image_size,
@@ -743,7 +785,7 @@ class RFDETRModel(DetrModel):
         if exporter.format not in _RFDETR_FORMATS:
             raise LofopError(
                 "RF-DETR models export to "
-                f"{', '.join(sorted([*_RFDETR_FORMATS, 'torchscript']))}",
+                f"{', '.join([*_RFDETR_FORMATS, *_TRACED_FORMATS])}",
                 context={"format": exporter.format},
             )
         fmt = _RFDETR_FORMATS[exporter.format]
@@ -752,15 +794,18 @@ class RFDETRModel(DetrModel):
             "shape": (cfg.image_size, cfg.image_size), "dynamic_batch": cfg.dynamic,
             "opset_version": min(cfg.opset, 17) if fmt == "onnx" else 17, "verbose": False,
         }
-        if fmt == "tensorrt":
-            options["fp16"] = cfg.half
         if fmt == "openvino":
             options["openvino_precision"] = "float16" if cfg.half else "float32"
-        if cfg.int8:
-            options["quantization"] = "int8"
         options.update(cfg.extra)
         target.parent.mkdir(parents=True, exist_ok=True)
-        written = Path(self.rf_model.export(**options) or target)
+        try:
+            written = Path(self.rf_model.export(**options) or target)
+        except Exception as exc:
+            if fmt != "openvino" or has_torchscript() or cfg.extra:
+                raise
+            logger.info("rfdetr's OpenVINO export needs torch.jit.trace (%s); going through ONNX",
+                        type(exc).__name__)
+            written = self._openvino_from_onnx(target, options, half=cfg.half)
         if fmt == "onnx":
             from lofop.deploy.onnx_export import _write_metadata
 
@@ -777,6 +822,22 @@ class RFDETRModel(DetrModel):
                 "version": __version__, "lofop_version": __version__, "model_name": self.name,
             })
         return written
+
+    def _openvino_from_onnx(self, target: Path, options: dict[str, Any], half: bool) -> Path:
+        """An OpenVINO file made from rfdetr's ONNX export: the same inputs and outputs."""
+        import openvino
+
+        from lofop.deploy.exporters import intermediate_onnx
+
+        target = target.with_suffix(".xml")
+        with intermediate_onnx(target) as path:
+            onnx_options = {k: v for k, v in options.items() if k != "openvino_precision"}
+            written = self.rf_model.export(**{**onnx_options, "format": "onnx",
+                                              "output_dir": str(path.parent),
+                                              "output_name": path.stem})
+            openvino.save_model(openvino.convert_model(str(written or path)), str(target),
+                                compress_to_fp16=half)
+        return target
 
     def _num_select(self) -> int:
         """Detections rfdetr itself keeps per image (its ``num_select``)."""
@@ -896,17 +957,18 @@ class GroundingDINOModel(DetrModel):
 
     def __init__(self, model: str | None = None, *, hf_model: Any = None,
                  processor: Any = None, text_prompts: str | list[str] | None = None,
-                 **kwargs: Any) -> None:
+                 revision: str | None = None, **kwargs: Any) -> None:
         model = model or self.default_model
         super().__init__(model, **kwargs)
         source = str(self.weights or self.spec.source)
+        version = hub_options(source, revision)
         if hf_model is None or processor is None:
             transformers = _require("transformers", "transformers")
             if hf_model is None:
                 hf_model = transformers.AutoModelForZeroShotObjectDetection.from_pretrained(
-                    source)
+                    source, **version)
             if processor is None:
-                processor = transformers.AutoProcessor.from_pretrained(source)
+                processor = transformers.AutoProcessor.from_pretrained(source, **version)
         model_type = getattr(getattr(hf_model, "config", None), "model_type", None)
         if model_type not in self.model_types:
             raise ModelError(
@@ -1025,7 +1087,8 @@ class GroundingDINOModel(DetrModel):
         })
 
     def evaluate(self, data: Any = None, *, split: str = "val", conf: float | None = None,
-                 batch_size: int | None = None, verbose: bool = True) -> Any:
+                 batch_size: int | None = None, verbose: bool = True,
+                 protocol: str = "lofop", workers: int | None = None) -> Any:
         """Score zero-shot on ``data``, prompting with its class names.
 
         Same arguments and result as :meth:`DetrModel.evaluate`. The
@@ -1042,7 +1105,8 @@ class GroundingDINOModel(DetrModel):
 
             data = _load_split(data, split)
         self._set_text_prompts(dataset_class_names(data))
-        return evaluate_adapter(self, data, conf=conf, verbose=verbose)
+        return evaluate_adapter(self, data, conf=conf, verbose=verbose, protocol=protocol,
+                                workers=workers)
 
     def train(self, data: Any = None, **kwargs: Any) -> Any:
         raise LofopError(

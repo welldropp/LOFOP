@@ -41,8 +41,8 @@ typedef struct {
  * lofop_options_default to get the same defaults the C++ and Python APIs use. */
 typedef struct {
     float score_threshold;
-    float nms_iou;
-    int32_t max_detections;
+    float nms_iou;           /* negative = from the model (its metadata, else 0.6) */
+    int32_t max_detections;  /* negative = from the model (its metadata, else 300); 0 = no limit */
     int32_t image_size;  /* 0 = from the model (graph shape, else metadata, else 640) */
     float pad_value;
     int32_t soft_nms;    /* 0 = greedy NMS, 1 = Soft-NMS */

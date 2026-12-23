@@ -1,11 +1,15 @@
 """Original detection augmentations on (image tensor, boxes, labels) triples.
 
-All ops work on CHW float tensors in [0, 1] with xyxy pixel boxes -- the same
+All ops take CHW float tensors in [0, 1] with xyxy pixel boxes -- the same
 representation :class:`~lofop.training.torch_data.DetectionTorchDataset`
 produces -- and are implemented with plain tensor math (no numpy, no external
 augmentation library). They are sampling-free building blocks; the dataset
 decides when and with what probability to apply them, so eval paths and
 existing flip-only training remain byte-for-byte unchanged.
+
+The two mosaics also take 8-bit (uint8, 0-255) images, which is what the
+dataset gives them: four images then cost a quarter of the memory traffic, and
+the result is converted to float once, at the end.
 """
 
 from __future__ import annotations
@@ -47,12 +51,34 @@ def color_jitter(
     def factor(strength: float) -> float:
         return 1.0 + random.uniform(-strength, strength)
 
-    image = image * factor(brightness)
-    mean = image.mean()
-    image = mean + (image - mean) * factor(contrast)
-    gray = image.mean(dim=0, keepdim=True).expand_as(image)
-    image = gray + (image - gray) * factor(saturation)
-    return image.clamp(0.0, 1.0)
+    bright, contrasted, saturated = factor(brightness), factor(contrast), factor(saturation)
+    # The three steps written as one sum over the pixels, their gray value and
+    # the image mean, so the large tensors are walked once instead of nine times.
+    gray = image.mean(dim=0, keepdim=True)
+    shift = gray.mean() * (bright * (1.0 - contrasted))
+    gain = bright * contrasted
+    return (image * (gain * saturated)).add_(
+        gray * (gain * (1.0 - saturated)) + shift).clamp_(0.0, 1.0)
+
+
+def _resize(image: Tensor, height: int, width: int) -> Tensor:
+    """``image`` (C, H, W) bilinearly resized, in its own dtype.
+
+    The channels-last layout is several times faster than CHW here, and most
+    of all for uint8, whose results are rounded to whole levels.
+    """
+    batch = image.unsqueeze(0).contiguous(memory_format=torch.channels_last)
+    return F.interpolate(batch, size=(height, width), mode="bilinear",
+                         align_corners=False)[0].contiguous()
+
+
+def _pad_level(image: Tensor, pad_value: float) -> float:
+    """``pad_value`` (a [0, 1] intensity) in the units of ``image``."""
+    return pad_value if image.is_floating_point() else round(pad_value * 255)
+
+
+def _as_float(image: Tensor) -> Tensor:
+    return image if image.is_floating_point() else image.float().div_(255.0)
 
 
 def mosaic(
@@ -89,7 +115,7 @@ def mosaic_targets(
     if len(items) != 4:
         raise ValueError("mosaic requires exactly 4 items")
     half = image_size // 2
-    canvas = torch.zeros(3, half * 2, half * 2)
+    canvas = torch.zeros((3, half * 2, half * 2), dtype=items[0][0].dtype)
     offsets = [(0, 0), (half, 0), (0, half), (half, half)]
     has_masks = "masks" in items[0][1]
     has_keypoints = "keypoints" in items[0][1]
@@ -101,9 +127,7 @@ def mosaic_targets(
     kps_out: list[Tensor] = []
     for (image, target), (ox, oy) in zip(items, offsets):
         size = image.shape[-1]
-        canvas[:, oy:oy + half, ox:ox + half] = F.interpolate(
-            image.unsqueeze(0), size=(half, half), mode="bilinear", align_corners=False
-        )[0]
+        canvas[:, oy:oy + half, ox:ox + half] = _resize(image, half, half)
         boxes, labels = target["boxes"], target["labels"]
         if not boxes.numel():
             continue
@@ -128,16 +152,13 @@ def mosaic_targets(
     if has_keypoints:
         out["keypoints"] = torch.cat(kps_out) if kps_out else torch.zeros((0, num_kp, 3))
     if canvas.shape[-1] != image_size:  # odd sizes: 2 * (S // 2) != S
-        canvas = F.interpolate(
-            canvas.unsqueeze(0), size=(image_size, image_size),
-            mode="bilinear", align_corners=False,
-        )[0]
+        canvas = _resize(canvas, image_size, image_size)
         rescale = image_size / (half * 2)
         out["boxes"] = out["boxes"] * rescale
         if has_keypoints:
             out["keypoints"][..., :2] *= rescale
     keep = _valid(out["boxes"])
-    return canvas, {key: value[keep] for key, value in out.items()}
+    return _as_float(canvas), {key: value[keep] for key, value in out.items()}
 
 
 def _valid(boxes: Tensor) -> Tensor:
@@ -252,8 +273,7 @@ def random_affine(
     new = max(1, round(size * factor))
     ox = round((size - new) / 2 + random.uniform(-translate, translate) * size)
     oy = round((size - new) / 2 + random.uniform(-translate, translate) * size)
-    resized = F.interpolate(image.unsqueeze(0), size=(new, new), mode="bilinear",
-                            align_corners=False)[0]
+    resized = _resize(image, new, new)
     canvas = torch.full_like(image, pad_value)
     _paste(canvas, resized, ox, oy)
     real = new / size  # the exact factor after rounding
@@ -292,6 +312,90 @@ def random_affine(
         kps[lost] = 0.0
         out["keypoints"] = kps
     return canvas, {key: value[keep] for key, value in out.items()}
+
+
+def full_scale_mosaic(
+    items: list[tuple[Tensor, dict[str, Tensor]]],
+    image_size: int,
+    *,
+    scale: tuple[float, float] = (0.5, 1.5),
+    translate: float = 0.1,
+    pad_value: float = 0.447,
+    min_visible: float = 0.25,
+) -> tuple[Tensor, dict[str, Tensor]]:
+    """Four square items on a canvas twice as wide, zoomed and cropped to ``image_size``.
+
+    The mosaic of the training recipes. Unlike :func:`mosaic_targets`, which
+    halves every image, each item keeps its own size: the four meet at a
+    random point in the middle of a ``2 * image_size`` canvas, one per
+    quadrant. The output is a window on that canvas, zoomed by a factor drawn
+    from ``scale`` and moved by up to ``translate`` of the output side. Objects
+    therefore appear at ``scale`` times their normal size, not half of it.
+
+    Boxes, masks (any square resolution) and keypoints move with their image,
+    by the exact zoom after rounding. Clipping, ``min_visible`` and lost
+    keypoints work as in :func:`random_affine`.
+    """
+    if len(items) != 4:
+        raise ValueError("mosaic requires exactly 4 items")
+    size = image_size
+    if any(image.shape[-2:] != (size, size) for image, _ in items):
+        raise ValueError(f"mosaic items must be {size}x{size}, the output size")
+    meet_x = round(random.uniform(0.5, 1.5) * size)
+    meet_y = round(random.uniform(0.5, 1.5) * size)
+    # Only the canvas pixels the output shows are built: a window of ``side``
+    # whole pixels at (left, top), then resized once to the output.
+    side = max(1, round(size / random.uniform(*scale)))
+    left = round(size - side / 2 + random.uniform(-translate, translate) * side)
+    top = round(size - side / 2 + random.uniform(-translate, translate) * side)
+    zoom = size / side
+    first = items[0][0]
+    window = torch.full((3, side, side), _pad_level(first, pad_value), dtype=first.dtype)
+    has_masks = "masks" in items[0][1]
+    has_keypoints = "keypoints" in items[0][1]
+    num_kp = max(t["keypoints"].shape[1] for _, t in items) if has_keypoints else 0
+    parts: list[dict[str, Tensor]] = []
+    corners = [(meet_x - size, meet_y - size), (meet_x, meet_y - size),
+               (meet_x - size, meet_y), (meet_x, meet_y)]
+    for (image, target), (corner_x, corner_y) in zip(items, corners):
+        ox, oy = corner_x - left, corner_y - top  # the item's corner in the window
+        _paste(window, image, ox, oy)
+        moved = (target["boxes"] + torch.tensor([ox, oy, ox, oy])) * zoom
+        clipped = moved.clamp(0, size)
+        before = (moved[:, 2] - moved[:, 0]) * (moved[:, 3] - moved[:, 1])
+        after = (clipped[:, 2] - clipped[:, 0]) * (clipped[:, 3] - clipped[:, 1])
+        keep = _valid(clipped) & (after >= min_visible * before.clamp(min=1e-6))
+        part = {"boxes": clipped[keep], "labels": target["labels"][keep]}
+        if has_masks:
+            part["masks"] = _window_masks(target["masks"][keep], ox / size, oy / size, zoom)
+        if has_keypoints:
+            points = _move_keypoints(target["keypoints"][keep], 1.0, ox, oy, num_kp)
+            points[..., :2] *= zoom
+            inside = ((points[..., :2] >= 0) & (points[..., :2] < size)).all(dim=-1)
+            points[~inside] = 0.0
+            part["keypoints"] = points
+        parts.append(part)
+    if side != size:
+        window = _resize(window, size, size)
+    return _as_float(window), {key: torch.cat([part[key] for part in parts]) for key in parts[0]}
+
+
+def _window_masks(masks: Tensor, ox: float, oy: float, zoom: float) -> Tensor:
+    """(M, s, s) masks of an item whose corner sits at ``(ox, oy)`` (in item
+    sides, before zooming) of a window zoomed by ``zoom``, on the window's own
+    (s, s) grid. Sampled at the exact position, with no rounding to whole cells."""
+    grid_size = masks.shape[-1]
+    if not masks.shape[0]:
+        return masks
+    centres = (torch.arange(grid_size) + 0.5) / grid_size / zoom
+    xs, ys = centres - ox, centres - oy  # position inside the item, 0..1
+    grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+    inside = (grid_x >= 0) & (grid_x < 1) & (grid_y >= 0) & (grid_y < 1)
+    sampled = F.grid_sample(
+        masks.unsqueeze(0).float(), torch.stack([grid_x, grid_y], dim=-1).unsqueeze(0) * 2 - 1,
+        mode="bilinear", padding_mode="border", align_corners=False,
+    )[0]
+    return ((sampled >= 0.5) & inside).to(masks.dtype)
 
 
 def _paste(canvas: Tensor, tile: Tensor, ox: int, oy: int) -> None:

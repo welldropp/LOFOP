@@ -27,9 +27,8 @@ WORDS = ["helmet", "safety", "vest", "person", "box", "disc", "car"]
 MAX_TEXT = 16
 
 
-@pytest.fixture(scope="module")
-def weights(tmp_path_factory):
-    root = tmp_path_factory.mktemp("grounding-dino")
+def write_tiny_grounding_dino(root):
+    """Save a tiny random model and its processor under ``root``; returns the folder."""
     vocab = root / "vocab.txt"
     vocab.write_text("\n".join(["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", ".", *WORDS]))
     tokenizer = transformers.BertTokenizer(str(vocab))
@@ -53,6 +52,11 @@ def weights(tmp_path_factory):
     )
     processor.save_pretrained(root / "model")
     return root / "model"
+
+
+@pytest.fixture(scope="module")
+def weights(tmp_path_factory):
+    return write_tiny_grounding_dino(tmp_path_factory.mktemp("grounding-dino"))
 
 
 @pytest.fixture

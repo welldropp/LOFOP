@@ -19,10 +19,12 @@ Per family:
   warmup epochs, mosaic + random zoom/shift, mixup on larger models,
   copy-paste for segmentation, stochastic depth on larger backbones, and
   mosaic/mixup switched off for the final epochs.
-* **Query detectors** (``lf-detr-*``, ``lofop-q-*``): AdamW at 2e-4 with the
-  backbone at 0.1x, weight decay 1e-4 on weights only, gradient clipping at
-  0.1 -- the optimizer setting transformer detectors need -- with mosaic at
-  0.5 and random zoom/shift.
+* **Query detectors** (``lf-detr-*``, ``lofop-q-*``): AdamW at 2e-4, weight
+  decay 1e-4 on weights only, gradient clipping at 0.1 -- the optimizer
+  setting transformer detectors need -- with mosaic at 0.5 and random
+  zoom/shift. The backbone trains at the full rate with ``"coco"``, which
+  starts from random weights, and at 0.1x with ``"finetune"``, where it is
+  already trained.
 
 Model size is read from the parameter count: below 3.5 M (``n``-class
 models) regularization stays light, because small detectors underfit large
@@ -118,7 +120,9 @@ def resolve_recipe(name: str, model: nn.Module, *, epochs: int,
     else:
         lr = 2e-4 if name == "coco" else 1e-4
         trainer = {"optimizer": "AdamW", "lr": lr, "weight_decay": 1e-4,
-                   "no_decay_norm_bias": True, "backbone_lr_scale": 0.1,
+                   "no_decay_norm_bias": True,
+                   # 0.1x protects a trained backbone; from scratch it must learn too.
+                   "backbone_lr_scale": 1.0 if name == "coco" else 0.1,
                    "warmup_epochs": 2.0 if name == "coco" else 1.0,
                    "close_mosaic_epochs": close, "clip_grad_norm": 0.1}
         dataset = {"strong_augment": True, "mosaic_probability": 0.5,

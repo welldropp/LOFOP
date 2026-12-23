@@ -7,12 +7,12 @@ dynamic assignment, and inference attaches a cropped, thresholded mask to
 every detection. Variants: ``lofop-seg``, ``lofop-s-seg``,
 ``lofop-ex-seg``.
 
-These variants are NMS-free (the ``-v1`` ones are not): with an NMS-free
-:class:`~lofop.models.ApexHead` and a StencilHead built with
-``one_to_one=True``, the one-to-one branch's kept locations read their mask
-coefficients from the one-to-one coefficient tower, which is trained on the
-one-to-one assignment (against the shared prototypes, detached). Inference
-then runs no NMS, like the NMS-free detectors.
+These variants can also run NMS-free (the ``-v1`` ones cannot): with an
+NMS-free :class:`~lofop.models.ApexHead` and a StencilHead built with
+``one_to_one=True``, ``nms_mode="one_to_one"`` keeps the one-to-one branch's
+top locations and reads their mask coefficients from the one-to-one
+coefficient tower, which is trained on the one-to-one assignment (against the
+shared prototypes, detached). Inference then runs no NMS.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from torch import Tensor, nn
 from lofop.core.exceptions import ModelError
 from lofop.models.detector import LofopDetect, flatten_levels
 from lofop.models.head import ApexHead
+from lofop.models.losses import connected_zero
 from lofop.models.seg_head import StencilHead
 from lofop.registries import MODELS
 
@@ -125,7 +126,7 @@ class LofopSegment(LofopDetect):
         scale_x = proto_w / images.shape[-1]
         scale_y = proto_h / images.shape[-2]
 
-        total_mask = images.new_zeros(())
+        total_mask = connected_zero(prototypes, coeff)
         instances = 0
         for image_index, (target, info) in enumerate(zip(targets, aux)):
             gt_masks = target.get("masks")

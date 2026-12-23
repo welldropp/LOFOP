@@ -11,12 +11,14 @@ except ModuleNotFoundError as exc:
     raise missing_dependency("PyTorch", "models", feature="lofop.training") from exc
 
 from lofop.training.checkpoint import CheckpointManager
+from lofop.training.coco import evaluate_coco
 from lofop.training.ema import ModelEMA
 from lofop.training.evaluator import (
     EVAL_SCORE_THRESHOLD,
     DetectionMetrics,
     evaluate_detections,
     evaluation_threshold,
+    with_mask_iou,
 )
 from lofop.training.hooks import TensorBoardHook, attach_tensorboard
 from lofop.training.recipes import RECIPES, Recipe, attach_drop_path, resolve_recipe
@@ -50,4 +52,6 @@ __all__ = [
     "CheckpointManager",
     "DetectionMetrics",
     "evaluate_detections",
+    "evaluate_coco",
+    "with_mask_iou",
 ]

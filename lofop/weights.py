@@ -166,24 +166,41 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _probe(url: str, filename: str, headers: dict[str, str]) -> str | None:
-    """Check the hub has ``filename``; return the SHA-256 it reports, if any.
-
-    The hub answers a ``HEAD`` on a large file with a redirect to its storage
-    and the file's SHA-256 in ``X-Linked-Etag``; the redirect is not followed.
-    """
+def _head(url: str, headers: dict[str, str]) -> Any:
+    """The hub's answer to a ``HEAD``, be it a redirect; other errors raise ``HTTPError``."""
     from lofop.version import __version__
 
     request = urllib.request.Request(
         url, method="HEAD", headers={"User-Agent": f"lofop/{__version__}", **headers},
     )
-    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        response = opener.open(request, timeout=30)
+        return urllib.request.build_opener(_NoRedirect).open(request, timeout=30)
     except urllib.error.HTTPError as exc:
         if exc.code in (301, 302, 303, 307, 308):
-            response = exc
-        elif exc.code in (401, 403, 404):
+            return exc
+        raise
+
+
+def _probe(url: str, filename: str, headers: dict[str, str]) -> str | None:
+    """Check the hub has ``filename``; return the SHA-256 it reports, if any.
+
+    The hub answers a ``HEAD`` on a large file with a redirect to its storage
+    and the file's SHA-256 in ``X-Linked-Etag``; that redirect is not followed.
+    One without the hash that stays on the hub is: it corrects the spelling of
+    the repository name, and says nothing about the file.
+    """
+    address = url
+    try:
+        for _ in range(5):
+            response = _head(address, headers)
+            target = urllib.parse.urljoin(address, response.headers.get("Location") or "")
+            same_hub = urllib.parse.urlsplit(target)[:2] == urllib.parse.urlsplit(address)[:2]
+            if target == address or not same_hub or response.headers.get("X-Linked-Etag"):
+                break
+            response.close()
+            address = target
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403, 404):
             _, repo, revision = _hub()
             raise LofopError(
                 f"{filename} has not been uploaded to the LOFOP hub yet ({repo}, "

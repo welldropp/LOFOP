@@ -4,7 +4,7 @@ num_keypoints: 17
 
 model:
   type: model/LofopPose
-  # NMS-free like the detector it extends (head.nms_free in base.yaml): the
+  # Two branches like the detector it extends (head.nms_free in base.yaml): the
   # one-to-one branch has its own keypoint tower.
   keypoint_head:
     type: head/VertexHead

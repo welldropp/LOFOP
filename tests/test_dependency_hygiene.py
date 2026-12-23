@@ -191,10 +191,17 @@ class TestDeclaredExtras:
         for package in ("torch", "torchvision", "onnx", "onnxruntime", "numpy",
                         "opencv-python-headless", "transformers", "rfdetr", "pillow", "PyYAML"):
             assert f'"{package}' in runtime, f"{package} belongs in the base install"
-        for package in ("tensorrt", "openvino", "litert", "tensorboard", "supervision"):
+        for package in ("openvino", "litert", "tensorboard", "supervision"):
             assert package not in runtime, f"{package} must stay an optional extra"
-        for extra in ("edge", "tensorrt", "openvino", "litert"):
+        for extra in ("edge", "openvino", "litert"):
             assert f"{extra} = [" in text, f"pyproject.toml is missing the {extra!r} extra"
+
+    @staticmethod
+    def test_no_proprietary_toolchain_extra():
+        # TensorRT is under NVIDIA's proprietary licence: no extra installs it
+        # and (OPTIONAL_PACKAGES above) no module imports it.
+        text = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        assert "tensorrt" not in text.lower()
 
     @staticmethod
     def test_no_non_apache_rfdetr_extra():

@@ -5,7 +5,7 @@ format; the torch-free PP-OCR adapter and exported models live there too.
 
 * :class:`LofopOCRModel` -- ``lofop-ocr-n`` / ``lofop-ocr-s``
   (:class:`~lofop.models.ocr_net.LofopOCR`): train, evaluate, predict and
-  export (ONNX, OpenVINO, TorchScript, TensorRT, LiteRT) with LOFOP's own
+  export (ONNX, OpenVINO, TorchScript, LiteRT) with LOFOP's own
   code. Checkpoints (``best.pt``) reopen with ``LOFOP("best.pt")``.
 * :class:`DocTRModel` -- ``doctr-mobile`` / ``doctr-resnet50`` through the
   optional ``python-doctr`` (Apache-2.0).
@@ -28,8 +28,11 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from lofop.capabilities import check_training
+from lofop.core.device import resolve_device
 from lofop.core.exceptions import LofopError, ModelError, missing_dependency
 from lofop.core.logging import get_logger
+from lofop.hub_revisions import hub_options
 from lofop.ocr import (
     CHECKPOINT_MARKER,
     IGNORE_TEXT,
@@ -55,7 +58,7 @@ logger = get_logger(__name__)
 OCR_CONFIG_DIR = Path(__file__).resolve().parents[1] / "configs" / "ocr"
 _LINE_MEAN = (0.5, 0.5, 0.5)
 _LINE_STD = (0.5, 0.5, 0.5)
-_EXPORT_FORMATS = ("onnx", "openvino", "torchscript", "tensorrt", "litert")
+_EXPORT_FORMATS = ("onnx", "openvino", "litert", "torch_export", "torchscript")
 
 
 def _resolve_device(model: Any, device: Any) -> torch.device:
@@ -140,7 +143,7 @@ class LofopOCRModel(OCRModel):
         self.network = HUB.build(spec)
         if checkpoint is not None:
             self.network.load_state_dict(checkpoint["state_dict"])
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         self.network.to(self.device).eval()
         self._setup(score_threshold if score_threshold is not None else text_score)
         self.engine = _TorchEngine(self)
@@ -148,9 +151,7 @@ class LofopOCRModel(OCRModel):
     # -- device -----------------------------------------------------------------------
 
     def to(self, device: Any) -> LofopOCRModel:
-        target = torch.device(device)
-        if target.type == "cuda" and not torch.cuda.is_available():
-            raise LofopError("CUDA is not available", context={"device": str(device)})
+        target = resolve_device(device)
         self.network.to(target)
         self.device = target
         return self
@@ -219,6 +220,7 @@ class LofopOCRModel(OCRModel):
         max_lines: int = 64,
         freeze_detector: bool = False,
         freeze_recognizer: bool = False,
+        **kwargs: Any,
     ) -> Any:
         """Train detector and recognizer together on an OCR dataset::
 
@@ -242,6 +244,10 @@ class LofopOCRModel(OCRModel):
         """
         from lofop.models.adapter_training import load_splits
 
+        check_training("LOFOP-OCR", kwargs, device)
+        unknown = sorted(set(kwargs) - {"resume", "devices"})
+        if unknown:
+            raise LofopError(f"Unknown train() option(s) for {self.name}: {', '.join(unknown)}")
         batch_size = int(batch if batch is not None else batch_size)
         if epochs < 1 or batch_size < 1:
             raise LofopError("epochs and batch must be at least 1",
@@ -254,7 +260,7 @@ class LofopOCRModel(OCRModel):
             self.network.image_size = int(imgsz)
             self.config["image_size"] = int(imgsz)
         symbols = sorted({c for s in train.samples for a in s.annotations
-                          if isinstance(a.attributes.get("text"), str)
+                          if isinstance(a.attributes.get("text"), str) and not a.is_crowd
                           and a.attributes["text"] != IGNORE_TEXT for c in a.attributes["text"]})
         added = self.network.extend_charset(symbols)
         if added:
@@ -292,12 +298,12 @@ class LofopOCRModel(OCRModel):
         """Export the detector and the recognizer as a pair.
 
         Formats: ``onnx`` (default; dynamic image and line sizes),
-        ``openvino``, ``torchscript``, ``tensorrt`` / ``engine`` (fixed
-        sizes, ``half``) and ``litert`` / ``tflite``. The recognizer is
-        written beside the detector as ``<name>.rec.<suffix>``; the
-        detector's metadata (or ``<name>.lofop.json`` where the format has
-        no metadata slot) records the OCR contract, so ``LOFOP("<name>.onnx")``
-        reads text with no torch import.
+        ``openvino`` (``half``), ``torch_export``, ``torchscript`` and ``litert`` / ``tflite``
+        (fixed sizes). The recognizer is written beside the detector as
+        ``<name>.rec.<suffix>``; the detector's metadata (or
+        ``<name>.lofop.json`` where the format has no metadata slot) records
+        the OCR contract, so ``LOFOP("<name>.onnx")`` reads text with no
+        torch import.
         """
         return export_lofop_ocr(self, path, format=format, half=bool(half), int8=bool(int8),
                                 dynamic=dynamic, image_size=image_size, opset=opset,
@@ -361,7 +367,8 @@ class _OCRTrainData:
             else:
                 polygon = np.float32([[x1, y1], [x2, y1], [x2, y2], [x1, y2]])
             polygon = polygon * [sx, sy]
-            unreadable = not isinstance(text, str) or not text or text == IGNORE_TEXT
+            unreadable = (annotation.is_crowd or not isinstance(text, str) or not text
+                          or text == IGNORE_TEXT)
             polygons.append(polygon)
             ignore.append(unreadable)
             if unreadable:
@@ -580,20 +587,28 @@ def _contract(model: LofopOCRModel, rec_file: str, *, fixed: tuple[int, int] | N
 
 def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: str | None,
                      half: bool, int8: bool, dynamic: bool | None, image_size: int | None,
-                     opset: int, verify: bool, **kwargs: Any) -> Path:
+                     opset: int, verify: bool, **_: Any) -> Path:
     """Export ``model``'s detector and recognizer; see :meth:`LofopOCRModel.export`."""
-    from lofop.deploy.exporters import get_exporter, intermediate_onnx
+    from lofop.deploy.exporters import (
+        get_exporter,
+        intermediate_onnx,
+        require_torchscript,
+        save_torch_export,
+        save_torchscript,
+    )
 
     fmt = get_exporter(format or (Path(path).suffix.lstrip(".") if path and Path(path).suffix
                                   else "onnx")).format
     if fmt not in _EXPORT_FORMATS:
         raise LofopError(f"OCR models export to {', '.join(_EXPORT_FORMATS)}",
                          context={"format": fmt})
+    if fmt == "torchscript":
+        require_torchscript()
     if int8:
-        raise LofopError("INT8 OCR export is not offered yet; use half=True (TensorRT, "
-                         "OpenVINO)")
+        raise LofopError("INT8 OCR export is not offered yet; use half=True (OpenVINO)")
     suffix = {"onnx": ".onnx", "openvino": ".xml", "torchscript": ".torchscript",
-              "tensorrt": ".engine", "litert": ".tflite"}[fmt]
+              "torch_export": ".pt2",
+              "litert": ".tflite"}[fmt]
     target = Path(path) if path else Path("runs/export") / f"{model.name}{suffix}"
     target = target.with_suffix(suffix)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -626,21 +641,13 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
         rec_target = target.with_name(f"{target.stem}.rec{suffix}")
         contract = _contract(model, rec_target.name, fixed=(size, width))
         det_example, rec_example = torch.rand(1, 3, size, size), torch.rand(1, 3, height, width)
-        if fmt == "torchscript":
+        if fmt in ("torch_export", "torchscript"):
+            save = save_torch_export if fmt == "torch_export" else save_torchscript
             for graph, example, file in ((detector, det_example, target),
                                          (recognizer, rec_example, rec_target)):
-                with torch.no_grad():
-                    traced = torch.jit.trace(graph, (example,), check_trace=False, strict=False)
-                torch.jit.save(traced, str(file), _extra_files={"lofop.json": json.dumps(contract)})
-        elif fmt == "tensorrt":
-            from lofop.deploy.tensorrt_export import build_engine_from_onnx
-
-            for graph, example, file in ((detector, det_example, target),
-                                         (recognizer, rec_example, rec_target)):
-                with intermediate_onnx(file) as intermediate:
-                    _onnx(graph, intermediate, example, opset, False, axes=None, probes=[])
-                    build_engine_from_onnx(intermediate, file, fp16=half,
-                                           workspace=int(kwargs.get("workspace", 1 << 30)))
+                save(graph, example, file, contract)
+                if verify:
+                    _verify_file(graph, file, fmt, torch.rand_like(example))
         else:  # litert
             try:
                 converter = __import__("litert_torch")
@@ -660,6 +667,17 @@ def export_lofop_ocr(model: LofopOCRModel, path: str | Path | None, *, format: s
     finally:
         outputs.close()
         network.to(original)
+
+
+def _verify_file(graph: nn.Module, path: Path, fmt: str, probe: torch.Tensor) -> None:
+    """Compare a reloaded PyTorch export with the graph it came from."""
+    loaded = (torch.export.load(str(path)).module() if fmt == "torch_export"
+              else torch.jit.load(str(path)))
+    with torch.no_grad():
+        difference = float((graph(probe) - loaded(probe)).abs().max())
+    if difference > 1e-3:
+        raise LofopError(f"{fmt} outputs diverge from torch",
+                         context={"file": path.name, "max_diff": difference})
 
 
 def _onnx(graph: nn.Module, path: Path, example: torch.Tensor, opset: int, verify: bool, *,
@@ -718,7 +736,7 @@ class DocTRModel(OCRModel):
                  score_threshold: float | None = None, predictor: Any = None) -> None:
         self.spec = ocr_spec(model)
         self.name = self.spec.name
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         if predictor is None:
             try:
                 from doctr.models import detection, ocr_predictor, recognition
@@ -881,6 +899,8 @@ class TrOCRModel(OCRModel):
         weights: A Hugging Face id or local folder (a fine-tuned model).
         detector: Optional OCR model whose boxes TrOCR reads.
         device: ``"cpu"`` / ``"cuda"``.
+        revision: Version of the hub model (a branch or commit id); the
+            published ones default to the commit LOFOP was tested with.
         hf_model / processor: Already-loaded ``transformers`` objects.
         max_new_tokens: Longest line read.
     """
@@ -888,7 +908,8 @@ class TrOCRModel(OCRModel):
     def __init__(self, model: str = "trocr-small", *, weights: str | Path | None = None,
                  detector: Any = None, device: str | None = None, text_score: float = 0.0,
                  score_threshold: float | None = None, hf_model: Any = None,
-                 processor: Any = None, max_new_tokens: int = 64) -> None:
+                 processor: Any = None, max_new_tokens: int = 64,
+                 revision: str | None = None) -> None:
         self.spec = ocr_spec(model)
         self.name = self.spec.name
         self.source = str(weights or self.spec.source)
@@ -898,11 +919,13 @@ class TrOCRModel(OCRModel):
             except ModuleNotFoundError as exc:
                 raise missing_dependency("transformers", "models",
                                          feature=f"LOFOP({self.name!r})") from exc
+            version = hub_options(self.source, revision)
             hf_model = hf_model or transformers.VisionEncoderDecoderModel.from_pretrained(
-                self.source)
-            processor = processor or transformers.TrOCRProcessor.from_pretrained(self.source)
+                self.source, **version)
+            processor = processor or transformers.TrOCRProcessor.from_pretrained(
+                self.source, **version)
         self.hf_model, self.processor = hf_model, processor
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         self.hf_model.to(self.device).eval()
         self.max_new_tokens = int(max_new_tokens)
         if isinstance(detector, str):
@@ -958,7 +981,7 @@ class TrOCRModel(OCRModel):
               weight_decay: float = 1e-4, device: Any = None, amp: bool = True,
               project: str | Path = "runs/trocr", name: str | None = None,
               output_dir: str | Path | None = None, train_data: Any = None,
-              val_data: Any = None, seed: int = 0, **_: Any) -> Any:
+              val_data: Any = None, seed: int = 0, **kwargs: Any) -> Any:
         """Fine-tune on the text lines of an OCR dataset (crops of its boxes).
 
         Saves ``best/`` and ``last/`` folders (``save_pretrained``) that
@@ -973,6 +996,11 @@ class TrOCRModel(OCRModel):
         from lofop.runtime.ocr import as_array
         from lofop.training.ocr_metrics import evaluate_ocr, line_crop, ocr_samples
 
+        check_training("TrOCR", kwargs, device)
+        ignored = sorted(set(kwargs) - {"resume", "devices", "workers"})
+        if ignored:
+            logger.warning("%s: train() has no option %s here; ignored", self.name,
+                           ", ".join(ignored))
         batch_size = int(batch if batch is not None else batch_size)
         target = _resolve_device(self, device)
         train, val = load_splits(data, train_data, val_data)
@@ -1035,9 +1063,11 @@ class TrOCRModel(OCRModel):
                 best_value, best_metrics = value, metrics
                 self.hf_model.save_pretrained(str(output / "best"))
                 self.processor.save_pretrained(str(output / "best"))
+                self.events.emit("checkpoint.saved", path=str(output / "best"), epoch=epoch)
             self.events.emit("train.epoch_end", epoch=epoch, loss=running / max(count, 1),
                              metrics=metrics.__dict__ if metrics else None)
             if self._stop_requested:
+                self.events.emit("train.stopped", epoch=epoch)
                 break
         self.events.emit("train.end", metrics=best_metrics.__dict__ if best_metrics else None)
         return best_metrics if best_metrics is not None else metrics

@@ -23,7 +23,7 @@ Design decisions:
   operator support, and thresholds are deployment-time decisions. The graph outputs dense
   ``boxes (1, N, 4)`` and ``scores (1, N, C)``; post-processing finishes the job outside.
 - **Fixed input resolution by default.** Pyramid decode points are baked in for one size, which is
-  what TensorRT/OpenVINO engines want. Export once per deployed resolution.
+  what edge runtimes such as OpenVINO want. Export once per deployed resolution.
 - **Dynamic shapes on request.** `--dynamic` (or `dynamic=True`) exports symbolic batch/height/
   width axes for servers that accept variable input sizes; each spatial dimension must be a
   multiple of 32. The grid points are recomputed from the input shape at run time, and export is
@@ -59,7 +59,12 @@ detections.boxes, detections.scores, detections.labels     # final results
 onnxruntime + LOFOP-core inference stack has no deep-learning-framework dependency. This is
 exactly the stack the `docker/Dockerfile-onnx` image ships.
 
-### NMS-free graphs (`lofop-n/s/m/ex/mb-n/mb-s`, LF-DETR, `lofop-q-*`)
+### NMS-free graphs (LF-DETR, `lofop-q-*`, and the CNN models on request)
+
+The CNN models export a dense graph for NMS by default. One that decodes with
+`nms_mode="one_to_one"`, or `export(..., nms_free=True)`, exports its one-to-one head branch
+instead. The dense graph records the model's `nms_iou` and `max_detections`, which
+`lofop.runtime` uses unless you pass your own; the C++ SDK takes both from its `Options`.
 
 An NMS-free model exports the same `(boxes, scores)` pair, one row per query slot (per
 pyramid location of the one-to-one head branch for the CNN detectors), and its metadata
@@ -76,31 +81,19 @@ detections = select_slots(boxes[0], scores[0], score_threshold=0.25, max_detecti
 `LOFOP("model.onnx")`, `lofop.runtime.Detector` and the C++ SDK read the metadata and do
 this automatically.
 
-## TensorRT export
+## NVIDIA GPUs
 
-```bash
-lofop export --config lofop/configs/lofop-detect/s.yaml --checkpoint best.pt \
-    --format tensorrt --fp16 -o model.engine
-```
+Run the exported `.onnx` file with ONNX Runtime's GPU build (`pip install onnxruntime-gpu` in
+place of `onnxruntime`):
 
 ```python
-from lofop.deploy import export_tensorrt
-export_tensorrt(model, "model.engine", image_size=640, fp16=True)
+from lofop import LOFOP
+LOFOP("model.onnx", device="cuda").predict("photo.jpg")
 ```
 
-Export is two-stage by design: **model -> ONNX -> engine**, reusing the same verified ONNX graph
-so the ONNX Runtime and TensorRT paths share one source of truth and one post-processing routine.
-Notes:
-
-- **FP16** is a single builder flag -- large speedup on NVIDIA hardware, negligible accuracy cost
-  for detectors.
-- **INT8** additionally needs representative calibration data
-  (`export_tensorrt(..., int8=True, calibration_inputs=[...])`); a minimal entropy calibrator
-  consumes the provided `(1, 3, S, S)` arrays.
-- TensorRT and a CUDA GPU are needed only for the engine-build step. The module imports without
-  them, the ONNX intermediate is always produced first, and a missing `tensorrt` package raises a
-  clear, actionable error instead of an opaque `ImportError`.
-- Engines are GPU- and TensorRT-version-specific -- build on the target hardware.
+LOFOP offered TensorRT export up to 1.3.2. It was removed because TensorRT is under NVIDIA's
+proprietary licence, and every format LOFOP offers is open source. `format="tensorrt"` and
+`.engine` paths raise a `LofopError` that says so.
 
 ## Native ops portability
 
@@ -120,5 +113,5 @@ Nothing requires the C++ path -- it is a pure accelerator. `lofop.ops` and
 
 ## Roadmap
 
-OpenVINO engine builders consume the same ONNX artifact (planned); TorchScript export is planned
-for torch-native serving.
+INT8 export for ONNX Runtime, OpenVINO and LiteRT. For PyTorch-native serving, `format="torch_export"`
+writes a `.pt2` file.

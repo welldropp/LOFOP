@@ -16,7 +16,7 @@ from lofop.registries import EVENTS
 
 logger = get_logger(__name__)
 
-_SCALAR_KEYS = ("map50", "map50_95", "precision", "recall", "f1")
+_SCALAR_KEYS = ("map50", "map50_95", "precision", "recall", "f1", "mask_map50", "mask_map50_95")
 
 
 class TensorBoardHook:

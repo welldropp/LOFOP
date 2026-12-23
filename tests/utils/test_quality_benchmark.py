@@ -60,3 +60,19 @@ def test_pr_point_below_the_inference_default_is_measurable():
     # survive collection; check the protocol still asks for it.
     benchmark = load_benchmark()
     assert min(benchmark._THRESHOLDS) < 0.25
+
+
+def test_seeds_score_the_same_weights_in_both_decode_modes(tmp_path, capsys):
+    import json
+
+    benchmark = load_benchmark()
+    out = tmp_path / "seeds.json"
+    assert benchmark.main(["--seeds", "0", "1", "--epochs", "1", "--image-size", "64",
+                           "--train-images", "16", "-o", str(out)]) == 0
+    runs = json.loads(out.read_text())["runs"]
+    assert [r["protocol"]["seed"] for r in runs] == [0, 1]
+    for result in runs:
+        assert list(result["decoding"]) == ["one_to_one", "greedy"]
+        shipped = result["decoding"][result["protocol"]["nms_mode"]]
+        assert shipped["map50"] == result["map50"]  # the model's own mode is unchanged
+    assert "Mean over seeds" in capsys.readouterr().out

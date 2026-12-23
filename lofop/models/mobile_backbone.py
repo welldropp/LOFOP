@@ -12,7 +12,7 @@ Two deliberate choices over a textbook inverted residual:
   itself where channels are many and spatial size is small; on early
   high-resolution stages it costs latency for little accuracy.
 * **ReLU6 rather than SiLU.** It quantises cleanly to INT8, which matters for
-  the TensorRT and edge-runtime paths LOFOP targets.
+  the ONNX Runtime and edge-runtime paths LOFOP targets.
 
 Emits ``[C3, C4, C5]`` at strides 8/16/32, the same contract as RidgeNet, so
 it drops into any LOFOP neck without further changes.
@@ -197,7 +197,7 @@ def channel_shuffle(x: Tensor, groups: int = 2) -> Tensor:
     Implemented as a gather with a fixed channel permutation rather than the
     usual reshape -> transpose -> reshape: it exports to one ONNX ``Gather``
     on the channel axis, independent of batch and spatial size, which every
-    runtime (ONNX Runtime, TensorRT, OpenVINO) handles with dynamic shapes.
+    runtime (ONNX Runtime, OpenVINO) handles with dynamic shapes.
     """
     return x.index_select(1, shuffle_index(x.shape[1], groups).to(x.device))
 

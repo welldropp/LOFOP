@@ -47,8 +47,10 @@ from PIL import Image
 
 import lofop.models  # noqa: F401  (registers model components)
 from lofop.api import LOFOP, OnnxModel, write_new_image
+from lofop.capabilities import check_training
 from lofop.core.config import Config
-from lofop.core.exceptions import LofopError, ModelError
+from lofop.core.device import resolve_device
+from lofop.core.exceptions import DataError, LofopError, ModelError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import Dataset
 from lofop.data.visualize import tile_images
@@ -119,7 +121,7 @@ class TrainConfig:
             defaults to the detector's.
         strong_augment: Mosaic + colour jitter on top of the default flip.
         epochs, batch_size, lr, optimizer, weight_decay, warmup_epochs,
-        scheduler, amp, workers, patience, grad_accum_steps,
+        scheduler, amp, workers, patience, eval_interval, grad_accum_steps,
         close_mosaic_epochs, sync_batchnorm, checkpoint_dir: As for
             :class:`~lofop.training.Trainer`.
         resume: Continue an interrupted run: ``True`` for
@@ -164,13 +166,14 @@ class TrainConfig:
     recipe: str | None = None
     recipe_options: dict[str, Any] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
+    eval_interval: int = 1
 
     # Keyword aliases accepted by train() and from_kwargs().
     ALIASES = {"imgsz": "image_size", "batch": "batch_size", "project": "checkpoint_dir"}
     # Fields handed to the Trainer under the same name.
     TRAINER_FIELDS = (
         "epochs", "batch_size", "lr", "optimizer", "weight_decay", "warmup_epochs",
-        "scheduler", "amp", "workers", "patience", "grad_accum_steps",
+        "scheduler", "amp", "workers", "patience", "eval_interval", "grad_accum_steps",
         "close_mosaic_epochs", "sync_batchnorm", "checkpoint_dir",
     )
 
@@ -224,20 +227,38 @@ def _resolve_model_spec(model: str | Path | Config | dict) -> Config:
 
 def _source_image(source: ImageSource) -> Image.Image:
     """The original-resolution RGB image behind one predict input."""
+    from lofop.data.pixels import array_to_image, to_rgb
+
     if isinstance(source, torch.Tensor):
         return tensor_to_image(source).convert("RGB")
     if isinstance(source, Image.Image):
-        return source.convert("RGB")
-    if getattr(source, "ndim", None) in (2, 3):  # HWC uint8 array (e.g. a video frame)
-        return Image.fromarray(source).convert("RGB")
+        return to_rgb(source)
+    if getattr(source, "ndim", None) in (2, 3):  # an HWC array (e.g. a video frame)
+        return array_to_image(source)
     from lofop.data.orientation import open_image
 
-    return open_image(source)
+    try:
+        return open_image(source)
+    except OSError as exc:
+        raise DataError(f"Cannot load image: {exc}", context={"path": str(source)}) from exc
 
 
 def _read_checkpoint(path: str | Path) -> tuple[dict, dict | None]:
     """``(best weights, LOFOP record or None)`` from a checkpoint file."""
-    payload = torch.load(Path(path), map_location="cpu", weights_only=True)
+    path = Path(path)
+    if not path.is_file():
+        raise ModelError("Checkpoint not found", context={"path": str(path)})
+    # weights_only=True: a checkpoint holds tensors and plain data only, so a
+    # crafted file cannot run code while it is read.
+    try:
+        payload = torch.load(path, map_location="cpu", weights_only=True)
+    except Exception as exc:  # pickle.UnpicklingError, RuntimeError, EOFError, ...
+        raise ModelError(
+            "Cannot read this checkpoint: the file is damaged, is not a PyTorch checkpoint, "
+            "or holds objects other than tensors and plain data",
+            context={"path": str(path), "reason": (str(exc) or type(exc).__name__)
+                     .splitlines()[0][:200]},
+        ) from exc
     record = None
     if isinstance(payload, dict):
         record = payload.get("lofop") or (payload.get("extra") or {}).get("lofop")
@@ -246,6 +267,36 @@ def _read_checkpoint(path: str | Path) -> tuple[dict, dict | None]:
     if isinstance(payload, dict) and "model" in payload:
         return payload["model"], record
     return payload, record
+
+
+def _checked_image_size(value: Any) -> int:
+    """``value`` as an input size: one positive whole number."""
+    try:
+        size = int(value)
+        usable = size == float(value) and size > 0
+    except (TypeError, ValueError):
+        usable = False
+    if not usable:
+        raise ModelError("image_size must be one positive whole number, such as 640 (images "
+                         "are letterboxed to a square)", context={"image_size": value})
+    return size
+
+
+@contextlib.contextmanager
+def _explain_image_size(size: int):
+    """Turn the tensor-shape error of an unusable input size into one that names it.
+
+    Which sizes work depends on the architecture: multiples of 32 always do,
+    others only in some families, so nothing is refused up front.
+    """
+    try:
+        yield
+    except RuntimeError as exc:
+        if size % 32 == 0 or "size of tensor" not in str(exc):
+            raise
+        near = max(32, round(size / 32) * 32)
+        raise ModelError(f"This model cannot run at image_size={size}; use a multiple of 32, "
+                         f"such as {near}", context={"reason": str(exc).splitlines()[0]}) from exc
 
 
 def load_checkpoint_state(path: str | Path) -> dict:
@@ -311,6 +362,24 @@ def _hub_name(data: Any) -> str | None:
     return None
 
 
+def _refuse_unknown_options(extra: dict[str, Any]) -> None:
+    """Name a misspelled ``train()`` option before any data is loaded."""
+    import difflib
+    import inspect
+
+    from lofop.training import Trainer
+
+    known = set(inspect.signature(Trainer).parameters) - {"model", "train_data", "val_data"}
+    unknown = sorted(set(extra) - known)
+    if not unknown:
+        return
+    known |= {item.name for item in dataclasses.fields(TrainConfig)} | set(TrainConfig.ALIASES)
+    close = [name for key in unknown for name in difflib.get_close_matches(key, known, n=1)]
+    hint = f"; did you mean {', '.join(close)}?" if close else ""
+    raise LofopError(f"Unknown train() option(s): {', '.join(unknown)}{hint}",
+                     context={"options": sorted(known - {"extra"})})
+
+
 def _data_spec(data: Any, splits: tuple[str, ...] = ("train", "val")) -> Config:
     """A ``data:`` mapping from a hub name, a mapping, a data YAML, or a training config.
 
@@ -370,7 +439,8 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
     ``state_dict`` from LOFOP 1.3, loaded into ``lofop-n``-style
     architectures that now have the branch) load into everything else; the
     model then decodes its trained one-to-many branch with NMS
-    (``nms_mode="greedy"``) and a warning says so.
+    (``nms_mode="greedy"``), and a warning says that NMS-free decoding needs
+    more training.
     """
     if fused:
         model.fuse()
@@ -385,7 +455,7 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
         logger.warning(
             "%s has no weights for the NMS-free one-to-one branch (saved by "
             "LOFOP 1.3 or earlier, or trained with nms_free off); decoding its one-to-many "
-            "branch with NMS. Fine-tune it to train the one-to-one branch.", source,
+            "branch with NMS. Fine-tune it before using nms_mode='one_to_one'.", source,
         )
         return
     if not fused and not has_folded(model):
@@ -400,6 +470,23 @@ def _load_weights(model: Any, state: dict, *, fused: bool, source: Any) -> None:
         + str(error).splitlines()[0],
         context={"checkpoint": str(source)},
     ) from error
+
+
+def _check_keypoints(dataset: Dataset, expected: int) -> None:
+    """Refuse to train a pose model on a dataset without its number of keypoints."""
+    from lofop.training.torch_data import keypoint_counts
+
+    counts = sorted(keypoint_counts(dataset))
+    if not counts:
+        raise LofopError(
+            "Pose training needs keypoints, and no object of this dataset has any. Label them "
+            "(COCO \"keypoints\"), or train boxes with LOFOP('lofop-n')",
+            context={"dataset": dataset.name})
+    if counts != [expected]:
+        raise LofopError(
+            f"This pose model predicts {expected} keypoints per object and the dataset has "
+            f"{' or '.join(map(str, counts))}; build it to match with "
+            f"LOFOP(..., num_keypoints={counts[0]})", context={"dataset": dataset.name})
 
 
 #: State-dict prefixes of the one-to-one branch: boxes and classes, masks, keypoints.
@@ -486,13 +573,13 @@ class Detector(LOFOP):
         pretrained: Load the variant's released weights from the LOFOP hub
             (``LOFOP("lofop-n", pretrained=True)`` is ``LOFOP("lofop-n.pt")``);
             raises :class:`LofopError` when they have not been published.
-        nms_mode: Duplicate-removal strategy. The NMS-free variants
-            (``lofop-n/s/m/ex``, ``lofop-mb-n/s``) default to
-            ``"one_to_one"``: their one-to-one head branch's top-scoring
-            locations, with no NMS. ``"greedy"`` (the default of every other
-            CNN variant, and the NMS-free ones' fallback) is class-aware NMS
-            on the one-to-many branch, ``"soft"`` decays scores instead
-            (better in crowds), and ``"free"`` keeps 3x3 score peaks.
+        nms_mode: Duplicate-removal strategy of the CNN variants.
+            ``"greedy"`` (the default) is class-aware NMS, ``"soft"`` decays
+            scores instead (better in crowds), and ``"free"`` keeps 3x3 score
+            peaks. ``"one_to_one"`` needs no NMS: it keeps the top-scoring
+            locations of the one-to-one head branch that ``lofop-n/s/m/ex``,
+            their seg / pose variants and ``lofop-mb-n/s`` also train.
+            Checkpoints remember the mode.
 
     Attributes:
         model: The underlying :class:`LofopDetect` torch module -- fully
@@ -515,7 +602,7 @@ class Detector(LOFOP):
         pretrained: bool = False,
     ) -> None:
         model = _hub_weights(model, pretrained=pretrained, checkpoint=checkpoint)
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         self.dtype = torch.float32
         self.trainer = None  # the Trainer of the latest train() call
         self._training = False
@@ -539,7 +626,7 @@ class Detector(LOFOP):
             self.name = str(record.get("model_name") or self.name)
             model = record["config"]
             num_classes = None  # the stored config already fixes the head
-        self.image_size = int(
+        self.image_size = _checked_image_size(
             image_size or (record or {}).get("image_size") or _DEFAULT_IMAGE_SIZE
         )
         self.model_config: dict | None = None
@@ -622,7 +709,8 @@ class Detector(LOFOP):
         )
         batch = tensor.unsqueeze(0).to(self.device, dtype=self.dtype)
         prepared = time.perf_counter()
-        raw = _as_float32(self.model.predict(batch)[0])
+        with _explain_image_size(self.image_size):
+            raw = _as_float32(self.model.predict(batch)[0])
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         inferred = time.perf_counter()
@@ -635,17 +723,9 @@ class Detector(LOFOP):
         scores = raw["scores"].cpu()[index].tolist()
         labels = raw["labels"].cpu()[index].tolist()
         width, height = meta.width, meta.height
-        _, new_w, new_h, pad_left, pad_top = letterbox_geometry(width, height, self.image_size)
         masks = None
-        if "masks" in raw:  # segmentation: crop the padding, resize to original pixels
-            masks = raw["masks"].cpu()[index]
-            if masks.shape[0]:
-                content = masks[:, pad_top:pad_top + new_h, pad_left:pad_left + new_w]
-                masks = torch.nn.functional.interpolate(
-                    content.unsqueeze(1).float(), size=(height, width), mode="nearest"
-                ).squeeze(1) > 0.5
-            else:
-                masks = torch.zeros((0, height, width), dtype=torch.bool)
+        if "masks" in raw:
+            masks = _masks_in_original_pixels(raw["masks"].cpu()[index], meta, self.image_size)
         keypoints = None
         if "keypoints" in raw:  # pose: undo padding and scale
             keypoints = raw["keypoints"].cpu()[index].clone()
@@ -673,12 +753,13 @@ class Detector(LOFOP):
 
     # -- training / evaluation ----------------------------------------------
 
-    def train(self, config: TrainConfig | None = None, /, **kwargs: Any):
+    def train(self, config: TrainConfig | Any = None, /, **kwargs: Any):
         """Train this detector; the trained (EMA) weights replace the current ones.
 
         Pass a :class:`TrainConfig`, flat keyword arguments, or both (the
         keywords win)::
 
+            det.train("coco128", epochs=100)              # the data first, or as data=
             det.train(data="data.yaml", epochs=100, imgsz=640)
             det.train(TrainConfig(data=dataset, epochs=50), lr=0.02)
 
@@ -702,6 +783,12 @@ class Detector(LOFOP):
             The final :class:`~lofop.training.DetectionMetrics`, or ``None``
             when no validation data was provided.
         """
+        if config is not None and not isinstance(config, TrainConfig):
+            if kwargs.get("data") is not None:
+                raise LofopError("train() got its data twice: as the first argument and as data=")
+            kwargs["data"], config = config, None
+        check_training("LOFOP", kwargs, kwargs.get("device", getattr(config, "device", None)))
+        kwargs.pop("devices", None)  # one: the Trainer's only way outside torchrun
         _refuse_fused_training(self.model)
         self.trainer = None  # this run's Trainer, once built (stop_training)
         self._training, self._stop_request = True, None
@@ -721,6 +808,7 @@ class Detector(LOFOP):
             )
             self.float()
         cfg = TrainConfig.from_kwargs(config, **kwargs)
+        _refuse_unknown_options(cfg.extra)
         train_data, val_data = cfg.train_data, cfg.val_data
         data_format, train_source, val_source = cfg.data_format, cfg.train_source, cfg.val_source
         image_root, strong_augment = cfg.image_root, cfg.strong_augment
@@ -753,7 +841,7 @@ class Detector(LOFOP):
             if val_source:
                 val_data = load_dataset(data_format, val_source, **roots(val_root))
         if image_size:
-            self.image_size = int(image_size)
+            self.image_size = _checked_image_size(image_size)
         recipe = None
         dataset_options: dict[str, Any] = {}
         if cfg.recipe:
@@ -762,13 +850,16 @@ class Detector(LOFOP):
             if strong_augment is None:
                 strong_augment = recipe.dataset.get("strong_augment")
         extras = self._task_extras()
+        if extras["include_keypoints"]:
+            _check_keypoints(train_data, self.model.keypoint_head.num_keypoints)
         train_ds = DetectionTorchDataset(
             train_data, image_size=self.image_size, augment=True,
             strong_augment=bool(strong_augment), **extras, **dataset_options,
         )
         self._adopt_dataset_classes(train_ds, train_data)
         val_ds = (
-            DetectionTorchDataset(val_data, image_size=self.image_size)
+            DetectionTorchDataset(val_data, image_size=self.image_size,
+                                  evaluation_masks=extras["include_masks"])
             if val_data is not None else None
         )
         trainer_kwargs = cfg.trainer_kwargs()
@@ -791,7 +882,8 @@ class Detector(LOFOP):
 
             drop_path = attach_drop_path(self.model, recipe.drop_path)
         try:
-            metrics = trainer.fit()
+            with _explain_image_size(self.image_size):
+                metrics = trainer.fit()
         finally:
             if drop_path is not None:
                 drop_path.remove()
@@ -853,8 +945,8 @@ class Detector(LOFOP):
                 context={"dataset_classes": len(names), "model_classes": head_classes},
             )
         placeholders = [f"class_{i}" for i in range(head_classes)]
-        if self.class_names == placeholders and len(names) == head_classes:
-            self.class_names = names
+        if self.class_names == placeholders:
+            self.class_names = names + placeholders[len(names):]
 
     def _checkpoint_record(self) -> dict[str, Any]:
         """What a checkpoint needs to rebuild this detector by itself."""
@@ -867,6 +959,10 @@ class Detector(LOFOP):
         }
         if self.model_config is not None:
             record["config"] = self.model_config
+            mode = getattr(self.model, "nms_mode", None)  # query models have none
+            if mode is not None:
+                record["config"] = {**self.model_config, "model": {
+                    **self.model_config["model"], "nms_mode": mode}}
         if has_folded(self.model):
             record["fused"] = True  # reloading fuses the rebuilt model first
         return record
@@ -916,8 +1012,7 @@ class Detector(LOFOP):
             image_root: Directory the annotation's image paths are relative to.
             batch_size: Images in the batch (capped at the dataset size).
             strong_augment: Preview the strong recipe (mosaic + color jitter)
-                instead of the default flip-only one. Like :meth:`train`,
-                segmentation and pose models support only the default recipe.
+                instead of the default flip-only one.
             output_path: Where the grid image is written; parent directories
                 are created and an existing file at this path is replaced.
             data: Instead of ``data_format`` + ``source``: a dataset-hub name
@@ -991,7 +1086,8 @@ class Detector(LOFOP):
         return path
 
     def evaluate(self, val_data: Any = None, *, batch_size: int = 8, split: str = "val",
-                 data: Any = None, conf: float | None = None, verbose: bool = True):
+                 data: Any = None, conf: float | None = None, verbose: bool = True,
+                 protocol: str = "lofop", workers: int | None = None):
         """COCO-protocol evaluation on a canonical dataset.
 
         ``val_data`` (or ``data=``, the keyword every LOFOP model family
@@ -1002,6 +1098,19 @@ class Detector(LOFOP):
         as for every family); ``verbose`` logs a one-line summary. Both match
         the adapter and OCR models' ``evaluate``, so one call works for all.
 
+        ``protocol="coco"`` scores by the official COCO protocol, for numbers
+        to compare with published ones: scores from 0.001, the best 100
+        detections per image, boxes in original pixels, and AP by object
+        size (``map75``, ``map_small``, ``map_medium``, ``map_large``).
+        A segmentation model is scored on its masks too (``mask_map50_95``,
+        ``mask_map50``, ...), when the dataset has outlines.
+        pycocotools computes it when it is installed
+        (``pip install "lofop[coco]"``); see :mod:`lofop.training.coco`.
+
+        ``workers`` processes load the images (``0``: this process does).
+        The default uses up to 4 for 64 images or more where that is safe;
+        the result does not depend on it.
+
         Returns:
             :class:`~lofop.training.DetectionMetrics` (``map50``,
             ``map50_95``, ``precision``, ``recall``, ``per_class_ap50``).
@@ -1010,37 +1119,60 @@ class Detector(LOFOP):
 
         from lofop.training import (
             DetectionTorchDataset,
+            evaluate_coco,
             evaluate_detections,
             evaluation_threshold,
+            with_mask_iou,
         )
-        from lofop.training.torch_data import detection_collate
+        from lofop.training.evaluator import score_floor
+        from lofop.training.torch_data import (
+            LetterboxedImages,
+            detection_collate,
+            evaluation_workers,
+        )
 
+        floor = score_floor(protocol)
         if val_data is None:
             val_data = data
         if val_data is None:
             raise LofopError("evaluate() needs data= (a Dataset, hub name or data: YAML)")
         if not isinstance(val_data, Dataset):
             val_data = _load_split(val_data, split)
+        coco = protocol == "coco"
+        segment = self._task_extras()["include_masks"]
+        samples = DetectionTorchDataset(val_data, image_size=self.image_size,
+                                        evaluation_masks=segment and not coco)
+        if workers is None:
+            workers = evaluation_workers(len(samples), batch_size, self.image_size)
         loader = DataLoader(
-            DetectionTorchDataset(val_data, image_size=self.image_size),
-            batch_size=batch_size, collate_fn=detection_collate,
+            LetterboxedImages(samples) if coco else samples, batch_size=batch_size,
+            num_workers=workers,
+            collate_fn=LetterboxedImages.collate if coco else detection_collate,
         )
         predictions, targets = [], []
         start = time.perf_counter()
         # mAP needs the low-confidence tail; see EVAL_SCORE_THRESHOLD.
-        threshold = (evaluation_threshold(self.model) if conf is None
+        threshold = (evaluation_threshold(self.model, floor) if conf is None
                      else _score_threshold(self.model, float(conf)))
-        with torch.inference_mode(), threshold:
+        with torch.inference_mode(), threshold, _explain_image_size(self.image_size):
             for images, batch_targets in loader:
-                for result in self.model.predict(images.to(self.device, dtype=self.dtype)):
-                    predictions.append({k: v.cpu() for k, v in _as_float32(result).items()})
+                results = self.model.predict(images.to(self.device, dtype=self.dtype))
+                for result, target in zip(results, batch_targets):
+                    result = _as_float32(result)
+                    # COCO: the letterbox geometry came in place of the target.
+                    result = (_in_original_pixels(result, target, self.image_size) if coco
+                              else with_mask_iou(result, target))
+                    predictions.append({k: v.cpu() if torch.is_tensor(v) else v
+                                        for k, v in result.items()})
                 targets.extend(batch_targets)
-        metrics = evaluate_detections(predictions, targets)
+        if coco:
+            metrics = evaluate_coco(predictions, val_data)
+        else:
+            metrics = evaluate_detections(predictions, targets)
         if verbose:
-            logger.info("%s on %s (%d images, %.1fs): mAP50-95 %.4f  mAP50 %.4f  P %.3f  R %.3f",
-                        self.name, getattr(val_data, "name", "dataset"),
-                        len(val_data.samples), time.perf_counter() - start,
-                        metrics.map50_95, metrics.map50, metrics.precision, metrics.recall)
+            logger.info("%s on %s (%d images, %.1fs): %s", self.name,
+                        getattr(val_data, "name", "dataset"), len(val_data.samples),
+                        time.perf_counter() - start, metrics.summary())
         return metrics
 
     # -- deployment ----------------------------------------------------------
@@ -1061,25 +1193,25 @@ class Detector(LOFOP):
         Args:
             path: Output file; defaults to ``runs/export/model<suffix>``.
             format: A registered format -- ``onnx`` (default),
-                ``tensorrt``/``engine``, ``openvino``, ``litert``/``tflite``,
-                ``torchscript``, or one a plugin added; otherwise
+                ``openvino``, ``litert``/``tflite``, ``torch_export``
+                (``.pt2``), ``torchscript`` (PyTorch before 2.16), or one a
+                plugin added; otherwise
                 ``config.format``, else inferred from the path suffix.
                 Detection, segmentation and pose variants all export.
-            half: FP16 export (TensorRT, OpenVINO).
-            int8: INT8 export (TensorRT; pass ``calibration_inputs``).
+            half: FP16 export (OpenVINO).
+            int8: INT8 export, for plugin formats that support it.
             dynamic: Symbolic batch/height/width axes (ONNX, OpenVINO).
             config: An :class:`ExportConfig`; the arguments above override
                 its fields.
             **kwargs: ``image_size``, ``opset``, ``verify`` and ``nms_free``
                 set the config fields (``nms_free=True`` insists on an
-                NMS-free graph: ``lofop-n/s/m/ex`` (seg and pose too), ``lofop-mb-n/s``, LF-DETR
-                and its ``-seg`` variants, ``lofop-q-*``; on the NMS-free CNN
-                detectors ``nms_free=False`` exports the one-to-many branch as
-                a dense graph for NMS instead); ``fp16`` is an alias of
+                NMS-free graph: ``lofop-n/s/m/ex`` (seg and pose too) and
+                ``lofop-mb-n/s`` then export their one-to-one branch instead
+                of the dense graph for NMS; LF-DETR, its ``-seg`` variants
+                and ``lofop-q-*`` always export one); ``fp16`` is an alias of
                 ``half``; anything else goes
                 to the exporter (``tolerance``, ``exporter="legacy"`` for
-                PyTorch's older ONNX exporter, ``calibration_inputs``,
-                ``workspace``, ...).
+                PyTorch's older ONNX exporter, ...).
 
         Every export records the class names, image size, task, version and
         preprocessing contract in (or beside) the file, so
@@ -1090,7 +1222,7 @@ class Detector(LOFOP):
             LofopError: For an unknown format, or an option it does not
                 support (the error lists the formats that do).
         """
-        # An NMS-free CNN detector has both branches: it can export either.
+        # A CNN detector with both head branches can export either.
         dual = isinstance(self.model, LofopDetect) and self.model.head.nms_free
         exporter, cfg, target = prepare_export(
             path, format=format, half=half, int8=int8, dynamic=dynamic, config=config,
@@ -1104,11 +1236,12 @@ class Detector(LOFOP):
         # at; half=True asks the exporter for FP16 where the format has it.
         model = self.model.cpu().float()
         try:
-            return exporter.export(
-                model, target, cfg,
-                class_names=list(self.class_names), image_size=cfg.image_size,
-                version=__version__, lofop_version=__version__,
-            )
+            with _explain_image_size(int(cfg.image_size)):
+                return exporter.export(
+                    model, target, cfg,
+                    class_names=list(self.class_names), image_size=cfg.image_size,
+                    version=__version__, lofop_version=__version__,
+                )
         finally:
             if mode is not None:
                 self.model.nms_mode = mode
@@ -1130,14 +1263,7 @@ class Detector(LOFOP):
 
             model = LOFOP("lofop-s").to("cuda").half()
         """
-        target = torch.device(device)
-        if target.type == "cuda" and not torch.cuda.is_available():
-            raise LofopError(
-                "CUDA is not available: PyTorch was built without CUDA support or "
-                "no NVIDIA GPU is visible",
-                context={"device": str(device), "torch": torch.__version__},
-            )
-        self.device = target
+        self.device = resolve_device(device)
         self.model.to(self.device)
         return self
 
@@ -1317,6 +1443,43 @@ def _score_threshold(model: Any, value: float) -> Any:
         yield
     finally:
         model.score_threshold = original
+
+
+def _in_original_pixels(result: dict[str, Any], meta: LetterboxMeta,
+                        size: int) -> dict[str, Any]:
+    """What ``predict()`` reports for one letterboxed image: boxes, scores, labels, masks.
+
+    Masks come as run lengths, and with them only the detections the COCO
+    protocol counts.
+    """
+    boxes = unletterbox_boxes(result["boxes"].tolist(), meta)
+    keep = nonempty_boxes(boxes)
+    masks = {}
+    if "masks" in result:
+        from lofop.data.masks import encode_masks
+        from lofop.training.coco import COCO_MAX_DETECTIONS
+
+        scores = result["scores"].tolist()
+        keep = sorted(keep, key=lambda i: -scores[i])[:COCO_MAX_DETECTIONS]
+        # A few at a time: 100 masks of a large photo are more than a gigabyte.
+        step = max(1, 2**25 // (meta.width * meta.height))
+        masks["masks"] = [
+            rle for start in range(0, len(keep), step) for rle in encode_masks(
+                _masks_in_original_pixels(result["masks"][keep[start:start + step]], meta, size))
+        ]
+    return {"boxes": [boxes[i] for i in keep], "scores": result["scores"][keep],
+            "labels": result["labels"][keep], **masks}
+
+
+def _masks_in_original_pixels(masks: torch.Tensor, meta: LetterboxMeta, size: int) -> torch.Tensor:
+    """Masks of a letterboxed image without its padding, at the original size."""
+    if not masks.shape[0]:
+        return torch.zeros((0, meta.height, meta.width), dtype=torch.bool)
+    _, width, height, left, top = letterbox_geometry(meta.width, meta.height, size)
+    content = masks[:, top:top + height, left:left + width]
+    return torch.nn.functional.interpolate(
+        content.unsqueeze(1).float(), size=(meta.height, meta.width), mode="nearest"
+    ).squeeze(1) > 0.5
 
 
 def _as_float32(result: dict[str, Any]) -> dict[str, Any]:

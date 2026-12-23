@@ -36,10 +36,10 @@ It uses **PyPI Trusted Publishing (OIDC)** — no API token is stored in the rep
 **Each release:**
 
 ```bash
-# 1. Bump the version in lofop/version.py AND pyproject.toml, commit, merge to main.
+# 1. Bump the version (see "Version bumping" below), commit, merge to the default branch.
 # 2. Tag and push:
-git tag v1.2.1      # match the version in pyproject.toml
-git push origin v1.2.1
+git tag v1.4.0      # match the version in pyproject.toml
+git push origin v1.4.0
 ```
 
 The workflow builds, checks, and publishes. `pip install lofop` serves it within a minute.
@@ -65,14 +65,17 @@ makepkg -si                                 # optional: build+install locally to
 # Push to the AUR (requires an AUR account + registered SSH key):
 git clone ssh://aur@aur.archlinux.org/lofop.git aur-lofop
 cp PKGBUILD .SRCINFO aur-lofop/
-cd aur-lofop && git commit -am "lofop 1.2.1" && git push
+cd aur-lofop && git commit -am "lofop 1.4.0" && git push
 ```
 
 After that, `yay -S lofop` (or any AUR helper) installs it. Optional features map to AUR
-optdepends: `python-pytorch` for models/training, `python-onnx`/`python-onnxruntime` for export,
-`gcc` for the native C++ ops.
+optdepends: `python-pytorch`/`python-torchvision` for models/training, `python-onnx`/`python-onnxruntime` for
+export, `python-opencv` for video, `gcc` for the native C++ ops.
 
 ## Version bumping
 
-The version is defined in two places that must stay in sync: `lofop/version.py` (`__version__`)
-and `pyproject.toml` (`version`). Update both, and the AUR `pkgver`, for each release.
+The version is defined in five places that must stay in sync: `lofop/version.py`, `pyproject.toml`,
+`cpp/CMakeLists.txt`, `cpp/include/lofop/lofop.hpp` and `packaging/aur/PKGBUILD` (`python
+scripts/check_version_sync.py` compares them). The changelog, the README, the SDK Book and the
+manual name it too, which `tests/test_version_sync.py` checks. When you tag, put the date in the
+changelog heading; after the PyPI release, run `updpkgsums` for the AUR package (see above).

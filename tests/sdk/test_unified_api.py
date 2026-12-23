@@ -178,13 +178,14 @@ class TestEntryPoint:
 
     @staticmethod
     def test_engine_files_get_an_actionable_error():
-        with pytest.raises(LofopError, match="TensorRT"):
+        with pytest.raises(LofopError, match="no longer supports TensorRT.*ONNX"):
             LOFOP("model.engine")
 
     @staticmethod
     @pytest.mark.parametrize("path, runtime", [("model.xml", "OpenVINO"),
                                                ("model.tflite", "LiteRT"),
-                                               ("model.torchscript", "LibTorch")])
+                                               ("model.torchscript", "LibTorch"),
+                                               ("model.pt2", r"torch\.export\.load")])
     def test_runtime_only_exports_get_an_actionable_error(path, runtime):
         with pytest.raises(LofopError, match=f"opens .pt checkpoints and .onnx.*{runtime}"):
             LOFOP(path)
@@ -495,10 +496,11 @@ class TestTrainConfig:
 class TestExporters:
     @staticmethod
     def test_builtin_formats_are_registered():
-        assert {"onnx", "tensorrt", "engine"} <= set(EXPORTERS)
-        assert get_exporter("ENGINE").format == "tensorrt"
+        assert {"onnx", "openvino", "litert", "tflite", "torch_export",
+                "torchscript"} <= set(EXPORTERS)
+        assert get_exporter("TFLITE").format == "litert"
         assert exporter_for_path("m.onnx") == "onnx"
-        assert exporter_for_path("m.engine") == "tensorrt"
+        assert exporter_for_path("m.xml") == "openvino"
         assert exporter_for_path("m.bin") is None
         with pytest.raises(LofopError, match="Unknown export format"):
             get_exporter("bin")
@@ -507,9 +509,11 @@ class TestExporters:
     def test_unsupported_options_name_the_formats_that_have_them():
         with pytest.raises(LofopError, match="does not support half") as info:
             get_exporter("onnx").check(ExportConfig(half=True))
-        assert info.value.context["formats_that_do"] == ["openvino", "tensorrt"]
+        assert info.value.context["formats_that_do"] == ["openvino"]
         with pytest.raises(LofopError, match="dynamic"):
-            tiny().export("m.engine", dynamic=True)
+            tiny().export("m.tflite", dynamic=True)
+        with pytest.raises(LofopError, match="no registered format does"):
+            tiny().export("m.xml", int8=True)
 
     @staticmethod
     def test_plugins_register_new_formats(tmp_path):

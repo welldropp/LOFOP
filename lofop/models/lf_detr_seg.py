@@ -27,6 +27,7 @@ from torch import Tensor, nn
 
 from lofop.core.exceptions import ModelError
 from lofop.models.lf_detr import _MLP, LFDETR
+from lofop.models.losses import connected_zero
 from lofop.models.seg_head import StencilHead
 from lofop.models.segmenter import _box_region
 from lofop.registries import MODELS
@@ -124,7 +125,7 @@ class LofopDETRSegment(LFDETR):
         scale_y = proto_h / images.shape[-2]
         # Keeps every mask parameter in the graph even for a batch without
         # masks, so distributed training never sees an unused parameter.
-        total_mask = 0.0 * (coefficients.sum() + prototypes.sum())
+        total_mask = connected_zero(coefficients, prototypes)
         instances = 0
         for image_index, target in enumerate(targets):
             gt_masks = target.get("masks")

@@ -1,5 +1,7 @@
 """Tests for the COCO, YOLO, and VOC format adapters and cross-conversion."""
 
+import json
+
 import pytest
 
 from lofop.core.exceptions import DataError
@@ -81,6 +83,7 @@ class TestYolo:
 
     @staticmethod
     def test_roundtrip_boxes_survive(canonical_dataset, tmp_path):
+        canonical_dataset.samples[0].annotations[1].attributes.clear()  # one object, no crowd
         out = tmp_path / "yolo_rt"
         save_dataset(canonical_dataset, "yolo", out)
         back = load_dataset("yolo", out)
@@ -113,6 +116,7 @@ class TestYolo:
 class TestVoc:
     @staticmethod
     def test_roundtrip(canonical_dataset, tmp_path):
+        canonical_dataset.samples[0].annotations[1].attributes.clear()  # one object, no crowd
         out = tmp_path / "voc_out"
         save_dataset(canonical_dataset, "voc", out)
         assert (out / "Annotations" / "a.xml").is_file()
@@ -133,12 +137,37 @@ class TestConvert:
     @pytest.mark.parametrize("target_format", ["yolo", "voc"])
     @staticmethod
     def test_coco_to_other_formats(coco_file, tmp_path, target_format):
+        # The fixture's only "dog" is a crowd region; make it a single object.
+        payload = json.loads(coco_file.read_text())
+        payload["annotations"][1]["iscrowd"] = 0
+        coco_file.write_text(json.dumps(payload))
         out = tmp_path / f"as_{target_format}"
-        ds = convert_dataset("coco", coco_file, target_format, out)
+        ds = convert_dataset("coco", coco_file, target_format, out,
+                             image_root=tmp_path / "imgs")
         assert len(ds) == 2
         back = load_dataset(target_format, out)
-        assert back.num_annotations == 3 if target_format == "voc" else True
+        assert back.num_annotations == 3
         assert {c.name for c in back.categories} == {"cat", "dog"}
+
+    @pytest.mark.parametrize("target_format", ["yolo", "voc"])
+    @staticmethod
+    def test_crowd_regions_do_not_become_objects(coco_file, tmp_path, target_format, monkeypatch):
+        """Audit A46: a crowd region used to be written as an ordinary object to train on."""
+        from lofop.data.formats import base
+
+        warnings = []
+        monkeypatch.setattr(base.logger, "warning", lambda text, *a: warnings.append(text % a))
+        source = load_dataset("coco", coco_file)
+        assert [a.is_crowd for s in source.samples for a in s.annotations] == [False, True, False]
+        out = tmp_path / "out"
+        convert_dataset("coco", coco_file, target_format, out,
+                        image_root=tmp_path / "imgs")
+        assert load_dataset(target_format, out).num_annotations == 2
+        assert len(warnings) == 1 and "Left out 1 crowd region(s)" in warnings[0]
+        # The source keeps it, and COCO to COCO keeps it too.
+        convert_dataset("coco", coco_file, "coco", tmp_path / "again.json")
+        again = load_dataset("coco", tmp_path / "again.json")
+        assert sum(a.is_crowd for s in again.samples for a in s.annotations) == 1
 
     @staticmethod
     def test_yolo_to_coco(yolo_root, tmp_path):
