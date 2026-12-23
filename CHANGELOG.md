@@ -131,6 +131,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Book): train, evaluate, predict, track, export formats, run tracking, resume, multi-GPU,
   `lofop.runtime` and the C++ SDK. The tests run every claim on small random models, the export
   formats with their real converters where those are installed.
+- `benchmarks/run_jrtip_eval.py`: runs a model in PyTorch, ONNX Runtime, OpenVINO, LiteRT and the
+  C++ SDK and compares their raw outputs, detections, COCO mAP, latency and memory.
 - One pipeline test per trainable family (`tests/models/test_pipelines.py`): train an epoch,
   evaluate, export, reload the export, predict with both, find the run in `lofop.mlops`.
 - **Mask AP for segmentation models** (`lofop-seg`, `lf-detr-seg`, `rfdetr-seg-*`), which were
