@@ -400,15 +400,13 @@ def _verify_outputs(module: Any, loaded: Any, image_size: int, config: ExportCon
     """Compare a reloaded export with the PyTorch module it came from, on a new input."""
     import torch
 
-    from lofop.deploy.onnx_export import scaled_difference
-
     tolerance = float(config.extra.get("tolerance", module.tolerance))
     probe = module.example(image_size)
     with torch.no_grad():
         expected, actual = module(probe), loaded(probe)
     expected = expected if isinstance(expected, (tuple, list)) else (expected,)
     actual = actual if isinstance(actual, (tuple, list)) else (actual,)
-    diff = max(float(scaled_difference(a, b)) for a, b in zip(expected, actual))
+    diff = module.difference(expected, actual, probe)
     if diff > tolerance:
         raise LofopError(f"{label} outputs diverge from eager outputs",
                          context={"max_diff": diff, "tolerance": tolerance})

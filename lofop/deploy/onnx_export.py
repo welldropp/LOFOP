@@ -36,6 +36,7 @@ import copy
 import json
 import logging
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -60,10 +61,13 @@ class ExportModule(nn.Module):
     Attributes:
         output_names: Graph output names, in the order ``forward`` returns them.
         dynamic_axes: ONNX dynamic axes for ``dynamic=True`` export.
+        pixel_outputs: How many leading columns of an output are input-pixel
+            coordinates, by output name; see :meth:`difference`.
         tolerance: Default verification tolerance for this graph.
     """
 
     output_names: tuple[str, ...] = ()
+    pixel_outputs: dict[str, int] = {}
     dynamic_axes: dict[str, dict[int, str]] = {}
     tolerance: float = 1e-4
     #: Random inputs verification may try before it rejects a graph. Above 1
@@ -100,6 +104,29 @@ class ExportModule(nn.Module):
         output = self(example)
         return output if isinstance(output, tuple) else (output,)
 
+    def difference(self, want: Sequence[Tensor], got: Sequence[Tensor], example: Tensor) -> float:
+        """The largest scaled difference between two sets of outputs.
+
+        Each output is compared with :func:`scaled_difference`. Pixel
+        coordinates (``pixel_outputs``) are compared at the scale of the
+        input's longer side: an edge at 0.4 px is a grid point minus a
+        predicted distance, both of them up to that size, so it carries
+        their float32 rounding, not that of a number near 0.4.
+        """
+        side = float(max(example.shape[-2:]))
+        names = self.output_names or ("",) * len(want)
+        worst = 0.0
+        for name, a, b in zip(names, want, got):
+            if not a.numel():
+                continue
+            pixels = self.pixel_outputs.get(name, 0)
+            if pixels:
+                worst = max(worst, float(scaled_difference(a[..., :pixels], b[..., :pixels], side)))
+                a, b = a[..., pixels:], b[..., pixels:]
+            if a.numel():
+                worst = max(worst, float(scaled_difference(a, b)))
+        return worst
+
 
 class DenseExportWrapper(ExportModule):
     """Wraps a LOFOP model into an ONNX-friendly dense-output module.
@@ -127,6 +154,8 @@ class DenseExportWrapper(ExportModule):
     Otherwise (``nms_mode="greedy"``, the default) the one-to-many branch
     is exported as a dense graph, for NMS.
     """
+
+    pixel_outputs = {"boxes": 4, "keypoints": 2}
 
     def __init__(self, model: LofopDetect) -> None:
         super().__init__()
@@ -225,6 +254,7 @@ class QueryExportWrapper(ExportModule):
         "coefficients": {0: "batch", 1: "num_queries"},
         "prototypes": {0: "batch", 2: "proto_height", 3: "proto_width"},
     }
+    pixel_outputs = {"boxes": 4}
     #: Two backends may rank near-tied proposals differently; a selection is
     #: accepted when every chosen proposal scores within this many logits of
     #: torch's own k-th best.
@@ -371,7 +401,7 @@ def export_onnx(
             32). Verification then runs at two resolutions.
         verify: Run the exported graph under onnxruntime and compare against
             the torch outputs.
-        tolerance: Maximum allowed absolute output difference during
+        tolerance: Maximum allowed scaled output difference during
             verification (default: the module's own, 1e-4 for LOFOP models).
         metadata: Values stored in the graph's ``metadata_props`` under
             ``lofop.<key>`` (JSON-encoded), e.g. ``class_names``, on top of
@@ -504,11 +534,11 @@ def _write_metadata(path: Path, metadata: dict[str, Any]) -> None:
     onnx.save(proto, str(path))
 
 
-def scaled_difference(want: Tensor, got: Tensor) -> Tensor:
-    """Largest ``|want - got| / max(1, |want|)``: absolute up to magnitude 1,
-    relative above it."""
+def scaled_difference(want: Tensor, got: Tensor, scale: float = 1.0) -> Tensor:
+    """Largest ``|want - got| / max(scale, |want|)``: absolute (in units of
+    ``scale``) up to that magnitude, relative above it."""
     want, got = want.float(), got.float()
-    return ((want - got).abs() / want.abs().clamp(min=1.0)).max()
+    return ((want - got).abs() / want.abs().clamp(min=scale)).max()
 
 
 def verify_onnx(
@@ -525,10 +555,8 @@ def verify_onnx(
             verified at more than one resolution).
 
     Differences are absolute for values up to 1 in magnitude (scores,
-    probabilities, normalized boxes) and relative above it, so pixel
-    coordinates are held to float32's precision at their size rather than to
-    an absolute bound finer than float32 can represent (one rounding step at
-    1024 px is 1.2e-4).
+    probabilities, normalized boxes) and relative above it; pixel coordinates
+    are compared relative to the input size, see :meth:`ExportModule.difference`.
 
     Returns:
         The maximum such difference observed across all examples.
@@ -547,15 +575,12 @@ def verify_onnx(
     # eval here or BatchNorm would verify against batch statistics.
     wrapper.eval()
     session = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+
     def compare(example: Tensor) -> float:
         actual = session.run(None, {"images": example.numpy()})
         with torch.inference_mode():
             expected = wrapper.reference(example, actual)
-        return max(
-            float(scaled_difference(want, torch.from_numpy(got)))
-            if want.numel() else 0.0
-            for want, got in zip(expected, actual)
-        )
+        return wrapper.difference(expected, [torch.from_numpy(a) for a in actual], example)
 
     max_diff = 0.0
     for example in inputs:

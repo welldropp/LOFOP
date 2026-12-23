@@ -11,8 +11,9 @@ outputs of:
 * the LiteRT (TFLite) export, run by the LiteRT interpreter, when
   ``litert-torch`` is installed (``pip install "lofop[litert]"``).
 
-Raw differences are absolute for values up to 1 and relative above
-(``lofop.deploy.onnx_export.scaled_difference``). It then compares
+Raw differences are absolute for values up to 1, relative above, and relative
+to the input size for pixel coordinates
+(``lofop.deploy.onnx_export.ExportModule.difference``). It then compares
 *detections*: ``predict`` in PyTorch against ``predict`` on the ONNX file
 through the torch-free runtime, matched one to one by label and box IoU
 (and mask IoU for segmentation). A model passes when every raw difference is
@@ -68,12 +69,9 @@ def _tensor(image, size: int):
 def _raw_diff(wrapper, example, actual) -> float:
     import torch
 
-    from lofop.deploy.onnx_export import scaled_difference
-
     with torch.inference_mode():
         expected = wrapper.reference(example, list(actual))
-    return max(float(scaled_difference(want, torch.as_tensor(got)))
-               if want.numel() else 0.0 for want, got in zip(expected, actual))
+    return wrapper.difference(expected, [torch.as_tensor(got) for got in actual], example)
 
 
 def _iou(a, b) -> float:
