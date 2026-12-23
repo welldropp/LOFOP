@@ -119,6 +119,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   convolutions and linear layers only. They now count the matrix products too: `lf-detr-n` is
   9.3 G (was 6.0), `lf-detr-s` 20.3 (14.4), `lf-detr-ex` 95.3 (62.4), `lf-detr-seg` 11.5 (8.2).
   CNN models change by 0.1 G at the most.
+  This holds on every supported PyTorch: before 2.15 its counter skips the CPU's fused
+  attention kernel, so LOFOP counts with that kernel off.
 - **Multi-GPU training failed when the evaluation on rank 0 took over 10 minutes.** The other
   processes waited in an NCCL operation, which gives up after that time. They now wait over the
   CPU (gloo), also while rank 0 saves checkpoints.

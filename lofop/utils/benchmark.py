@@ -106,18 +106,24 @@ def count_flops(
     noise = torch.Generator().manual_seed(0)
     images = torch.randn(1, 3, height, width, generator=noise).to(target)
     fast = torch.backends.mha.get_fastpath_enabled()
+    fused = torch.backends.cuda.flash_sdp_enabled()
     trainable = [p for p in model.parameters() if p.requires_grad]
     try:
         # The fused kernel of nn.MultiheadAttention hides its products from the
         # counter, and the counter cannot follow weights that need gradients
         # into an inference-mode forward.
         torch.backends.mha.set_fastpath_enabled(False)
+        # scaled_dot_product_attention has a fused kernel as well, and before
+        # PyTorch 2.15 the counter does not know the one for the CPU. The switch
+        # sits under "cuda" but covers the CPU too.
+        torch.backends.cuda.enable_flash_sdp(False)
         for parameter in trainable:
             parameter.requires_grad_(False)
         with torch.no_grad(), FlopCounterMode(display=False) as counter:
             (forward or model)(images)
     finally:
         torch.backends.mha.set_fastpath_enabled(fast)
+        torch.backends.cuda.enable_flash_sdp(fused)
         for parameter in trainable:
             parameter.requires_grad_(True)
     return int(counter.get_total_flops())
