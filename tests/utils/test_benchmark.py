@@ -97,6 +97,7 @@ class TestAttentionFlops:
 
         assert self.count(SelfAttention()) == self.LINEAR + self.PRODUCTS
         assert torch.backends.mha.get_fastpath_enabled()
+        assert torch.backends.cuda.flash_sdp_enabled()
 
     @pytest.mark.parametrize("kind", ["written out", "scaled_dot_product_attention"])
     def test_separate_projections(self, kind):
