@@ -121,6 +121,24 @@ def letterbox_image(
     return torch.frombuffer(data, dtype=torch.float32).reshape(3, size, size), meta
 
 
+def letterbox_bytes(image: Image.Image, size: int) -> tuple[Tensor, LetterboxMeta]:
+    """Letterbox a PIL image into a ``(3, size, size)`` uint8 tensor, for mosaics.
+
+    The geometry is :func:`letterbox_image`'s; the pixels are its, rounded to
+    whole levels (at most one level apart when the image is resized).
+    """
+    rgb = image.convert("RGB")
+    width, height = rgb.size
+    scale, new_w, new_h, pad_left, pad_top = letterbox_geometry(width, height, size)
+    pixels = torch.frombuffer(bytearray(rgb.tobytes()), dtype=torch.uint8)
+    pixels = pixels.reshape(1, height, width, 3).permute(0, 3, 1, 2)  # channels-last in memory
+    if (new_h, new_w) != (height, width):
+        pixels = F.interpolate(pixels, size=(new_h, new_w), mode="bilinear", align_corners=False)
+    canvas = torch.full((3, size, size), round(DEFAULT_PAD_VALUE * 255), dtype=torch.uint8)
+    canvas[:, pad_top:pad_top + new_h, pad_left:pad_left + new_w] = pixels[0]
+    return canvas, LetterboxMeta(float(scale), float(pad_left), float(pad_top), width, height)
+
+
 def letterbox_tensor(
     tensor: Tensor, size: int, *, pad_value: float = DEFAULT_PAD_VALUE
 ) -> tuple[Tensor, LetterboxMeta]:
@@ -263,16 +281,16 @@ class DetectionTorchDataset(TorchDataset):
             return self._recipe_item(index)
         if self.include_masks or self.include_keypoints:
             return self._task_item(index)
-        image, boxes, labels, meta = self._load_letterboxed(index)
         if not self.augment:
+            image, boxes, labels, meta = self._load_letterboxed(index)
             return image, {"boxes": boxes, "labels": labels, **self._crowds(index, meta),
                            **self._outlines(index, meta)}
+        if self.strong_augment and random.random() < self.mosaic_probability:
+            items = [self._load_letterboxed(i, as_bytes=True)[:3] for i in self._mosaic_of(index)]
+            image, boxes, labels = mosaic(items, self.image_size)
+        else:
+            image, boxes, labels, _ = self._load_letterboxed(index)
         if self.strong_augment:
-            if random.random() < self.mosaic_probability:
-                others = [random.randrange(len(self)) for _ in range(3)]
-                items = [(image, boxes, labels)]
-                items += [self._load_letterboxed(i)[:3] for i in others]
-                image, boxes, labels = mosaic(items, self.image_size)
             image = color_jitter(image)
         if random.random() < self.flip_probability:
             image, boxes = horizontal_flip(image, boxes, self.image_size)
@@ -280,12 +298,12 @@ class DetectionTorchDataset(TorchDataset):
 
     def _task_item(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
         """An item with mask / keypoint targets, augmented like a plain one."""
-        image, target = self._load_targets(index)
+        if self.strong_augment and random.random() < self.mosaic_probability:
+            items = [self._load_targets(i, as_bytes=True) for i in self._mosaic_of(index)]
+            image, target = mosaic_targets(items, self.image_size)
+        else:
+            image, target = self._load_targets(index)
         if self.strong_augment:
-            if random.random() < self.mosaic_probability:
-                others = [random.randrange(len(self)) for _ in range(3)]
-                items = [(image, target)] + [self._load_targets(i) for i in others]
-                image, target = mosaic_targets(items, self.image_size)
             image = color_jitter(image)
         can_flip = not self.include_keypoints or self.flip_index is not None
         if self.augment and can_flip and random.random() < self.flip_probability:
@@ -311,23 +329,28 @@ class DetectionTorchDataset(TorchDataset):
 
     def _composed(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
         """One item, or four in a mosaic (``strong_augment``), zoomed by ``affine_scale``."""
-        image, target = self._load_targets(index)
         if self.strong_augment and random.random() < self.mosaic_probability:
-            others = [random.randrange(len(self)) for _ in range(3)]
-            items = [(image, target)] + [self._load_targets(i) for i in others]
+            items = [self._load_targets(i, as_bytes=True) for i in self._mosaic_of(index)]
             return full_scale_mosaic(
                 items, self.image_size, scale=self.affine_scale or (1.0, 1.0),
                 translate=self.affine_translate if self.affine_scale else 0.0,
                 pad_value=DEFAULT_PAD_VALUE,
             )
+        image, target = self._load_targets(index)
         if self.affine_scale:
             image, target = random_affine(image, target, scale=self.affine_scale,
                                           translate=self.affine_translate,
                                           pad_value=DEFAULT_PAD_VALUE)
         return image, target
 
-    def _load_targets(self, index: int) -> tuple[Tensor, dict[str, Tensor]]:
-        image, boxes, labels, meta = self._load_letterboxed(index)
+    def _mosaic_of(self, index: int) -> list[int]:
+        """The images of a mosaic: ``index`` and three random ones."""
+        return [index] + [random.randrange(len(self)) for _ in range(3)]
+
+    def _load_targets(
+        self, index: int, *, as_bytes: bool = False
+    ) -> tuple[Tensor, dict[str, Tensor]]:
+        image, boxes, labels, meta = self._load_letterboxed(index, as_bytes=as_bytes)
         sample = self.dataset.samples[index]
         target: dict[str, Tensor] = {"boxes": boxes, "labels": labels}
         if self.include_masks:
@@ -339,12 +362,15 @@ class DetectionTorchDataset(TorchDataset):
             target.update(self._outlines(index, meta))
         return image, target
 
-    def _load_letterboxed(self, index: int) -> tuple[Tensor, Tensor, Tensor, LetterboxMeta]:
+    def _load_letterboxed(
+        self, index: int, *, as_bytes: bool = False
+    ) -> tuple[Tensor, Tensor, Tensor, LetterboxMeta]:
+        """The image, boxes, labels and geometry; ``as_bytes`` gives a uint8 image."""
         sample = self.dataset.samples[index]
         path = self.dataset.image_path(sample)
         try:
             img = open_sample_image(path, sample.width, sample.height)
-            image, meta = letterbox_image(img, self.image_size)
+            image, meta = (letterbox_bytes if as_bytes else letterbox_image)(img, self.image_size)
         except OSError as exc:
             raise DataError(f"Cannot load image: {exc}", context={"path": str(path)}) from exc
         boxes, labels = self._scaled_targets(sample, meta)

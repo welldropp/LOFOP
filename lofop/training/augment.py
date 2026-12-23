@@ -1,11 +1,15 @@
 """Original detection augmentations on (image tensor, boxes, labels) triples.
 
-All ops work on CHW float tensors in [0, 1] with xyxy pixel boxes -- the same
+All ops take CHW float tensors in [0, 1] with xyxy pixel boxes -- the same
 representation :class:`~lofop.training.torch_data.DetectionTorchDataset`
 produces -- and are implemented with plain tensor math (no numpy, no external
 augmentation library). They are sampling-free building blocks; the dataset
 decides when and with what probability to apply them, so eval paths and
 existing flip-only training remain byte-for-byte unchanged.
+
+The two mosaics also take 8-bit (uint8, 0-255) images, which is what the
+dataset gives them: four images then cost a quarter of the memory traffic, and
+the result is converted to float once, at the end.
 """
 
 from __future__ import annotations
@@ -47,12 +51,34 @@ def color_jitter(
     def factor(strength: float) -> float:
         return 1.0 + random.uniform(-strength, strength)
 
-    image = image * factor(brightness)
-    mean = image.mean()
-    image = mean + (image - mean) * factor(contrast)
-    gray = image.mean(dim=0, keepdim=True).expand_as(image)
-    image = gray + (image - gray) * factor(saturation)
-    return image.clamp(0.0, 1.0)
+    bright, contrasted, saturated = factor(brightness), factor(contrast), factor(saturation)
+    # The three steps written as one sum over the pixels, their gray value and
+    # the image mean, so the large tensors are walked once instead of nine times.
+    gray = image.mean(dim=0, keepdim=True)
+    shift = gray.mean() * (bright * (1.0 - contrasted))
+    gain = bright * contrasted
+    return (image * (gain * saturated)).add_(
+        gray * (gain * (1.0 - saturated)) + shift).clamp_(0.0, 1.0)
+
+
+def _resize(image: Tensor, height: int, width: int) -> Tensor:
+    """``image`` (C, H, W) bilinearly resized, in its own dtype.
+
+    The channels-last layout is several times faster than CHW here, and most
+    of all for uint8, whose results are rounded to whole levels.
+    """
+    batch = image.unsqueeze(0).contiguous(memory_format=torch.channels_last)
+    return F.interpolate(batch, size=(height, width), mode="bilinear",
+                         align_corners=False)[0].contiguous()
+
+
+def _pad_level(image: Tensor, pad_value: float) -> float:
+    """``pad_value`` (a [0, 1] intensity) in the units of ``image``."""
+    return pad_value if image.is_floating_point() else round(pad_value * 255)
+
+
+def _as_float(image: Tensor) -> Tensor:
+    return image if image.is_floating_point() else image.float().div_(255.0)
 
 
 def mosaic(
@@ -89,7 +115,7 @@ def mosaic_targets(
     if len(items) != 4:
         raise ValueError("mosaic requires exactly 4 items")
     half = image_size // 2
-    canvas = torch.zeros(3, half * 2, half * 2)
+    canvas = torch.zeros((3, half * 2, half * 2), dtype=items[0][0].dtype)
     offsets = [(0, 0), (half, 0), (0, half), (half, half)]
     has_masks = "masks" in items[0][1]
     has_keypoints = "keypoints" in items[0][1]
@@ -101,9 +127,7 @@ def mosaic_targets(
     kps_out: list[Tensor] = []
     for (image, target), (ox, oy) in zip(items, offsets):
         size = image.shape[-1]
-        canvas[:, oy:oy + half, ox:ox + half] = F.interpolate(
-            image.unsqueeze(0), size=(half, half), mode="bilinear", align_corners=False
-        )[0]
+        canvas[:, oy:oy + half, ox:ox + half] = _resize(image, half, half)
         boxes, labels = target["boxes"], target["labels"]
         if not boxes.numel():
             continue
@@ -128,16 +152,13 @@ def mosaic_targets(
     if has_keypoints:
         out["keypoints"] = torch.cat(kps_out) if kps_out else torch.zeros((0, num_kp, 3))
     if canvas.shape[-1] != image_size:  # odd sizes: 2 * (S // 2) != S
-        canvas = F.interpolate(
-            canvas.unsqueeze(0), size=(image_size, image_size),
-            mode="bilinear", align_corners=False,
-        )[0]
+        canvas = _resize(canvas, image_size, image_size)
         rescale = image_size / (half * 2)
         out["boxes"] = out["boxes"] * rescale
         if has_keypoints:
             out["keypoints"][..., :2] *= rescale
     keep = _valid(out["boxes"])
-    return canvas, {key: value[keep] for key, value in out.items()}
+    return _as_float(canvas), {key: value[keep] for key, value in out.items()}
 
 
 def _valid(boxes: Tensor) -> Tensor:
@@ -252,8 +273,7 @@ def random_affine(
     new = max(1, round(size * factor))
     ox = round((size - new) / 2 + random.uniform(-translate, translate) * size)
     oy = round((size - new) / 2 + random.uniform(-translate, translate) * size)
-    resized = F.interpolate(image.unsqueeze(0), size=(new, new), mode="bilinear",
-                            align_corners=False)[0]
+    resized = _resize(image, new, new)
     canvas = torch.full_like(image, pad_value)
     _paste(canvas, resized, ox, oy)
     real = new / size  # the exact factor after rounding
@@ -329,7 +349,8 @@ def full_scale_mosaic(
     left = round(size - side / 2 + random.uniform(-translate, translate) * side)
     top = round(size - side / 2 + random.uniform(-translate, translate) * side)
     zoom = size / side
-    window = torch.full((3, side, side), pad_value)
+    first = items[0][0]
+    window = torch.full((3, side, side), _pad_level(first, pad_value), dtype=first.dtype)
     has_masks = "masks" in items[0][1]
     has_keypoints = "keypoints" in items[0][1]
     num_kp = max(t["keypoints"].shape[1] for _, t in items) if has_keypoints else 0
@@ -355,9 +376,8 @@ def full_scale_mosaic(
             part["keypoints"] = points
         parts.append(part)
     if side != size:
-        window = F.interpolate(window.unsqueeze(0), size=(size, size), mode="bilinear",
-                               align_corners=False)[0]
-    return window, {key: torch.cat([part[key] for part in parts]) for key in parts[0]}
+        window = _resize(window, size, size)
+    return _as_float(window), {key: torch.cat([part[key] for part in parts]) for key in parts[0]}
 
 
 def _window_masks(masks: Tensor, ox: float, oy: float, zoom: float) -> Tensor:
