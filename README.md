@@ -9,7 +9,7 @@
 **LOFOP-Detect**: an independent implementation that combines published methods, which are
 [credited below](#published-methods).
 
-> **Status:** this is version **1.4.0**; [PyPI](https://pypi.org/project/lofop/) shows the latest
+> **Status:** this is version **1.3.3**; [PyPI](https://pypi.org/project/lofop/) shows the latest
 > published release (`pip install lofop`).
 > **There are no pretrained weights for the native models yet**, so `pretrained=True` does not work
 > for them and they have no COCO accuracy result: [details](#pretrained-weights).
@@ -30,11 +30,11 @@
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
 
-## What's new in 1.4.0
+## What's new in 1.3.3
 
 > **Licence correction.** LOFOP 1.3.2 listed **DEIMv2 (`deim-n`)** as Apache-2.0. That was wrong:
 > the DEIMv2 License allows **non-commercial use only**. Treat a model you fine-tuned from `deim-n`
-> the same way. LOFOP 1.4.0 no longer offers it; `dfine-n` (Apache-2.0) is the closest replacement.
+> the same way. LOFOP 1.3.3 no longer offers it; `dfine-n` (Apache-2.0) is the closest replacement.
 
 - **Removed**: DEIMv2, LF-BACKV3 (Meta's DINOv3 License) and TensorRT export (NVIDIA's proprietary
   licence). Every model and export format is now open source under a permissive licence.

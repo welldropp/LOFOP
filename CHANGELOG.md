@@ -4,7 +4,10 @@ All notable changes to LOFOP are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.4.0] - not yet released
+## [1.3.3] - 2026-12-23
+
+**Not a drop-in update, despite the small version step:** two model families and TensorRT export
+are gone, and the CNN models decode with NMS again. See *Removed* and *Changed*.
 
 ### Licence correction for 1.3.2
 - **LOFOP 1.3.2 listed DEIMv2 (`deim-n`) as Apache-2.0. That was wrong.** The DEIMv2 License covers
@@ -1243,7 +1246,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Python SDK (`Detector`) and the `lofop` CLI.
 - Packaging for PyPI (wheel/sdist) and AUR; CI and release workflows.
 
-[Unreleased]: https://github.com/tedo001/LOFOP/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/welldropp/LOFOP/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/welldropp/LOFOP/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/tedo001/LOFOP/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/tedo001/LOFOP/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/tedo001/LOFOP/compare/v1.2.2...v1.3.0
