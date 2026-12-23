@@ -98,10 +98,10 @@ def from_runtime(runtime, path):
     return [(hit.label, hit.score, list(hit.box)) for hit in runtime.predict(str(path))]
 
 
-def run_cpp(model_path, path, threshold):
+def run_cpp(model_path, path, threshold, cap=MAX_DETECTIONS):
     """(label, score, box) rows and the names the C++ SDK gave them."""
     completed = subprocess.run(
-        [CPP_DUMP, str(model_path), str(path), str(threshold), str(MAX_DETECTIONS)],
+        [CPP_DUMP, str(model_path), str(path), str(threshold), str(cap)],
         capture_output=True, text=True, encoding="utf-8", check=False,
     )
     assert completed.returncode == 0, completed.stderr
@@ -208,6 +208,29 @@ def test_cpp_refuses_graphs_it_cannot_decode(setup, tmp_path, contract, reason):
     assert completed.stdout == ""
     assert "Cannot run" in completed.stderr and reason in completed.stderr
     assert "lofop.runtime.Detector" in completed.stderr
+
+
+@pytest.mark.skipif(not CPP_DUMP, reason="set LOFOP_CPP_PARITY_DUMP to the C++ dump binary")
+@pytest.mark.parametrize("iou, cap", [(0.2, 300), (0.6, 7), (0.95, 300)])
+def test_every_path_uses_the_settings_stored_in_the_model(tmp_path, iou, cap):
+    # Audit A37: the C++ SDK kept 0.6 and 300 whatever the file said.
+    torch.manual_seed(0)
+    detector = Detector("lofop-detect-n", num_classes=4, image_size=SIZE, device="cpu")
+    detector.model.score_threshold = THRESHOLD
+    detector.model.nms_iou, detector.model.max_detections = iou, cap
+    model_path = detector.export(tmp_path / "own_settings.onnx")
+    path = tmp_path / "image.ppm"
+    make_image(150, 90).save(path)
+    torch_rows = from_torch(detector, path)
+    runtime = RuntimeDetector(model_path, score_threshold=THRESHOLD)
+    tolerance = {"box_tol": BOX_TOLERANCE, "score_tol": SCORE_TOLERANCE}
+    assert_same(from_runtime(runtime, path), torch_rows, **tolerance)
+    assert_same(run_cpp(model_path, path, THRESHOLD, cap=-1)[0], torch_rows, **tolerance)
+    if iou != 0.6:  # the setting matters on this image, so the test can fail
+        detector.model.nms_iou = 0.6
+        assert len(from_torch(detector, path)) != len(torch_rows)
+    else:
+        assert len(torch_rows) == cap
 
 
 def test_input_tensors_are_identical(setup):

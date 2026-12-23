@@ -214,8 +214,8 @@ be a cost with no benefit.
 ```cpp
 lofop::Options options;
 options.score_threshold = 0.5f;      // default 0.25
-options.nms_iou         = 0.6f;
-options.max_detections  = 300;
+options.nms_iou         = 0.6f;      // default: from the model, else 0.6
+options.max_detections  = 300;       // default: from the model, else 300; 0 = no limit
 options.image_size      = 0;         // 0 = from the model (see below)
 options.pad_value       = 0.447f;    // letterbox fill
 options.soft_nms        = false;     // true = Soft-NMS score decay
@@ -242,10 +242,17 @@ host needs no side files:
   side, else `lofop.image_size` (dynamic-shape exports), else 640 -- the same
   precedence as `lofop.runtime.Detector`.
 
-The JSON values are read by `lofop::parse_json_string_list` and
-`lofop::parse_json_positive_int` (`cpp/src/metadata.cpp`), which need no JSON
+- **NMS settings.** Unless you set `Options::nms_iou` or
+  `Options::max_detections`, the values the model was exported with
+  (`lofop.nms_iou`, `lofop.max_detections`) apply, as in the Python runtime.
+  `detector.nms_iou()` and `detector.max_detections()` return the values in
+  effect. A negative option (the default) means "from the model".
+
+The JSON values are read by the `lofop::parse_json_*` functions
+(`cpp/src/metadata.cpp`), which need no JSON
 library and decode `\uXXXX` escapes (surrogate pairs included) to UTF-8. A
-custom `Engine` supplies names by overriding `class_names()`.
+custom `Engine` supplies them by overriding `class_names()`, `nms_iou()` and
+`max_detections()`.
 
 ### `lofop::Detection`
 
@@ -267,6 +274,9 @@ class MyEngine : public lofop::Engine {
     std::string output_format() const override;
     // Optional: the model's class names, index = label (default: none).
     std::vector<std::string> class_names() const override;
+    // Optional: the model's own NMS settings (default: none stated).
+    float nms_iou() const override;
+    int max_detections() const override;
 };
 
 lofop::Detector detector(std::make_unique<MyEngine>(), options);

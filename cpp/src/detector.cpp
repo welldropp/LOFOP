@@ -35,6 +35,11 @@ int32_t lofop_soft_nms(const float* boxes, const float* scores, int32_t n, float
 namespace lofop {
 namespace {
 
+// Used when neither the caller nor the model states a value; the defaults of
+// lofop.runtime.Detector.
+constexpr float kDefaultNmsIou = 0.6f;
+constexpr int kDefaultMaxDetections = 300;
+
 // Class-aware suppression is expressed by moving each class into its own band
 // of coordinates, so a class-blind kernel never compares across classes. The
 // band layout must match lofop.ops.class_offset_boxes exactly, or the two
@@ -95,6 +100,22 @@ bool Detector::nms_free() const {
         return options_.decoding == Decoding::NmsFree;
     }
     return engine_->output_format() == "query";
+}
+
+float Detector::nms_iou() const {
+    if (options_.nms_iou >= 0.0f) {
+        return options_.nms_iou;
+    }
+    const float stored = engine_->nms_iou();
+    return stored >= 0.0f ? stored : kDefaultNmsIou;
+}
+
+int Detector::max_detections() const {
+    if (options_.max_detections >= 0) {
+        return options_.max_detections;
+    }
+    const int stored = engine_->max_detections();
+    return stored >= 0 ? stored : kDefaultMaxDetections;
 }
 
 const std::vector<std::string>& Detector::class_names() const {
@@ -163,6 +184,8 @@ std::vector<Detection> Detector::predict(const Image& image) const {
     //    scores keep slot order, as lofop.runtime does) and cap the count.
     std::vector<int32_t> keep(static_cast<std::size_t>(candidates));
     std::vector<float> kept_scores(static_cast<std::size_t>(candidates));
+    const float iou = nms_iou();
+    const int32_t limit = max_detections();
     int32_t kept = 0;
     if (nms_free()) {
         for (int32_t i = 0; i < candidates; ++i) {
@@ -171,20 +194,18 @@ std::vector<Detection> Detector::predict(const Image& image) const {
         std::stable_sort(keep.begin(), keep.end(), [&scores](int32_t a, int32_t b) {
             return scores[static_cast<std::size_t>(a)] > scores[static_cast<std::size_t>(b)];
         });
-        kept = options_.max_detections > 0 ? std::min(candidates, options_.max_detections)
-                                            : candidates;
+        kept = limit > 0 ? std::min(candidates, limit) : candidates;
         for (int32_t i = 0; i < kept; ++i) {
             kept_scores[static_cast<std::size_t>(i)] = scores[static_cast<std::size_t>(keep[i])];
         }
     } else if (options_.soft_nms) {
         const std::vector<float> shifted = shift_by_class(candidate_boxes, labels);
-        kept = lofop_soft_nms(shifted.data(), scores.data(), candidates, options_.nms_iou,
+        kept = lofop_soft_nms(shifted.data(), scores.data(), candidates, iou,
                               options_.soft_sigma, options_.score_threshold, /*method=*/0,
-                              options_.max_detections, keep.data(), kept_scores.data());
+                              limit, keep.data(), kept_scores.data());
     } else {
         const std::vector<float> shifted = shift_by_class(candidate_boxes, labels);
-        kept = lofop_nms(shifted.data(), scores.data(), candidates, options_.nms_iou,
-                         options_.max_detections, keep.data());
+        kept = lofop_nms(shifted.data(), scores.data(), candidates, iou, limit, keep.data());
         for (int32_t i = 0; i < kept; ++i) {
             kept_scores[static_cast<std::size_t>(i)] = scores[static_cast<std::size_t>(keep[i])];
         }
