@@ -12,6 +12,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from lofop.data.pixels import to_rgb
+
 __all__ = ["has_orientation", "open_image", "open_sample_image", "oriented_size"]
 
 _ORIENTATION_TAG = 0x0112
@@ -32,13 +34,13 @@ def has_orientation(image: Image.Image) -> bool:
 
 
 def open_image(path: str | Path) -> Image.Image:
-    """Decode ``path`` to RGB with its EXIF orientation applied.
+    """Decode ``path`` to 8-bit RGB with its EXIF orientation applied.
 
     Raises:
         OSError: If the file cannot be opened or decoded (as ``Image.open``).
     """
     with Image.open(path) as handle:
-        return ImageOps.exif_transpose(handle).convert("RGB")
+        return to_rgb(ImageOps.exif_transpose(handle), handle.format)
 
 
 def oriented_size(image: Image.Image) -> tuple[int, int]:
@@ -58,5 +60,5 @@ def open_sample_image(path: str | Path, width: int, height: int) -> Image.Image:
         handle.load()
         stored = handle.size
         if stored == (width, height) and oriented_size(handle) != (width, height):
-            return handle.convert("RGB")
-        return ImageOps.exif_transpose(handle).convert("RGB")
+            return to_rgb(handle)
+        return to_rgb(ImageOps.exif_transpose(handle), handle.format)

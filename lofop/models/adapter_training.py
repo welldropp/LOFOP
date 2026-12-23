@@ -533,18 +533,20 @@ def train_rtdetr(model: Any, train: Dataset, val: Dataset | None, settings: Detr
 
 
 def _upright_copy(path: Path, sample: Any, copy: Path) -> Path:
-    """``path``, or ``copy`` written from it when rfdetr could turn the image the wrong way.
+    """``path``, or ``copy`` written from it when rfdetr would read the image wrongly.
 
     rfdetr releases differ: older ones ignore the EXIF rotation of a photo,
     newer ones always apply it. A copy without the tag, in the orientation the
-    annotations use, is right for all of them.
+    annotations use, is right for all of them. It also cuts 16-bit images off
+    at 255, so those get an 8-bit copy.
     """
     from PIL import Image
 
     from lofop.data.orientation import has_orientation, open_sample_image
+    from lofop.data.pixels import is_deep
 
     with Image.open(path) as opened:
-        if not has_orientation(opened):
+        if not has_orientation(opened) and not is_deep(opened):
             return path
     copy.parent.mkdir(parents=True, exist_ok=True)
     open_sample_image(path, sample.width, sample.height).save(copy, quality=95, subsampling=0)

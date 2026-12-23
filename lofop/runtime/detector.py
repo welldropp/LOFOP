@@ -504,15 +504,18 @@ def _linear_taps(source: int, target: int) -> tuple[Any, Any, Any, Any]:
 def to_runtime_image(source: ImageSource) -> Image:
     """A runtime :class:`Image` from a path, PIL image, array, or Image.
 
-    Arrays are HWC (or HW) uint8 RGB, the layout OpenCV frames have after a
-    BGR-to-RGB conversion; float arrays are read as ``[0, 1]``.
+    Arrays are HWC (or HW) RGB, the layout OpenCV frames have after a
+    BGR-to-RGB conversion; :func:`lofop.data.pixels.array_to_uint8` says how
+    each dtype is read.
     """
     if isinstance(source, Image):
         return source
     if isinstance(source, (str, Path)):
         return Image.load(source)
     if hasattr(source, "getbands"):  # PIL image
-        rgb = source.convert("RGB")
+        from lofop.data.pixels import to_rgb
+
+        rgb = to_rgb(source)
         return Image(rgb.width, rgb.height, 3, rgb.tobytes())
     if hasattr(source, "detach"):
         raise LofopError(
@@ -522,15 +525,9 @@ def to_runtime_image(source: ImageSource) -> Image:
     if getattr(source, "ndim", None) in (2, 3):
         import numpy as np
 
-        array = np.asarray(source)
-        if array.dtype != np.uint8:
-            array = (np.clip(array, 0, 1) * 255).round().astype(np.uint8)
-        if array.ndim == 2:
-            array = array[:, :, None]
-        if array.shape[2] not in (1, 3):
-            raise LofopError(
-                "Arrays must be HWC with 1 or 3 channels", context={"shape": list(array.shape)}
-            )
+        from lofop.data.pixels import array_to_uint8
+
+        array = array_to_uint8(source)
         height, width, channels = array.shape
         return Image(width, height, channels, np.ascontiguousarray(array).tobytes())
     raise LofopError("Unsupported image source", context={"type": type(source).__name__})

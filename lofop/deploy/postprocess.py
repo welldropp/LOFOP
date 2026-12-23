@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from lofop.core.exceptions import LofopError, missing_dependency
+from lofop.core.exceptions import DataError, LofopError, missing_dependency
 from lofop.ops import batched_nms, class_offset_boxes, decode_dense, soft_nms
 
 __all__ = [
@@ -358,16 +358,22 @@ def as_pil_image(source: Any) -> Any:
     """An RGB PIL image from a path, PIL image, LOFOP runtime image or array.
 
     Arrays: a torch tensor is read as CHW float in ``[0, 1]`` (the layout the
-    PyTorch SDK takes); any other array as HWC (or HW) uint8 RGB.
+    PyTorch SDK takes); any other array as HWC (or HW) RGB, see
+    :func:`lofop.data.pixels.array_to_uint8`.
     """
     from PIL import Image
 
+    from lofop.data.pixels import array_to_image, to_rgb
+
     if isinstance(source, Image.Image):
-        return source.convert("RGB")
+        return to_rgb(source)
     if isinstance(source, (str, Path)):
         from lofop.data.orientation import open_image
 
-        return open_image(source)
+        try:
+            return open_image(source)
+        except OSError as exc:
+            raise DataError(f"Cannot load image: {exc}", context={"path": str(source)}) from exc
     if hasattr(source, "pixels") and hasattr(source, "channels"):  # lofop.runtime.Image
         mode = "RGB" if source.channels == 3 else "L"
         return Image.frombytes(mode, (source.width, source.height), source.pixels).convert("RGB")
@@ -376,14 +382,8 @@ def as_pil_image(source: Any) -> Any:
         array = source.detach().cpu().float()
         if array.ndim == 4:
             array = array[0]
-        array = (array.clamp(0, 1) * 255).round().byte().permute(1, 2, 0).numpy()
-    else:
-        array = numpy.asarray(source)
-        if array.dtype != numpy.uint8:
-            array = (numpy.clip(array, 0, 1) * 255).round().astype(numpy.uint8)
-    if array.ndim == 3 and array.shape[2] == 1:
-        array = array[:, :, 0]
-    return Image.fromarray(array).convert("RGB")
+        return array_to_image((array.clamp(0, 1) * 255).round().byte().permute(1, 2, 0).numpy())
+    return array_to_image(numpy.asarray(source))
 
 
 def write_new_image(image: Any, directory: Path, stem: str, suffix: str) -> Path:
