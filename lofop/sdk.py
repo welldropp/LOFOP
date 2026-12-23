@@ -49,7 +49,8 @@ import lofop.models  # noqa: F401  (registers model components)
 from lofop.api import LOFOP, OnnxModel, write_new_image
 from lofop.capabilities import check_training
 from lofop.core.config import Config
-from lofop.core.exceptions import LofopError, ModelError
+from lofop.core.device import resolve_device
+from lofop.core.exceptions import DataError, LofopError, ModelError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import Dataset
 from lofop.data.visualize import tile_images
@@ -226,20 +227,38 @@ def _resolve_model_spec(model: str | Path | Config | dict) -> Config:
 
 def _source_image(source: ImageSource) -> Image.Image:
     """The original-resolution RGB image behind one predict input."""
+    from lofop.data.pixels import array_to_image, to_rgb
+
     if isinstance(source, torch.Tensor):
         return tensor_to_image(source).convert("RGB")
     if isinstance(source, Image.Image):
-        return source.convert("RGB")
-    if getattr(source, "ndim", None) in (2, 3):  # HWC uint8 array (e.g. a video frame)
-        return Image.fromarray(source).convert("RGB")
+        return to_rgb(source)
+    if getattr(source, "ndim", None) in (2, 3):  # an HWC array (e.g. a video frame)
+        return array_to_image(source)
     from lofop.data.orientation import open_image
 
-    return open_image(source)
+    try:
+        return open_image(source)
+    except OSError as exc:
+        raise DataError(f"Cannot load image: {exc}", context={"path": str(source)}) from exc
 
 
 def _read_checkpoint(path: str | Path) -> tuple[dict, dict | None]:
     """``(best weights, LOFOP record or None)`` from a checkpoint file."""
-    payload = torch.load(Path(path), map_location="cpu", weights_only=True)
+    path = Path(path)
+    if not path.is_file():
+        raise ModelError("Checkpoint not found", context={"path": str(path)})
+    # weights_only=True: a checkpoint holds tensors and plain data only, so a
+    # crafted file cannot run code while it is read.
+    try:
+        payload = torch.load(path, map_location="cpu", weights_only=True)
+    except Exception as exc:  # pickle.UnpicklingError, RuntimeError, EOFError, ...
+        raise ModelError(
+            "Cannot read this checkpoint: the file is damaged, is not a PyTorch checkpoint, "
+            "or holds objects other than tensors and plain data",
+            context={"path": str(path), "reason": (str(exc) or type(exc).__name__)
+                     .splitlines()[0][:200]},
+        ) from exc
     record = None
     if isinstance(payload, dict):
         record = payload.get("lofop") or (payload.get("extra") or {}).get("lofop")
@@ -248,6 +267,36 @@ def _read_checkpoint(path: str | Path) -> tuple[dict, dict | None]:
     if isinstance(payload, dict) and "model" in payload:
         return payload["model"], record
     return payload, record
+
+
+def _checked_image_size(value: Any) -> int:
+    """``value`` as an input size: one positive whole number."""
+    try:
+        size = int(value)
+        usable = size == float(value) and size > 0
+    except (TypeError, ValueError):
+        usable = False
+    if not usable:
+        raise ModelError("image_size must be one positive whole number, such as 640 (images "
+                         "are letterboxed to a square)", context={"image_size": value})
+    return size
+
+
+@contextlib.contextmanager
+def _explain_image_size(size: int):
+    """Turn the tensor-shape error of an unusable input size into one that names it.
+
+    Which sizes work depends on the architecture: multiples of 32 always do,
+    others only in some families, so nothing is refused up front.
+    """
+    try:
+        yield
+    except RuntimeError as exc:
+        if size % 32 == 0 or "size of tensor" not in str(exc):
+            raise
+        near = max(32, round(size / 32) * 32)
+        raise ModelError(f"This model cannot run at image_size={size}; use a multiple of 32, "
+                         f"such as {near}", context={"reason": str(exc).splitlines()[0]}) from exc
 
 
 def load_checkpoint_state(path: str | Path) -> dict:
@@ -311,6 +360,24 @@ def _hub_name(data: Any) -> str | None:
     if isinstance(data, str) and not Path(data).exists() and data in DATASETS:
         return data
     return None
+
+
+def _refuse_unknown_options(extra: dict[str, Any]) -> None:
+    """Name a misspelled ``train()`` option before any data is loaded."""
+    import difflib
+    import inspect
+
+    from lofop.training import Trainer
+
+    known = set(inspect.signature(Trainer).parameters) - {"model", "train_data", "val_data"}
+    unknown = sorted(set(extra) - known)
+    if not unknown:
+        return
+    known |= {item.name for item in dataclasses.fields(TrainConfig)} | set(TrainConfig.ALIASES)
+    close = [name for key in unknown for name in difflib.get_close_matches(key, known, n=1)]
+    hint = f"; did you mean {', '.join(close)}?" if close else ""
+    raise LofopError(f"Unknown train() option(s): {', '.join(unknown)}{hint}",
+                     context={"options": sorted(known - {"extra"})})
 
 
 def _data_spec(data: Any, splits: tuple[str, ...] = ("train", "val")) -> Config:
@@ -535,7 +602,7 @@ class Detector(LOFOP):
         pretrained: bool = False,
     ) -> None:
         model = _hub_weights(model, pretrained=pretrained, checkpoint=checkpoint)
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         self.dtype = torch.float32
         self.trainer = None  # the Trainer of the latest train() call
         self._training = False
@@ -559,7 +626,7 @@ class Detector(LOFOP):
             self.name = str(record.get("model_name") or self.name)
             model = record["config"]
             num_classes = None  # the stored config already fixes the head
-        self.image_size = int(
+        self.image_size = _checked_image_size(
             image_size or (record or {}).get("image_size") or _DEFAULT_IMAGE_SIZE
         )
         self.model_config: dict | None = None
@@ -642,7 +709,8 @@ class Detector(LOFOP):
         )
         batch = tensor.unsqueeze(0).to(self.device, dtype=self.dtype)
         prepared = time.perf_counter()
-        raw = _as_float32(self.model.predict(batch)[0])
+        with _explain_image_size(self.image_size):
+            raw = _as_float32(self.model.predict(batch)[0])
         if self.device.type == "cuda":
             torch.cuda.synchronize(self.device)
         inferred = time.perf_counter()
@@ -685,12 +753,13 @@ class Detector(LOFOP):
 
     # -- training / evaluation ----------------------------------------------
 
-    def train(self, config: TrainConfig | None = None, /, **kwargs: Any):
+    def train(self, config: TrainConfig | Any = None, /, **kwargs: Any):
         """Train this detector; the trained (EMA) weights replace the current ones.
 
         Pass a :class:`TrainConfig`, flat keyword arguments, or both (the
         keywords win)::
 
+            det.train("coco128", epochs=100)              # the data first, or as data=
             det.train(data="data.yaml", epochs=100, imgsz=640)
             det.train(TrainConfig(data=dataset, epochs=50), lr=0.02)
 
@@ -714,6 +783,10 @@ class Detector(LOFOP):
             The final :class:`~lofop.training.DetectionMetrics`, or ``None``
             when no validation data was provided.
         """
+        if config is not None and not isinstance(config, TrainConfig):
+            if kwargs.get("data") is not None:
+                raise LofopError("train() got its data twice: as the first argument and as data=")
+            kwargs["data"], config = config, None
         check_training("LOFOP", kwargs, kwargs.get("device", getattr(config, "device", None)))
         kwargs.pop("devices", None)  # one: the Trainer's only way outside torchrun
         _refuse_fused_training(self.model)
@@ -735,6 +808,7 @@ class Detector(LOFOP):
             )
             self.float()
         cfg = TrainConfig.from_kwargs(config, **kwargs)
+        _refuse_unknown_options(cfg.extra)
         train_data, val_data = cfg.train_data, cfg.val_data
         data_format, train_source, val_source = cfg.data_format, cfg.train_source, cfg.val_source
         image_root, strong_augment = cfg.image_root, cfg.strong_augment
@@ -767,7 +841,7 @@ class Detector(LOFOP):
             if val_source:
                 val_data = load_dataset(data_format, val_source, **roots(val_root))
         if image_size:
-            self.image_size = int(image_size)
+            self.image_size = _checked_image_size(image_size)
         recipe = None
         dataset_options: dict[str, Any] = {}
         if cfg.recipe:
@@ -808,7 +882,8 @@ class Detector(LOFOP):
 
             drop_path = attach_drop_path(self.model, recipe.drop_path)
         try:
-            metrics = trainer.fit()
+            with _explain_image_size(self.image_size):
+                metrics = trainer.fit()
         finally:
             if drop_path is not None:
                 drop_path.remove()
@@ -870,8 +945,8 @@ class Detector(LOFOP):
                 context={"dataset_classes": len(names), "model_classes": head_classes},
             )
         placeholders = [f"class_{i}" for i in range(head_classes)]
-        if self.class_names == placeholders and len(names) == head_classes:
-            self.class_names = names
+        if self.class_names == placeholders:
+            self.class_names = names + placeholders[len(names):]
 
     def _checkpoint_record(self) -> dict[str, Any]:
         """What a checkpoint needs to rebuild this detector by itself."""
@@ -937,8 +1012,7 @@ class Detector(LOFOP):
             image_root: Directory the annotation's image paths are relative to.
             batch_size: Images in the batch (capped at the dataset size).
             strong_augment: Preview the strong recipe (mosaic + color jitter)
-                instead of the default flip-only one. Like :meth:`train`,
-                segmentation and pose models support only the default recipe.
+                instead of the default flip-only one.
             output_path: Where the grid image is written; parent directories
                 are created and an existing file at this path is replaced.
             data: Instead of ``data_format`` + ``source``: a dataset-hub name
@@ -1080,7 +1154,7 @@ class Detector(LOFOP):
         # mAP needs the low-confidence tail; see EVAL_SCORE_THRESHOLD.
         threshold = (evaluation_threshold(self.model, floor) if conf is None
                      else _score_threshold(self.model, float(conf)))
-        with torch.inference_mode(), threshold:
+        with torch.inference_mode(), threshold, _explain_image_size(self.image_size):
             for images, batch_targets in loader:
                 results = self.model.predict(images.to(self.device, dtype=self.dtype))
                 for result, target in zip(results, batch_targets):
@@ -1162,11 +1236,12 @@ class Detector(LOFOP):
         # at; half=True asks the exporter for FP16 where the format has it.
         model = self.model.cpu().float()
         try:
-            return exporter.export(
-                model, target, cfg,
-                class_names=list(self.class_names), image_size=cfg.image_size,
-                version=__version__, lofop_version=__version__,
-            )
+            with _explain_image_size(int(cfg.image_size)):
+                return exporter.export(
+                    model, target, cfg,
+                    class_names=list(self.class_names), image_size=cfg.image_size,
+                    version=__version__, lofop_version=__version__,
+                )
         finally:
             if mode is not None:
                 self.model.nms_mode = mode
@@ -1188,14 +1263,7 @@ class Detector(LOFOP):
 
             model = LOFOP("lofop-s").to("cuda").half()
         """
-        target = torch.device(device)
-        if target.type == "cuda" and not torch.cuda.is_available():
-            raise LofopError(
-                "CUDA is not available: PyTorch was built without CUDA support or "
-                "no NVIDIA GPU is visible",
-                context={"device": str(device), "torch": torch.__version__},
-            )
-        self.device = target
+        self.device = resolve_device(device)
         self.model.to(self.device)
         return self
 

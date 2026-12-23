@@ -41,9 +41,11 @@ from pathlib import Path
 from typing import Any
 
 from lofop.core.exceptions import LofopError
-from lofop.core.logging import configure_logging
+from lofop.core.logging import configure_logging, get_logger
 from lofop.data import compute_stats, convert_dataset, load_dataset, validate_dataset
 from lofop.version import __version__
+
+logger = get_logger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -184,10 +186,12 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate = commands.add_parser("evaluate", help="evaluate a detector on a dataset")
     evaluate.add_argument("--config", default=None, help="model config YAML or variant name")
     evaluate.add_argument("--model", default=None,
-                          help="an RT-DETR / RF-DETR name (rtdetr-l, rfdetr-small, ...)")
+                          help="variant name (lofop-s, rtdetr-l, rfdetr-small, ...) or "
+                               ".pt checkpoint")
     evaluate.add_argument("--weights", default=None, help="fine-tuned weights for --model")
     evaluate.add_argument("--checkpoint", default=None, help="weights (best.pt/last.pt) to load")
-    evaluate.add_argument("--num-classes", type=int, default=80, help="number of object classes")
+    evaluate.add_argument("--num-classes", type=int, default=None,
+                          help="number of object classes (default: the model's, else 80)")
     evaluate.add_argument("--data", default=None,
                           help="dataset-hub name (coco128, coco, voc, objects365) or data YAML")
     evaluate.add_argument("--split", default="val", help="split of --data to evaluate on")
@@ -195,7 +199,8 @@ def build_parser() -> argparse.ArgumentParser:
                           help="dataset format name (with --source)")
     evaluate.add_argument("--source", default=None, help="dataset file or directory")
     evaluate.add_argument("--image-root", default=None, help="image directory (COCO sources)")
-    evaluate.add_argument("--size", type=int, default=640, help="evaluation resolution")
+    evaluate.add_argument("--size", type=int, default=None,
+                          help="evaluation resolution (default: the model's, else 640)")
     evaluate.add_argument("--batch-size", type=int, default=8, help="evaluation batch size")
     evaluate.add_argument("--workers", type=int, default=None,
                           help="image-loading processes (default: chosen by the dataset size)")
@@ -325,68 +330,30 @@ def _cmd_train(args: argparse.Namespace) -> int:
         return _cmd_train_detr(args)
     if not args.config:
         raise LofopError("lofop train needs --config, or --model with --data")
-    import lofop.models  # noqa: F401  (registers model components)
+    from lofop import Detector
     from lofop.core.config import Config
-    from lofop.registries import HUB
-    from lofop.training import DetectionTorchDataset, Trainer
 
+    # The SDK's own train(), so a config takes every option the SDK takes
+    # (recipe, recipe_options, ...) and the checkpoints are the same.
     cfg = Config.load(args.config)
-    model = HUB.build(cfg.model)
-    data = cfg.data
-    if isinstance(data, str) or "dataset" in data:  # ``data: coco128`` / ``dataset: coco``
-        from lofop.data import expand_data
-
-        data = Config(expand_data(data if isinstance(data, str) else data.to_dict()))
-    image_size = data.get("image_size", 640)
-
-    def load_kwargs(split: str) -> dict:
-        root = data.get(f"{split}_image_root") or data.get("image_root")
-        return {"image_root": root} if root else {}
-
-    train_ds = DetectionTorchDataset(
-        load_dataset(data.format, data.train_source, **load_kwargs("train")),
-        image_size=image_size, augment=True,
-        strong_augment=data.get("strong_augment", False),
-        include_masks=hasattr(model, "mask_head"),
-        include_keypoints=hasattr(model, "keypoint_head"),
-    )
-    val_ds = None
-    if "val_source" in data:
-        val_ds = DetectionTorchDataset(
-            load_dataset(data.format, data.val_source, **load_kwargs("val")),
-            image_size=image_size, evaluation_masks=hasattr(model, "mask_head"),
-        )
-    record = {
-        "format": 1,
-        "config": {"model": cfg.model.to_dict()},
-        "image_size": image_size,
-        "class_names": _class_names(train_ds),
-    }
-    training = cfg.get("training", Config()).to_dict()
-    training.setdefault("checkpoint_extra", {"lofop": record})
-    trainer = Trainer(model, train_ds, val_ds, **training)
+    if "data" not in cfg:
+        raise LofopError("The training config has no data: section",
+                         context={"config": str(args.config)})
+    options = cfg.get("training", Config()).to_dict()
+    options.setdefault("device", None)  # the Trainer picks: under torchrun, each process's GPU
     if args.resume:
-        trainer.resume()
-    metrics = trainer.fit()
+        options["resume"] = True
+    metrics = Detector(args.config, device="cpu").train(cfg.data, **options)
     if metrics is not None:
         print(f"final: mAP50 {metrics.map50:.4f}, mAP50-95 {metrics.map50_95:.4f}")
     return 0
 
 
-def _class_names(torch_ds) -> list[str]:
-    """Class names in training label order, so checkpoints reopen by name."""
-    dataset = torch_ds.dataset
-    index_of = torch_ds.class_index
-    names = {index_of[c.id]: c.name for c in dataset.categories if c.id in index_of}
-    return [names.get(i, str(i)) for i in range(len(index_of))]
-
-
 def _cmd_benchmark(args: argparse.Namespace) -> int:
-    import torch
-
     import lofop.models  # noqa: F401  (registers model components)
     from lofop.core.config import Config
     from lofop.registries import HUB
+    from lofop.sdk import _load_weights, load_checkpoint_state
     from lofop.utils import benchmark_model, render_table, write_reports
 
     reports = []
@@ -394,9 +361,8 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
         cfg = Config.load(config_path)
         model = HUB.build(cfg.model)
         if args.checkpoint:
-            payload = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-            state = payload.get("ema", {}).get("module", payload.get("model", payload))
-            model.load_state_dict(state)
+            _load_weights(model, load_checkpoint_state(args.checkpoint), fused=False,
+                          source=args.checkpoint)
         reports.append(benchmark_model(model, Path(config_path).stem, image_size=args.size))
     table = render_table(reports)
     print(table)
@@ -411,18 +377,16 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
-    import torch
-
     import lofop.models  # noqa: F401  (registers model components)
     from lofop.core.config import Config
     from lofop.registries import HUB
+    from lofop.sdk import _load_weights, load_checkpoint_state
 
     cfg = Config.load(args.config)
     model = HUB.build(cfg.model)
     if args.checkpoint:
-        payload = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-        state = payload.get("ema", {}).get("module", payload.get("model", payload))
-        model.load_state_dict(state)
+        _load_weights(model, load_checkpoint_state(args.checkpoint), fused=False,
+                      source=args.checkpoint)
 
     from lofop.deploy.exporters import ExportConfig, get_exporter
 
@@ -529,8 +493,16 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         options["workers"] = args.workers
     if args.model:
         from lofop import LOFOP
+        from lofop.zoo import is_adapter_name
 
-        model = LOFOP(args.model, weights=args.weights)
+        weights = args.weights or args.checkpoint
+        if is_adapter_name(args.model):
+            opened = {"weights": weights}
+        else:  # a LOFOP variant, .pt checkpoint or config, which --config takes too
+            opened = {"checkpoint": weights, "num_classes": args.num_classes,
+                      "image_size": args.size}
+            options["batch_size"] = args.batch_size
+        model = LOFOP(args.model, **{k: v for k, v in opened.items() if v is not None})
         metrics = model.evaluate(dataset, split=args.split, verbose=not args.json,
                                  **options)
     elif args.config:
@@ -543,8 +515,8 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         metrics = detector.evaluate(dataset, batch_size=args.batch_size, split=args.split,
                                     **options)
     else:
-        raise LofopError("lofop evaluate needs --config (a LOFOP model) or --model "
-                         "(an RT-DETR / RF-DETR name)")
+        raise LofopError("lofop evaluate needs --model (a variant name, .pt checkpoint or "
+                         "RT-DETR / RF-DETR name) or --config")
     result = {
         "map50": metrics.map50,
         "map50_95": metrics.map50_95,
@@ -669,7 +641,9 @@ def main(argv: list[str] | None = None) -> int:
             "list": _cmd_dataset_list, "download": _cmd_dataset_download,
         }
         return handlers[args.action](args)
-    except LofopError as exc:
+    except (LofopError, OSError, ValueError) as exc:
+        # A wrong path or value; the traceback is there with --log-level DEBUG.
+        logger.debug("Traceback of the error below", exc_info=True)
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
