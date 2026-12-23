@@ -122,8 +122,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Multi-GPU training failed when the evaluation on rank 0 took over 10 minutes.** The other
   processes waited in an NCCL operation, which gives up after that time. They now wait over the
   CPU (gloo), also while rank 0 saves checkpoints.
+- **Exporting a trained model could fail with "ONNX outputs diverge"** although the file was
+  right. A box edge near pixel 0 is the difference of two numbers in the hundreds, so it carries
+  their rounding (about 0.0003 px), and the check compared it with the edge's own tiny size. Boxes
+  and keypoints are now compared at the scale of the image, with a limit of 0.064 px at 640 px;
+  scores as before.
+- **16-bit images were cut off at 255**, so an X-ray, thermal or depth picture became almost pure
+  white in training and prediction. Their full range is now scaled to 8 bits. A picture that uses
+  only a small part of the range (12-bit cameras) gives one warning, because it stays dark.
+- **`.pt` and `.onnx` models accepted different arrays** (RGBA only the first, float and uint16
+  only the second). Both now take gray, gray + alpha, RGB and RGBA arrays of uint8, uint16, bool
+  or float (0-1 or 0-255), with the same pixels (`lofop.data.pixels`). Values without a known
+  scale are refused instead of guessed.
+- **The C++ SDK ignored the NMS settings stored in the model** and always used IoU 0.6 and 300
+  detections. It now reads both, like the Python runtime. `Options::nms_iou` and
+  `Options::max_detections` default to a negative value, "from the model"; your own values still
+  win. `Detector::nms_iou()` and `max_detections()` return what is in effect, and a custom
+  `Engine` can state both.
+- **`lofop train --config` refused options that `train()` takes**, `recipe` among them. It now runs
+  the same code as `LOFOP(...).train(...)`, so `training:` accepts every option.
+- `lofop evaluate --model` failed for native models. It now takes a variant name or a `.pt` file;
+  `--size` and `--num-classes` default to the model's own.
+- **Wrong input ended in a raw Python error.** A missing, damaged or unsafe checkpoint, a broken
+  image, a GPU that is not there, a misspelled training option, an `image_size` that is not one
+  number or that the model cannot run at: each now gives one `LofopError` that says what to do, and
+  the command line prints it as a single line. `model.train("coco128")` works too, with the data
+  first.
+- Training a model with more classes than the dataset kept only placeholder names; the dataset's
+  names are now used for the classes it has.
+- **Converting COCO to YOLO or VOC turned crowd regions into ordinary objects.** Those formats
+  cannot mark them, so they are left out, with a warning.
+- CI did not run on pull requests, because its trigger named a branch that does not exist.
+- `LICENSE` lacked the end of the standard Apache-2.0 text, so GitHub did not recognise it. The
+  terms are unchanged.
+
+### Faster
+- **Mosaic training images load about three times faster**: 36 instead of 12 images per second on
+  one 2.1 GHz Xeon core (COCO photos, 640 px, `recipe="coco"` augmentation), and 32 instead of 11
+  without a recipe. The four images are now joined as 8-bit pixels and converted once at the end.
+  Boxes, masks and keypoints are the same; pixels differ by at most two of 255 brightness levels.
 
 ### Added
+- **Hugging Face models load at a fixed commit** (`lofop.hub_revisions`): RT-DETR, D-FINE,
+  Grounding DINO and TrOCR stay the files LOFOP was tested with, whatever happens to their
+  repositories. `revision="main"` or another commit opens a different version.
 - **`format="torch_export"`** (alias `pt2`): a `.pt2` file written by `torch.export`, for every native
   model, RT-DETR, D-FINE, RF-DETR and `lofop-ocr-*`. It carries the class names, image size, task and
   output format, and is reloaded and compared with the model like the other exports.

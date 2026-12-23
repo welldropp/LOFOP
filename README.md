@@ -601,7 +601,7 @@ lofop benchmark --config lofop/configs/lofop-detect/n.yaml --config lofop/config
 lofop predict  --model lofop-n --checkpoint runs/shapes/checkpoints/best.pt --source image.png
 lofop predict  --model model.onnx --source clip.mp4 --classes person --vid-stride 2 --save
 lofop evaluate --config lofop-n --checkpoint runs/shapes/checkpoints/best.pt --format coco --source val.json
-lofop evaluate --config lofop-n --checkpoint best.pt --data coco128          # a hub dataset
+lofop evaluate --model best.pt --data coco128                                # a hub dataset
 lofop export --config lofop/configs/lofop-detect/n.yaml --checkpoint runs/shapes/checkpoints/best.pt -o model.onnx
 lofop export --config lofop/configs/lofop-detect/n.yaml --format openvino --fp16 -o model.xml   # OpenVINO FP16
 lofop doctor   # environment + backend diagnostics

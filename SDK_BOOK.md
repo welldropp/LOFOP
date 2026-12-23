@@ -314,7 +314,7 @@ det.predict("clip.mp4")                         # a video, frame by frame
 det.predict("rtsp://camera/stream")             # an RTSP / HTTP(S) stream
 det.predict(0)                                  # webcam 0 (also the string "0")
 det.predict(Image.open("a.jpg"))                # PIL
-det.predict(frame)                              # HWC uint8 RGB numpy array
+det.predict(frame)                              # HWC RGB numpy array: uint8, uint16 or float 0-1
 det.predict(torch.rand(3, 640, 640))            # CHW tensor in [0, 1]
 det.predict(torch.rand(8, 3, 640, 640))         # a batch: 8 results
 det.predict(frame_generator())                  # any iterable of the above
@@ -694,6 +694,7 @@ metrics = model.evaluate(data="my_data.yaml", batch_size=8)
 print(metrics.map50_95, metrics.map50)                            # AP^val, AP_50^val
 model.export(format="torch_export")     # or onnx, openvino, litert
 LOFOP("dfine-s", weights="runs/detr/<run>/best")                  # reload the fine-tuned model
+LOFOP("dfine-s", revision="main")                                 # the newest files on the hub
 ```
 
 D-FINE shares RT-DETR's code path (`DFINEModel`): the same
@@ -2783,7 +2784,7 @@ lofop predict  --model lofop-s --source images/ clip.mp4 --conf 0.4 --classes pe
 lofop predict  --model model.onnx --source rtsp://cam/stream --vid-stride 3 --show
 lofop predict  --model best.pt --source 0 --show            # webcam 0; q or Esc quits
 lofop evaluate --config lofop-n --checkpoint best.pt --format coco --source val.json
-lofop evaluate --config lofop-n --checkpoint best.pt --data coco          # hub val split
+lofop evaluate --model best.pt --data coco                                # hub val split
 
 lofop benchmark --config lofop/configs/lofop-detect/n.yaml --results-dir results/
 lofop export    --config lofop/configs/lofop-detect/n.yaml --checkpoint best.pt -o model.onnx

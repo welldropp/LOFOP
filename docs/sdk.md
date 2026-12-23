@@ -94,7 +94,7 @@ for result in det.predict("clip.mp4", stream=True):      # generator, one frame 
 ```
 
 - **Inputs**: file paths (`str`/`Path`), folders, glob patterns, videos and stream URLs
-  (OpenCV), PIL images, HWC uint8 arrays, float CHW / NxCHW tensors in `[0, 1]`, or any
+  (OpenCV), PIL images, HWC arrays (8-bit, 16-bit, or floats in `[0, 1]`), float CHW / NxCHW tensors in `[0, 1]`, or any
   list or iterator of these.
 - **Output**: one `Results` per image (formerly `Detections`, still an alias) with
   parallel lists `boxes` (xyxy floats), `scores` (descending), `labels` (class indices),
