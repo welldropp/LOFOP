@@ -75,7 +75,7 @@ export, `python-opencv` for video, `gcc` for the native C++ ops.
 ## Version bumping
 
 The version is defined in five places that must stay in sync: `lofop/version.py`, `pyproject.toml`,
-`cpp/CMakeLists.txt`, `cpp/include/lofop/lofop.hpp` and `packaging/aur/PKGBUILD`
-(`python scripts/check_version_sync.py` compares them). The changelog, the README, the SDK Book and the manual name it too, which
-`tests/test_version_sync.py` checks. When you tag, put the date in the changelog heading; after the
-PyPI release, run `updpkgsums` for the AUR package (see above).
+`cpp/CMakeLists.txt`, `cpp/include/lofop/lofop.hpp` and `packaging/aur/PKGBUILD` (`python
+scripts/check_version_sync.py` compares them). The changelog, the README, the SDK Book and the
+manual name it too, which `tests/test_version_sync.py` checks. When you tag, put the date in the
+changelog heading; after the PyPI release, run `updpkgsums` for the AUR package (see above).
