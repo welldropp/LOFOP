@@ -26,16 +26,16 @@ Built in:
 format (aliases)          suffix     toolchain
 ========================  =========  ==========================================
 ``onnx``                  .onnx      onnx + onnxruntime (installed by default)
-``tensorrt`` (``engine``) .engine    ``pip install "lofop[tensorrt]"``, NVIDIA GPU
 ``openvino``              .xml       ``pip install "lofop[openvino]"``
 ``litert`` (``tflite``)   .tflite    ``pip install "lofop[litert]"``
-``torchscript``           .torchscript  PyTorch (LibTorch C++ loads the file)
+``torch_export`` (``pt2``) .pt2      PyTorch (``torch.export.load``)
+``torchscript``           .torchscript  PyTorch before 2.16 (LibTorch C++ loads it)
 ========================  =========  ==========================================
 
 Every format records the model's contract -- task, class names, image size,
 preprocessing, LOFOP version -- where the format can hold it: ONNX
-``metadata_props``, OpenVINO ``rt_info``, a TorchScript extra file
-(``lofop.json``), and a ``<name>.lofop.json`` file next to a LiteRT model.
+``metadata_props``, OpenVINO ``rt_info``, an extra file in a ``.pt2`` or
+TorchScript archive (``lofop.json``), and a ``<name>.lofop.json`` file next to a LiteRT model.
 
 This module is torch-free; each exporter imports its toolchain inside
 :meth:`Exporter.export`.
@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, replace
@@ -55,8 +56,9 @@ from lofop.core.exceptions import LofopError, missing_dependency
 from lofop.registries import EXPORTERS
 
 __all__ = [
-    "ExportConfig", "Exporter", "OnnxExporter", "TensorRTExporter", "OpenVinoExporter",
-    "LiteRTExporter", "TorchScriptExporter", "get_exporter", "exporter_for_path",
+    "ExportConfig", "Exporter", "OnnxExporter", "OpenVinoExporter",
+    "LiteRTExporter", "TorchExportExporter", "TorchScriptExporter", "get_exporter",
+    "exporter_for_path",
 ]
 
 
@@ -65,10 +67,10 @@ class ExportConfig:
     """Options for :meth:`lofop.Detector.export`, with IDE-visible defaults.
 
     Attributes:
-        format: Registered exporter name (``onnx``, ``tensorrt``, ...).
+        format: Registered exporter name (``onnx``, ``openvino``, ...).
         half: Export FP16 weights/kernels, where the format supports it.
-        int8: Export INT8 kernels, where the format supports it (TensorRT
-            needs ``calibration_inputs`` in ``extra``).
+        int8: Export INT8 kernels, for plugin formats that support it; no
+            built-in format does.
         dynamic: Symbolic batch/height/width axes, where supported.
         image_size: Input resolution; defaults to the detector's.
         opset: ONNX opset for ONNX-based formats.
@@ -79,8 +81,9 @@ class ExportConfig:
             runtime only thresholds and sorts, marked
             ``output_format: query``. ``False`` requires a dense graph that
             needs NMS. ``None`` (default) exports whichever the model decodes.
-            The NMS-free CNN models have both branches, so either request
-            picks one (``False``: the one-to-many branch, for NMS); a request
+            The CNN models among them have both branches and decode with
+            NMS by default, so either request picks one (``True``: the
+            one-to-one branch, ``False``: the one-to-many branch); a request
             another model cannot meet raises :class:`LofopError` naming the
             models that can.
         extra: Format-specific options passed through to the exporter.
@@ -129,7 +132,8 @@ class Exporter:
                 if all(getattr(EXPORTERS.get(name), f"supports_{o}", False) for o in unsupported)
             })
             raise LofopError(
-                f"The {self.format} exporter does not support {', '.join(unsupported)}",
+                f"The {self.format} exporter does not support {', '.join(unsupported)}"
+                + ("" if capable else "; no registered format does"),
                 context={"format": self.format, "formats_that_do": capable},
             )
 
@@ -156,30 +160,12 @@ class OnnxExporter(Exporter):
         )
 
 
-@EXPORTERS.register(name="tensorrt", aliases=("engine",))
-class TensorRTExporter(Exporter):
-    """Serialized TensorRT engine, built through an ONNX intermediate."""
-
-    format = "tensorrt"
-    suffix = ".engine"
-    supports_half = True
-    supports_int8 = True
-
-    def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
-        from lofop.deploy.tensorrt_export import export_tensorrt
-
-        return export_tensorrt(
-            model, path, image_size=config.image_size or 640,
-            fp16=config.half, int8=config.int8, **config.extra,
-        )
-
-
 @contextlib.contextmanager
 def intermediate_onnx(target: str | Path, keep: bool = False) -> Iterator[Path]:
     """The path for the ONNX file a conversion to ``target`` goes through.
 
     It lives in a scratch folder beside ``target``, removed afterwards, so
-    exporting ``model.xml`` or ``model.engine`` never overwrites or deletes a
+    exporting ``model.xml`` never overwrites or deletes a
     ``model.onnx`` exported before it. ``keep`` leaves it next to ``target``.
     """
     target = Path(target)
@@ -241,6 +227,42 @@ class OpenVinoExporter(Exporter):
         return path
 
 
+@contextlib.contextmanager
+def _litert_operations() -> Iterator[None]:
+    """Keep out of the graph two things LiteRT cannot run; both occur in D-FINE.
+
+    transformers compares feature sizes while the model runs. An exported graph has
+    fixed sizes, and the variable is transformers' documented switch. A top-k of which
+    only the values are used becomes a sort, which the LiteRT runtime lacks; taken
+    through its indices, the same values come from an operation it has.
+    """
+    import torch
+    from torch.overrides import TorchFunctionMode
+
+    class TopKByIndex(TorchFunctionMode):
+        def __torch_function__(self, func: Any, types: Any, args: Any = (),
+                               kwargs: Any = None) -> Any:
+            result = func(*args, **(kwargs or {}))
+            if func not in (torch.topk, torch.Tensor.topk):
+                return result
+            options = dict(zip(("input", "k", "dim"), args), **(kwargs or {}))
+            values = options.get("input", options.get("self"))
+            taken = values.gather(options.get("dim", -1), result.indices)
+            return type(result)((taken, result.indices))
+
+    name = "TRANSFORMERS_DISABLE_TORCH_CHECK"
+    before = os.environ.get(name)
+    os.environ[name] = "1"
+    try:
+        with TopKByIndex():
+            yield
+    finally:
+        if before is None:
+            del os.environ[name]
+        else:
+            os.environ[name] = before
+
+
 @EXPORTERS.register(name="litert", aliases=("tflite",))
 class LiteRTExporter(Exporter):
     """LiteRT (TensorFlow Lite) flatbuffer for Android, iOS and ARM NPUs.
@@ -264,7 +286,8 @@ class LiteRTExporter(Exporter):
         module, full = _contract(model, metadata)
         example = module.example(config.image_size or 640)
         try:
-            converter.convert(module, (example,)).export(str(path))
+            with _litert_operations():
+                converter.convert(module, (example,)).export(str(path))
         except Exception as exc:
             raise LofopError(f"LiteRT conversion failed: {exc}",
                              context={"target": str(path)}) from exc
@@ -273,12 +296,53 @@ class LiteRTExporter(Exporter):
         return path
 
 
+@EXPORTERS.register(name="torch_export", aliases=("pt2",))
+class TorchExportExporter(Exporter):
+    """PyTorch's own export format (``torch.export``), a ``.pt2`` file.
+
+    The successor of TorchScript: ``torch.export.load(path).module()`` runs it, and
+    ExecuTorch and AOTInductor take it as their input. The input size and the batch of
+    one image are fixed. The contract is stored in the archive as the extra file
+    ``lofop.json`` (``torch.export.load(path, extra_files={"lofop.json": ""})``).
+    """
+
+    format = "torch_export"
+    suffix = ".pt2"
+
+    def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        module, full = _contract(model, metadata)
+        size = config.image_size or 640
+        save_torch_export(module, module.example(size), path, full)
+        if config.verify:
+            import torch
+
+            _verify_outputs(module, torch.export.load(str(path)).module(), size, config,
+                            "torch_export")
+        return path
+
+
+def save_torch_export(module: Any, example: Any, path: Path, contract: dict[str, Any]) -> None:
+    """Export ``module`` with ``torch.export`` and save it with ``contract`` inside."""
+    import torch
+
+    try:
+        with torch.no_grad():
+            program = torch.export.export(module, (example,), strict=False)
+        torch.export.save(program, str(path), extra_files={"lofop.json": json.dumps(contract)})
+    except Exception as exc:
+        raise LofopError(f"torch.export failed: {exc}", context={"target": str(path)}) from exc
+
+
 @EXPORTERS.register(name="torchscript")
 class TorchScriptExporter(Exporter):
     """TorchScript module for LibTorch (C++) and PyTorch Mobile.
 
-    Traced at a fixed input size and checked against the eager module; the
-    contract is stored in the archive as the extra file ``lofop.json``
+    Only for PyTorch versions that still have ``torch.jit.trace``; 2.16 removed it,
+    and there the error recommends ``torch_export`` or ``onnx``. Traced at a fixed
+    input size and checked against the eager module; the contract is stored in the
+    archive as the extra file ``lofop.json``
     (``torch::jit::load(path, device, extra_files)`` reads it).
     """
 
@@ -286,34 +350,76 @@ class TorchScriptExporter(Exporter):
     suffix = ".torchscript"
 
     def export(self, model: Any, path: Path, config: ExportConfig, **metadata: Any) -> Path:
-        import torch
-
-        from lofop.deploy.onnx_export import scaled_difference
-
+        require_torchscript()
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         module, full = _contract(model, metadata)
-        example = module.example(config.image_size or 640)
-        try:
-            with torch.no_grad():
-                traced = torch.jit.trace(module, (example,), check_trace=False, strict=False)
-            torch.jit.save(traced, str(path), _extra_files={"lofop.json": json.dumps(full)})
-        except Exception as exc:
-            raise LofopError(f"TorchScript export failed: {exc}",
-                             context={"target": str(path)}) from exc
+        size = config.image_size or 640
+        save_torchscript(module, module.example(size), path, full)
         if config.verify:
-            tolerance = float(config.extra.get("tolerance", module.tolerance))
-            loaded = torch.jit.load(str(path))
-            probe = module.example(config.image_size or 640)
-            with torch.no_grad():
-                expected, actual = module(probe), loaded(probe)
-            expected = expected if isinstance(expected, (tuple, list)) else (expected,)
-            actual = actual if isinstance(actual, (tuple, list)) else (actual,)
-            diff = max(float(scaled_difference(a, b)) for a, b in zip(expected, actual))
-            if diff > tolerance:
-                raise LofopError("TorchScript outputs diverge from eager outputs",
-                                 context={"max_diff": diff, "tolerance": tolerance})
+            import torch
+
+            _verify_outputs(module, torch.jit.load(str(path)), size, config, "TorchScript")
         return path
+
+
+def has_torchscript() -> bool:
+    """Whether this PyTorch can still write TorchScript; 2.16 removed ``torch.jit.trace``."""
+    import torch
+
+    return hasattr(getattr(torch, "jit", None), "trace")
+
+
+def require_torchscript() -> None:
+    """Raise :class:`LofopError` when this PyTorch can no longer write TorchScript."""
+    if not has_torchscript():
+        import torch
+
+        raise LofopError(
+            f"PyTorch {torch.__version__} can no longer write TorchScript: torch.jit.trace was "
+            "removed. Use format='torch_export' (a .pt2 file for PyTorch) or format='onnx' "
+            "(every other runtime)")
+
+
+def save_torchscript(module: Any, example: Any, path: Path, contract: dict[str, Any]) -> None:
+    """Trace ``module`` and save it as TorchScript with ``contract`` inside."""
+    import torch
+
+    require_torchscript()
+    try:
+        with torch.no_grad():
+            traced = torch.jit.trace(module, (example,), check_trace=False, strict=False)
+        torch.jit.save(traced, str(path), _extra_files={"lofop.json": json.dumps(contract)})
+    except Exception as exc:
+        raise LofopError(f"TorchScript export failed: {exc}",
+                         context={"target": str(path)}) from exc
+
+
+def _verify_outputs(module: Any, loaded: Any, image_size: int, config: ExportConfig,
+                    label: str) -> None:
+    """Compare a reloaded export with the PyTorch module it came from, on a new input."""
+    import torch
+
+    tolerance = float(config.extra.get("tolerance", module.tolerance))
+    probe = module.example(image_size)
+    with torch.no_grad():
+        expected, actual = module(probe), loaded(probe)
+    expected = expected if isinstance(expected, (tuple, list)) else (expected,)
+    actual = actual if isinstance(actual, (tuple, list)) else (actual,)
+    diff = module.difference(expected, actual, probe)
+    if diff > tolerance:
+        raise LofopError(f"{label} outputs diverge from eager outputs",
+                         context={"max_diff": diff, "tolerance": tolerance})
+
+
+# TensorRT names and engine suffixes: offered up to 1.3.2, refused with the
+# reason since. A plugin that registers one of them takes precedence.
+_TENSORRT = frozenset({"tensorrt", "engine", "plan", "trt"})
+TENSORRT_REMOVED = (
+    "LOFOP no longer supports TensorRT: it is under NVIDIA's proprietary licence, and every "
+    "format LOFOP offers is open source. On NVIDIA GPUs, export to ONNX and run it with ONNX "
+    "Runtime: LOFOP('model.onnx', device='cuda')"
+)
 
 
 def get_exporter(name: str) -> Exporter:
@@ -323,6 +429,8 @@ def get_exporter(name: str) -> Exporter:
         LofopError: For an unknown format, listing the registered ones.
     """
     key = name.lower()
+    if key not in EXPORTERS and key in _TENSORRT:
+        raise LofopError(TENSORRT_REMOVED, context={"known": sorted(EXPORTERS)})
     if key not in EXPORTERS:
         raise LofopError(f"Unknown export format {name!r}", context={"known": sorted(EXPORTERS)})
     return EXPORTERS.get(key)()
@@ -363,7 +471,11 @@ def prepare_export(
         if value is not None:
             setattr(cfg, name, bool(value))
     fmt = format or (config.format if config is not None else None)
-    fmt = fmt or (exporter_for_path(path) if path is not None else None) or "onnx"
+    if not fmt and path is not None:
+        suffix = Path(path).suffix.lower().lstrip(".")
+        # An engine path must not fall back to ONNX under a name it is not.
+        fmt = exporter_for_path(path) or (suffix if suffix in _TENSORRT else None)
+    fmt = fmt or "onnx"
     exporter = get_exporter(fmt)
     cfg.format = exporter.format
     cfg.image_size = cfg.image_size or default_image_size

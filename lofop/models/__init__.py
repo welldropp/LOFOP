@@ -42,6 +42,7 @@ from lofop.models.losses import (
     dfl_loss,
     giou_loss,
     pairwise_iou,
+    quality_focal_loss,
     sigmoid_focal_loss,
 )
 from lofop.models.matcher import PivotMatcher
@@ -106,6 +107,7 @@ __all__ = [
     "OneToOneAssigner",
     "PivotMatcher",
     "sigmoid_focal_loss",
+    "quality_focal_loss",
     "giou_loss",
     "ciou_loss",
     "dfl_loss",

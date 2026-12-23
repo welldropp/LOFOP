@@ -34,7 +34,7 @@
 namespace lofop {
 
 // Version of the SDK, kept in step with the Python package.
-constexpr const char* kVersion = "1.3.2";
+constexpr const char* kVersion = "1.4.0";
 
 // Thrown for every failure this SDK reports: missing files, unreadable
 // images, malformed models, inference errors.
@@ -99,8 +99,12 @@ enum class Decoding { Auto = 0, Nms = 1, NmsFree = 2 };
 // runtimes agree without either side restating them.
 struct Options {
     float score_threshold = 0.25f;
-    float nms_iou = 0.6f;
-    int max_detections = 300;
+    // IoU threshold for NMS. Negative means "from the model": its
+    // lofop.nms_iou metadata, else 0.6.
+    float nms_iou = -1.0f;
+    // Most detections per image, 0 for no limit. Negative means "from the
+    // model": its lofop.max_detections metadata, else 300.
+    int max_detections = -1;
     // Model input side length. 0 means "from the model": the graph's fixed
     // input shape, else its lofop.image_size metadata, else 640.
     int image_size = 0;
@@ -127,7 +131,7 @@ struct DenseOutput {
 };
 
 // Graph execution, abstracted so the backend is a choice rather than a
-// dependency: ONNX Runtime today, TensorRT or OpenVINO by implementing this
+// dependency: ONNX Runtime today, OpenVINO or another by implementing this
 // interface, and a deterministic stub in the test suite.
 class Engine {
 public:
@@ -151,6 +155,11 @@ public:
     // reads the lofop.class_names metadata the Python exporter stores; empty
     // when the model has none (labels are then named "class_<index>").
     virtual std::vector<std::string> class_names() const { return {}; }
+
+    // The NMS settings the model was exported with (lofop.nms_iou and
+    // lofop.max_detections metadata); negative when it states none.
+    virtual float nms_iou() const { return -1.0f; }
+    virtual int max_detections() const { return -1; }
 };
 
 // Readers for the JSON-encoded values in a graph's lofop.* metadata.
@@ -158,6 +167,8 @@ public:
 std::vector<std::string> parse_json_string_list(const std::string& json);
 // A positive JSON integer, e.g. 640; 0 when it is anything else.
 int parse_json_positive_int(const std::string& json);
+// A JSON number in [0, 1], e.g. 0.6; -1 when it is anything else.
+float parse_json_fraction(const std::string& json);
 // A JSON string, e.g. "xyxy" (with the quotes); empty when it is anything else.
 std::string parse_json_string(const std::string& json);
 // The string value of `key` in a JSON object; empty when absent or not a string.
@@ -214,6 +225,9 @@ public:
     std::string backend() const { return engine_->backend(); }
     // True when predict() skips NMS: Options::decoding, or the model's metadata.
     bool nms_free() const;
+    // The NMS settings in effect: Options, else the model's, else 0.6 and 300.
+    float nms_iou() const;
+    int max_detections() const;
     const Options& options() const { return options_; }
     Options& options() { return options_; }
 

@@ -1,7 +1,7 @@
 """StencilHead: prototype-based instance segmentation branch.
 
-LOFOP's original mask design: a small tower on the finest pyramid level (P3)
-produces a shared bank of prototype masks at stride 4, and a per-location
+LOFOP's mask branch follows the prototype idea of YOLACT: a small tower on the finest
+pyramid level (P3) produces a shared bank of prototype masks at stride 4, and a per-location
 coefficient tower on every pyramid level predicts how to linearly combine
 them. A detection's mask is ``sigmoid(coefficients . prototypes)`` cropped to
 its box -- one prototype bank per image, so mask cost grows with detections,
@@ -15,9 +15,10 @@ v2.1 options (off by default; existing checkpoints load unchanged):
 batch-norm on the coefficient tower, which runs on every level);
 ``light=True`` makes the coefficient tower depthwise-separable; and
 ``one_to_one=True`` adds a second coefficient tower for the one-to-one branch
-of an NMS-free :class:`~lofop.models.ApexHead`, so an NMS-free ``lofop-seg``
-reads each kept location's mask coefficients from a tower trained on the
-same one-location-per-object assignment.
+of an NMS-free :class:`~lofop.models.ApexHead`, so a ``lofop-seg`` decoding
+NMS-free (``nms_mode="one_to_one"``) reads each kept location's mask
+coefficients from a tower trained on the same one-location-per-object
+assignment.
 """
 
 from __future__ import annotations

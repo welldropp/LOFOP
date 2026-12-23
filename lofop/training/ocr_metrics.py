@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from lofop.core.logging import get_logger
-from lofop.training.evaluator import DetectionMetrics, evaluate_detections
+from lofop.training.evaluator import DetectionMetrics, _crowd_share, evaluate_detections
 
 if TYPE_CHECKING:  # pragma: no cover
     from lofop.data import Dataset
@@ -76,7 +76,8 @@ def ocr_samples(dataset: Dataset) -> list[tuple[Any, list[list[float]], list[Any
         boxes, polygons, texts = [], [], []
         for annotation in sample.annotations:
             text = annotation.attributes.get("text")
-            if not isinstance(text, str) or not text or text == IGNORE_TEXT:
+            if annotation.is_crowd or not isinstance(text, str) or not text or (
+                    text == IGNORE_TEXT):
                 continue
             x1, y1, x2, y2 = (float(v) for v in annotation.bbox)
             if x2 - x1 < 1 or y2 - y1 < 1:
@@ -129,7 +130,7 @@ def evaluate_ocr(model: Any, dataset: Dataset, *, text_score: float = 0.5, iou: 
     read_correct = read_total = 0
     edits = characters = 0
     e2e_correct = e2e_predicted = e2e_true = 0
-    for path, boxes, polygons, texts in ocr_samples(dataset):
+    for sample, (path, boxes, polygons, texts) in zip(dataset.samples, ocr_samples(dataset)):
         image = as_array(str(path))
         found = model.read(image, 0.0)
         predictions.append({
@@ -137,8 +138,12 @@ def evaluate_ocr(model: Any, dataset: Dataset, *, text_score: float = 0.5, iou: 
             "scores": torch.tensor(found["scores"], dtype=torch.float32),
             "labels": torch.zeros(len(found["boxes"]), dtype=torch.long),
         })
+        crowds = torch.tensor([a.bbox for a in sample.annotations if a.is_crowd],
+                              dtype=torch.float32).reshape(-1, 4)
         targets.append({"boxes": torch.tensor(boxes, dtype=torch.float32).reshape(-1, 4),
-                        "labels": torch.zeros(len(boxes), dtype=torch.long)})
+                        "labels": torch.zeros(len(boxes), dtype=torch.long),
+                        "crowd_boxes": crowds,
+                        "crowd_labels": torch.zeros(len(crowds), dtype=torch.long)})
         if texts:
             crops = [line_crop(image, box, polygon) for box, polygon in zip(boxes, polygons)]
             read, _ = model.read_crops(crops)
@@ -162,6 +167,9 @@ def evaluate_ocr(model: Any, dataset: Dataset, *, text_score: float = 0.5, iou: 
             used_pred.add(i)
             used_true.add(j)
             e2e_correct += int(found["texts"][i] == texts[j])
+        # As for the boxes: a line read inside a crowd region counts neither way.
+        extra = predictions[-1]["boxes"][[i for i in kept if i not in used_pred]]
+        e2e_predicted -= sum(share >= iou for share in _crowd_share(extra, crowds))
     detection = evaluate_detections(predictions, targets)
     precision = e2e_correct / e2e_predicted if e2e_predicted else 0.0
     recall = e2e_correct / e2e_true if e2e_true else 0.0

@@ -2,14 +2,16 @@
 // metadata_props (lofop.class_names, lofop.image_size, ...).
 //
 // The exporter writes them with Python's json.dumps, so this only needs the
-// small subset that produces: a list of strings, and an integer. Pulling in a
-// JSON library for that would add a dependency to every SDK build; these two
-// readers are self-contained and compiled with or without ONNX Runtime, which
+// small subset that produces: strings, a list of strings, an integer, and a
+// fraction. Pulling in a JSON library for that would add a dependency to every
+// SDK build; these readers are self-contained and compiled with or without ONNX Runtime, which
 // also lets the test suite cover them in every build.
 
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <locale>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -308,6 +310,18 @@ int parse_json_positive_int(const std::string& json) {
         return 0;  // a float, a list, a string... not a side length
     }
     return static_cast<int>(value);
+}
+
+float parse_json_fraction(const std::string& json) {
+    // The classic locale reads "0.6" the same way whatever the host program set.
+    std::istringstream stream(json);
+    stream.imbue(std::locale::classic());
+    double value = 0.0;
+    if (!(stream >> value) || !(value >= 0.0 && value <= 1.0)) {
+        return -1.0f;
+    }
+    stream >> std::ws;
+    return stream.eof() ? static_cast<float>(value) : -1.0f;
 }
 
 }  // namespace lofop

@@ -8,6 +8,7 @@ import pytest
 torch = pytest.importorskip("torch")
 onnxruntime = pytest.importorskip("onnxruntime")
 
+from lofop import Detector  # noqa: E402
 from lofop.core.exceptions import LofopError  # noqa: E402
 from lofop.deploy import DenseExportWrapper, export_onnx, postprocess_dense  # noqa: E402
 from lofop.deploy.onnx_export import scaled_difference  # noqa: E402
@@ -126,6 +127,49 @@ class TestPostprocess:
         )
         assert len(result) <= 300
         assert all(len(box) == 4 for box in result.boxes)
+
+
+def replay_session(monkeypatch, wrapper, change):
+    """Make ONNX Runtime return the torch outputs after ``change(outputs)``."""
+
+    class Session:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, names, feeds):
+            with torch.no_grad():
+                outputs = [out.clone() for out in wrapper(torch.from_numpy(feeds["images"]))]
+            change(dict(zip(wrapper.output_names, outputs)))
+            return [out.numpy() for out in outputs]
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", types.SimpleNamespace(InferenceSession=Session))
+
+
+@pytest.mark.parametrize("variant", ["n", "lofop-pos", "lf-detr-n"])
+def test_verification_accepts_rounding_of_edges_near_zero(monkeypatch, variant):
+    """Audit A36: trained models put box edges near 0 px, computed as the difference of two
+    numbers in the hundreds. Their rounding (3e-4 px) made good exports fail at random."""
+    from lofop.deploy.onnx_export import as_export_module, verify_onnx
+
+    wrapper = as_export_module(Detector(variant, num_classes=3, image_size=640).model)
+    example = torch.rand(1, 3, 640, 640)
+
+    def shift(name, columns, by):
+        def change(outputs):
+            outputs[name][..., columns] += by
+        replay_session(monkeypatch, wrapper, change)
+        return verify_onnx(wrapper, "unused.onnx", example, tolerance=1e-4)
+
+    boxes = slice(0, 4)
+    assert shift("boxes", boxes, 3e-4) < 1e-5
+    with pytest.raises(LofopError, match="diverge"):
+        shift("boxes", boxes, 0.1)  # a tenth of a pixel is no rounding
+    with pytest.raises(LofopError, match="diverge"):
+        shift("scores", slice(None), 3e-4)
+    if variant == "lofop-pos":
+        assert shift("keypoints", slice(0, 2), 3e-4) < 1e-5
+        with pytest.raises(LofopError, match="diverge"):
+            shift("keypoints", slice(2, 3), 3e-4)  # visibility is a probability
 
 
 @pytest.mark.parametrize("attempts, passes", [(1, False), (3, True)])

@@ -2,13 +2,13 @@
 
 ## Supported versions
 
-LOFOP is pre-1.0; security fixes are applied to the latest `0.1.x` release and
-the development branch.
+Security fixes are applied to the latest `1.x` release and the development
+branch.
 
-| Version | Supported |
-|---------|-----------|
-| 0.1.x   | Yes       |
-| < 0.1   | No        |
+| Version                | Supported |
+|------------------------|-----------|
+| latest `1.x` release   | Yes       |
+| older releases         | No        |
 
 ## Reporting a vulnerability
 

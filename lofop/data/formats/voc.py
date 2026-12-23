@@ -20,7 +20,7 @@ from pathlib import Path
 from lofop.core.exceptions import DataError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample
-from lofop.data.formats.base import FORMATS, DatasetAdapter
+from lofop.data.formats.base import FORMATS, DatasetAdapter, objects_only
 
 logger = get_logger(__name__)
 
@@ -97,7 +97,8 @@ class VocAdapter(DatasetAdapter):
         annotations_dir.mkdir(parents=True, exist_ok=True)
         images_dir.mkdir(parents=True, exist_ok=True)
         names = {c.id: c.name for c in dataset.categories}
-        for sample in dataset.samples:
+        objects = objects_only(dataset, "VOC")
+        for number, sample in enumerate(dataset.samples):
             xml_root = ET.Element("annotation")
             ET.SubElement(xml_root, "folder").text = "JPEGImages"
             ET.SubElement(xml_root, "filename").text = Path(sample.image).name
@@ -105,7 +106,7 @@ class VocAdapter(DatasetAdapter):
             ET.SubElement(size, "width").text = str(sample.width)
             ET.SubElement(size, "height").text = str(sample.height)
             ET.SubElement(size, "depth").text = "3"
-            for box in sample.annotations:
+            for box in objects[number]:
                 obj = ET.SubElement(xml_root, "object")
                 ET.SubElement(obj, "name").text = names[box.category_id]
                 ET.SubElement(obj, "difficult").text = str(box.attributes.get("difficult", 0))

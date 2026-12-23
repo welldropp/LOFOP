@@ -1,8 +1,9 @@
 # LOFOP-Detect: Design Document
 
 LOFOP-Detect is the flagship detector of the LOFOP framework. This document records every
-architectural decision with its trade-offs. It is an original design; the sections below explain
-each component on its own terms.
+architectural decision with its trade-offs. It is an independent implementation that combines
+published methods; the sections below explain each component on its own terms, and
+[section 8](#8-published-methods) credits the papers behind them.
 
 ## 1. Design principles
 
@@ -35,8 +36,8 @@ image (B,3,H,W)
        [SPPF + attention on C5, learnable normalized fusion weights]
   -> ApexHead (decoupled, DFL)          per-level: class logits, ltrb distance
      one-to-many + one-to-one branches  distributions, quality logit
-  -> inference: one-to-one branch, decode + top-k, no NMS
-                (nms_mode "greedy": one-to-many branch, decode + C++ batched NMS)
+  -> inference: one-to-many branch, decode + C++ batched NMS (nms_mode "greedy", the default)
+                or one-to-one branch, decode + top-k, no NMS (nms_mode "one_to_one")
      training:  TaskAlignedAssigner (one-to-many) + OneToOneAssigner (one-to-one), losses summed
 ```
 
@@ -51,7 +52,7 @@ architecture: `Detector("n-v1", checkpoint="best.pt", num_classes=N)`. Checkpoin
 LOFOP 1.3 also record their config and class names, and `LOFOP("best.pt")` rebuilds them
 directly. Sections 2.1-2.5 describe the
 v1 components; section 2.6 describes what v2 changes; section 2.7 describes the one-to-one branch
-that makes the CNN detectors NMS-free.
+that lets the CNN detectors run without NMS.
 
 ### 2.1 Backbone: RidgeNet
 
@@ -68,7 +69,7 @@ gives a model family (`n`/`s`/`m`) from one implementation.
 utilization is lower at equal FLOPs; no pretrained weights yet (must train from scratch until
 published checkpoints exist).
 **Performance notes:** channels-last memory format and fused SiLU help on GPU; the 7x7 depthwise
-is the layer to watch in TensorRT profiles.
+is the layer to watch in GPU profiles.
 
 ### 2.2 Neck: DeltaFusion
 
@@ -111,8 +112,9 @@ scenes are the known weakness.
 cost is dominated by NMS, which is exactly the op moved to C++.
 
 This section describes the head's one-to-many branch, which NMS decodes. The `n`/`s`/`m`/`ex`/`mb-*`
-configs, with their segmentation and pose variants, add a one-to-one branch and decode it with
-no NMS (section 2.7); the `-v1` models, and `nms_mode="greedy"`, decode as described here.
+configs, with their segmentation and pose variants, add a one-to-one branch that
+`nms_mode="one_to_one"` decodes with no NMS (section 2.7); by default they decode as described
+here, like the `-v1` models.
 
 ### 2.4 Label assignment: DynamicTopKAssigner
 
@@ -143,13 +145,14 @@ classification target of a positive is `t / max_t * max_IoU` per box instead of 
 
 The v2 configs set `soft_labels: false`: the IoU-quality branch already ties confidence to box
 tightness, and soft targets measured about 0.03 mAP@50:95 lower on the fixed benchmark
-(`benchmarks/quality_benchmark.py`). Assigners live in the `assigner` registry, so a config can
+(`benchmarks/quality_benchmark.py`, with the focal loss of LOFOP 1.3.2). Assigners live in the `assigner` registry, so a config can
 swap them with `assigner: {type: assigner/DynamicTopKAssigner}`.
 
 ### 2.5 Losses
 
 - **Classification:** sigmoid focal loss (gamma=2, alpha=0.25) over all locations -- dense heads
   are extremely class-imbalanced and focal weighting is the standard, well-understood fix.
+  Soft targets (the one-to-one branch, section 2.7) use the Quality Focal Loss instead.
 - **Box:** GIoU loss on positives -- scale-invariant (small boxes are not out-shouted by big
   ones) and supplies gradients even for non-overlapping predictions.
 - **Quality:** BCE against the IoU of the predicted box with its assigned GT on positives, plus a
@@ -267,12 +270,16 @@ become the *one-to-many branch*. Training runs both on the same pyramid features
   the assignment as a bipartite matching, so no location serves two boxes. When every box's
   favourite location is distinct, that is already the optimum and the solver is skipped. The
   positive's class target is its box's IoU (`soft_labels=True`), even though the one-to-many
-  branch trains with hard targets.
+  branch trains with hard targets. These soft targets train with the Quality Focal Loss,
+  `|target - p|^2 * BCE` (`lofop.models.quality_focal_loss`), which is smallest exactly at the
+  target. Up to LOFOP 1.3.2 they used the focal loss, which is not: a target of 0.3 settled at
+  0.12 and one of 0.7 at 0.88.
 
 `compute_losses` sums both: the one-to-many terms keep their names and the one-to-one terms
 appear as `o2o_cls`, `o2o_box`, `o2o_quality` (and `o2o_dfl`), all inside `total`.
 
-Inference and export run **only the one-to-one branch**. Detections are its top-scoring
+With `nms_mode="one_to_one"`, inference and export run **only the one-to-one branch** (the
+default, `"greedy"`, runs only the one-to-many branch, with NMS). Detections are its top-scoring
 locations: per location its best class, scores `>= score_threshold`, sorted stably from the
 highest, at most `max_detections`. There is no NMS and no IoU threshold. The ONNX graph is the
 backbone, neck and one-to-one branch with the decode and that top-k, and its contract says
@@ -323,7 +330,8 @@ lists the parameters the chosen decode uses.
 128px, `n.yaml`, CPU, mAP from 0.05 confidence; duplicates are same-class pairs with IoU > 0.6
 at confidence >= 0.25 over the 32 val images. Each row trains `n` once for 30 epochs (seed 0)
 and scores the one-to-one branch with no NMS. The first row is the shipped design; each other
-row changes what it names.
+row changes what it names. The rows with soft targets were measured with the focal loss of
+LOFOP 1.3.2; the Quality Focal Loss is compared below.
 
 | One-to-one branch | mAP@50 | mAP@50:95 | Duplicates |
 |---|---:|---:|---:|
@@ -341,32 +349,68 @@ row changes what it names.
 Across these runs the one-to-many branch, which none of the changes touch, scored 0.93 to 0.97
 mAP@50, so differences of a point or two are run-to-run noise; the large gaps are not.
 
-The same shipped model decoded other ways:
+**With or without NMS.** Each seed trains one model and scores the same weights through both
+branches (`python benchmarks/quality_benchmark.py --seeds 0 1 2 --jobs 3`), mean and standard
+deviation over 3 seeds:
 
-| Decode | mAP@50 | mAP@50:95 | Best F1 |
-|---|---:|---:|---:|
-| one-to-one branch, no NMS (`nms_mode="one_to_one"`, the default) | 0.865 | 0.675 | 0.810 |
-| one-to-one branch + greedy NMS | 0.931 | 0.695 | 0.868 |
-| one-to-many branch + greedy NMS (`nms_mode="greedy"`) | 0.959 | 0.726 | 0.902 |
+| | one-to-one branch, no NMS (`nms_mode="one_to_one"`) | one-to-many branch + NMS (`nms_mode="greedy"`, the default) |
+|---|---:|---:|
+| mAP@50 | 0.841 ± 0.019 | 0.926 ± 0.017 |
+| mAP@50:95 | 0.665 ± 0.018 | 0.707 ± 0.007 |
+| best F1 | 0.782 ± 0.027 | 0.902 ± 0.019 |
+| recall at confidence 0.25 | 0.860 ± 0.017 | 0.957 ± 0.025 |
+| precision at confidence 0.25 | 0.564 ± 0.023 | 0.500 ± 0.011 |
+| false positives per image at confidence 0.25 | 1.44 ± 0.16 | 2.06 ± 0.05 |
 
-**Reading the numbers honestly.** On this short protocol the NMS-free branch is 9 points of
-mAP@50 and 5 points of mAP@50:95 behind the one-to-many branch with NMS, and it still emits
-about 0.8 duplicate pairs per image at confidence 0.25. The second branch does not hurt the
-one-to-many branch: 0.959 / 0.726, against 0.968 / 0.714 for the single-branch head in an
-earlier run of the protocol. One positive per object is a slow teacher: three times the epochs cut the
+NMS wins both mAPs on every seed. It does not cost speed here: removing the duplicates among
+1,000 candidate boxes takes about 1 ms on one CPU thread, and `lofop-n` itself about 150 ms at
+640 px.
+
+More data narrows the gap. The same three seeds with 512 training images
+(`--train-images 512`), scored on the same 32 images and on 256 others:
+
+| 512 training images | mAP@50, no NMS | mAP@50, greedy | mAP@50:95, no NMS | mAP@50:95, greedy |
+|---|---:|---:|---:|---:|
+| 32 validation images | 0.938 ± 0.013 | 0.980 ± 0.001 | 0.800 ± 0.012 | 0.823 ± 0.003 |
+| 256 validation images | 0.977 ± 0.002 | 0.991 ± 0.002 | 0.857 ± 0.004 | 0.872 ± 0.006 |
+
+NMS still wins on every seed, by 1.5 points on the larger validation set.
+
+**The class loss of the soft targets**, same protocol, mean and standard deviation over 6
+seeds. F1 is at confidence 0.25.
+
+| Loss | mAP@50, no NMS | mAP@50:95, no NMS | F1, no NMS | mAP@50, greedy | mAP@50:95, greedy |
+|---|---:|---:|---:|---:|---:|
+| focal (LOFOP 1.3.2) | 0.856 ± 0.021 | 0.666 ± 0.019 | 0.714 ± 0.024 | 0.935 ± 0.031 | 0.713 ± 0.021 |
+| Quality Focal Loss (now) | 0.848 ± 0.018 | 0.665 ± 0.014 | 0.676 ± 0.027 | 0.916 ± 0.016 | 0.701 ± 0.014 |
+
+The mAP differences are within the noise: the correct loss does not raise mAP on this small
+benchmark. F1 at the fixed 0.25 confidence is lower on every seed, because the scores mean
+something else now (a target of 0.3 is learned as 0.3, no longer as 0.12); choose the
+confidence threshold again for a newly trained model.
+
+**Reading the numbers honestly.** On this short protocol the NMS-free branch is 7 points of
+mAP@50 and 4 points of mAP@50:95 behind the one-to-many branch with NMS (6 seeds), and in the
+single run of the first table it still emits about 0.8 duplicate pairs per image at confidence
+0.25. The second branch does not hurt the one-to-many branch: 0.959 / 0.726 in that run,
+against 0.968 / 0.714 for the single-branch head in an earlier run of the protocol. One
+positive per object is a slow teacher: three times the epochs cut the
 duplicates from 43 to 14, while mAP@50 did not rise because 128 training images overfit by then
 (the one-to-many branch fell to 0.931 as well). Published results for consistent dual assignment
 train for hundreds of epochs on COCO-scale data, where the one-to-one branch closes most of the
-gap; LOFOP has not run that experiment yet, so no COCO claim is made here. For a short run or a
-small dataset, decode with `nms_mode="greedy"`.
+gap; LOFOP has not run that experiment yet, so no COCO claim is made here. These measurements are
+why `nms_mode="greedy"` is the default.
 
-**Fallback:** the one-to-many branch is still trained, so NMS stays one setting away:
-`nms_mode="greedy"` (or `"soft"`, `"free"`) on the model or `LOFOP(..., nms_mode=...)`
-decodes it with NMS, and `export(..., nms_free=False)` writes the dense graph with the NMS
+**Choosing the mode:** both branches are always trained, so the other one is a setting away, with
+no retraining: `nms_mode="one_to_one"` (or `"soft"`, `"free"`) on the model or
+`LOFOP(..., nms_mode=...)`. Checkpoints remember it. `export(..., nms_free=True)` writes the
+NMS-free graph of a model in any mode, and `nms_free=False` the dense graph with the NMS
 contract. `nms_mode="one_to_one"` on a head without the branch raises.
 
 **Older weights:** a checkpoint saved before the branch existed (every key present except
 `head.one_to_one.*`) loads with a warning and `nms_mode="greedy"`, decoding exactly as before.
+LOFOP 1.3.2 decoded its detection models with the one-to-one branch and did not record the mode,
+so those checkpoints now decode with NMS; `LOFOP("best.pt", nms_mode="one_to_one")` restores it.
 `ApexHead(nms_free=False)` stays the constructor default, so the `-v1` configs and every head
 built without `nms_free: true` are unchanged.
 
@@ -448,3 +492,28 @@ claims are made -- the protocol is documented so results are reproducible, not a
 Ordered by expected return: a COCO-scale measurement of the NMS-free one-to-one branch against
 the one-to-many branch with NMS (section 2.7), denoising-style auxiliary supervision adapted to dense heads, backbone pretraining, quality-aware
 NMS (Soft-NMS variant in the C++ kernel), INT8-calibration-friendly activation clipping.
+
+## 8. Published methods
+
+What LOFOP adds is the combination, the implementation and the measurements in this document. The
+methods come from these papers:
+
+| Method | Paper | Section |
+|---|---|---|
+| Consistent dual assignment | Wang et al., *YOLOv10: Real-Time End-to-End Object Detection*, NeurIPS 2024 | 2.7 |
+| Task-aligned assignment | Feng et al., *TOOD: Task-aligned One-stage Object Detection*, ICCV 2021 | 2.4, 2.7 |
+| BiFPN weighted fusion | Tan et al., *EfficientDet: Scalable and Efficient Object Detection*, CVPR 2020 | 2.6 |
+| Structural re-parameterisation | Ding et al., *RepVGG: Making VGG-style ConvNets Great Again*, CVPR 2021 | 2.6 |
+| ConvNeXt block, patchify stem | Liu et al., *A ConvNet for the 2020s*, CVPR 2022 | 2.6 |
+| Distribution and Quality Focal Loss | Li et al., *Generalized Focal Loss: Learning Qualified and Distributed Bounding Boxes for Dense Object Detection*, NeurIPS 2020 | 2.6, 2.7 |
+| CIoU loss | Zheng et al., *Distance-IoU Loss: Faster and Better Learning for Bounding Box Regression*, AAAI 2020 | 2.6 |
+
+Other published ideas the native models use: focal loss (Lin et al., 2017) and GIoU (Rezatofighi et
+al., 2019); dynamic top-k assignment as in SimOTA (YOLOX, Ge et al., 2021); Fused-MBConv
+(EfficientNetV2, Tan and Le, 2021); channel-split shuffle units (ShuffleNet V2, Ma et al., 2018);
+inverted residuals with hard-swish (MobileNetV3, Howard et al., 2019); prototype masks (YOLACT, Bolya
+et al., 2019); mosaic augmentation (YOLOv4, Bochkovskiy et al., 2020). LF-DETR builds on set
+prediction (DETR, Carion et al., 2020), contrastive denoising and query selection (DINO, Zhang et al.,
+2023) and attention on the coarsest level only (RT-DETR, Zhao et al., 2024). `lofop-ocr` uses
+Differentiable Binarization (Liao et al., 2020) and CTC (Graves et al., 2006). The tracker's second
+matching pass over low-confidence boxes follows ByteTrack (Zhang et al., 2022).

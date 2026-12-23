@@ -93,7 +93,8 @@ class Detector:
         model: Path to a ``.onnx`` file produced by
             :func:`lofop.deploy.export_onnx`.
         score_threshold: Minimum class score for a candidate to survive.
-        nms_iou: IoU threshold for class-aware NMS.
+        nms_iou: IoU threshold for class-aware NMS (default: the one the
+            export recorded, else 0.6).
         max_detections: Cap on detections returned per image (default: the
             cap the export recorded, else 300).
         class_names: Optional class-index to name mapping. Defaults to the
@@ -117,7 +118,7 @@ class Detector:
         model: str | Path,
         *,
         score_threshold: float = 0.25,
-        nms_iou: float = 0.6,
+        nms_iou: float | None = None,
         max_detections: int | None = None,
         class_names: Sequence[str] | None = None,
         image_size: int | None = None,
@@ -131,7 +132,6 @@ class Detector:
                 "ONNX model not found", context={"path": str(self.model_path)}
             )
         self.score_threshold = float(score_threshold)
-        self.nms_iou = float(nms_iou)
         self.soft_nms = bool(soft_nms)
         self.pad_value = float(pad_value)
 
@@ -143,6 +143,11 @@ class Detector:
         self.max_detections = int(
             max_detections if max_detections is not None
             else stored_cap if isinstance(stored_cap, int) else 300
+        )
+        stored_iou = self.metadata.get("nms_iou")
+        self.nms_iou = float(
+            nms_iou if nms_iou is not None
+            else stored_iou if isinstance(stored_iou, (int, float)) else 0.6
         )
         self.task = str(self.metadata.get("task", "detect"))
         self.output_format = str(self.metadata.get("output_format", "dense"))
@@ -499,15 +504,18 @@ def _linear_taps(source: int, target: int) -> tuple[Any, Any, Any, Any]:
 def to_runtime_image(source: ImageSource) -> Image:
     """A runtime :class:`Image` from a path, PIL image, array, or Image.
 
-    Arrays are HWC (or HW) uint8 RGB, the layout OpenCV frames have after a
-    BGR-to-RGB conversion; float arrays are read as ``[0, 1]``.
+    Arrays are HWC (or HW) RGB, the layout OpenCV frames have after a
+    BGR-to-RGB conversion; :func:`lofop.data.pixels.array_to_uint8` says how
+    each dtype is read.
     """
     if isinstance(source, Image):
         return source
     if isinstance(source, (str, Path)):
         return Image.load(source)
     if hasattr(source, "getbands"):  # PIL image
-        rgb = source.convert("RGB")
+        from lofop.data.pixels import to_rgb
+
+        rgb = to_rgb(source)
         return Image(rgb.width, rgb.height, 3, rgb.tobytes())
     if hasattr(source, "detach"):
         raise LofopError(
@@ -517,15 +525,9 @@ def to_runtime_image(source: ImageSource) -> Image:
     if getattr(source, "ndim", None) in (2, 3):
         import numpy as np
 
-        array = np.asarray(source)
-        if array.dtype != np.uint8:
-            array = (np.clip(array, 0, 1) * 255).round().astype(np.uint8)
-        if array.ndim == 2:
-            array = array[:, :, None]
-        if array.shape[2] not in (1, 3):
-            raise LofopError(
-                "Arrays must be HWC with 1 or 3 channels", context={"shape": list(array.shape)}
-            )
+        from lofop.data.pixels import array_to_uint8
+
+        array = array_to_uint8(source)
         height, width, channels = array.shape
         return Image(width, height, channels, np.ascontiguousarray(array).tobytes())
     raise LofopError("Unsupported image source", context={"type": type(source).__name__})

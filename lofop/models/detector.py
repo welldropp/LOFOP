@@ -2,9 +2,10 @@
 
 Assembles a registered backbone, neck, and head; computes training losses via
 dynamic label assignment; decodes predictions through the native C++
-class-aware NMS -- or, with an NMS-free head (consistent dual assignment, the
-default of the ``lofop-n/s/m/ex`` and ``lofop-mb-n/s`` configs), takes the
-one-to-one branch's top-scoring locations with no NMS at all.
+class-aware NMS -- or, with ``nms_mode="one_to_one"`` on an NMS-free head
+(consistent dual assignment, as the ``lofop-n/s/m/ex`` and ``lofop-mb-n/s``
+configs build), takes the one-to-one branch's top-scoring locations with no
+NMS at all.
 Everything is config-driven -- see lofop/configs/lofop-detect/.
 Design: docs/lofop-detect.md.
 """
@@ -21,7 +22,14 @@ from lofop.core.exceptions import ModelError
 from lofop.models.assigner import DynamicTopKAssigner, OneToOneAssigner
 from lofop.models.blocks import fuse_modules
 from lofop.models.head import ApexHead, HeadOutputs
-from lofop.models.losses import ciou_loss, dfl_loss, giou_loss, sigmoid_focal_loss
+from lofop.models.losses import (
+    ciou_loss,
+    connected_zero,
+    dfl_loss,
+    giou_loss,
+    quality_focal_loss,
+    sigmoid_focal_loss,
+)
 from lofop.ops import nms, soft_nms
 from lofop.registries import MODELS
 
@@ -74,16 +82,15 @@ class LofopDetect(nn.Module):
         nms_iou: IoU threshold for class-aware NMS.
         max_detections: Detections kept per image after NMS.
         nms_mode: Duplicate-removal strategy at inference.
-            ``"one_to_one"`` (the default when the head is NMS-free, i.e.
-            built with ``nms_free=True``) decodes the head's one-to-one
-            branch: each location's best class, the top ``max_detections``
-            scoring at least ``score_threshold``, no suppression at all.
-            The others decode the one-to-many branch (the only branch of a
-            head without ``nms_free``): ``"greedy"`` (the default there) is
-            classic class-aware NMS; ``"soft"`` decays overlapping scores
-            instead of dropping (better in crowds); ``"free"`` keeps only
-            locations that are the local score peak of their 3x3
-            neighborhood on their pyramid level.
+            ``"greedy"`` (the default) is classic class-aware NMS;
+            ``"soft"`` decays overlapping scores instead of dropping (better
+            in crowds); ``"free"`` keeps only locations that are the local
+            score peak of their 3x3 neighborhood on their pyramid level.
+            These three decode the one-to-many branch. ``"one_to_one"``
+            decodes the one-to-one branch of an NMS-free head (built with
+            ``nms_free=True``) instead: each location's best class, the top
+            ``max_detections`` scoring at least ``score_threshold``, no
+            suppression at all.
         soft_nms_sigma: Gaussian decay width for ``nms_mode="soft"``.
         assigner: The label assigner used in training: a built assigner,
             or ``None`` for :class:`~lofop.models.assigner.DynamicTopKAssigner`
@@ -165,9 +172,7 @@ class LofopDetect(nn.Module):
         self.score_threshold = score_threshold
         self.nms_iou = nms_iou
         self.max_detections = max_detections
-        self.nms_mode = nms_mode if nms_mode is not None else (
-            "one_to_one" if head.nms_free else "greedy"
-        )
+        self.nms_mode = nms_mode if nms_mode is not None else "greedy"
         self.soft_nms_sigma = soft_nms_sigma
         self.o2o_weight = float(o2o_weight)
         self._channels_last = False
@@ -329,7 +334,7 @@ class LofopDetect(nn.Module):
         box_loss = self._BOX_LOSSES[self.box_loss]
 
         total_cls = images.new_zeros(())
-        total_box = images.new_zeros(())
+        total_box = connected_zero(box)  # keeps the box output in the graph without objects
         total_dfl = images.new_zeros(())
         total_quality = images.new_zeros(())
         total_pos = 0
@@ -343,6 +348,10 @@ class LofopDetect(nn.Module):
                 gt_boxes, gt_labels,
             )
             alignment = rest[0] if rest else None
+            # A soft class target (the box's IoU, for the one-to-one branch) needs a
+            # loss that is smallest at the target; the focal loss is only for 0 / 1.
+            soft = alignment is not None and getattr(assigner, "soft_labels", True)
+            cls_loss = quality_focal_loss if soft else sigmoid_focal_loss
             positive = assigned >= 0
             aux.append({"positive": positive, "assigned": assigned})
             cls_targets = torch.zeros_like(cls[image_index])
@@ -385,7 +394,7 @@ class LofopDetect(nn.Module):
             neg_modulation = neg_logits.detach().sigmoid() ** 2
             total_quality = total_quality + background_quality * (
                 neg_modulation * neg_bce).sum()
-            total_cls = total_cls + sigmoid_focal_loss(cls[image_index], cls_targets).sum()
+            total_cls = total_cls + cls_loss(cls[image_index], cls_targets).sum()
 
         norm = max(total_pos, 1)
         losses = {

@@ -7,9 +7,10 @@ accuracy rows fill in when an evaluation dataset (or precomputed metrics)
 is supplied, and render as "-" otherwise, so the table never shows numbers
 that were not actually measured.
 
-FLOPs are counted by forward hooks on Conv2d and Linear layers as
-2 * multiply-accumulates; normalization and activation costs are excluded
-(sub-percent for detection models).
+FLOPs are 2 * multiply-accumulates of the convolutions, the linear layers and
+the matrix products (attention), counted by PyTorch's ``FlopCounterMode``;
+normalization and activation costs are excluded (sub-percent for detection
+models).
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from typing import Any
 
 import torch
 from torch import Tensor, nn
+from torch.utils.flop_counter import FlopCounterMode
 
 from lofop.training.evaluator import DetectionMetrics
 
@@ -86,10 +88,10 @@ def count_flops(
     forward: Callable[[Tensor], Any] | None = None,
     device: torch.device | str | None = None,
 ) -> int:
-    """Estimate forward FLOPs (2 x MACs) of conv and linear layers.
+    """Forward FLOPs (2 x MACs) of convolutions, linear layers and matrix products.
 
     Args:
-        model: Module whose ``Conv2d``/``Linear`` layers are counted.
+        model: Module to count, attention included.
         image_size: Square side, or ``(height, width)``, of the dummy input.
         forward: What to run on the dummy batch; defaults to ``model`` itself.
             Pass e.g. ``model.predict`` to include task heads that the plain
@@ -97,31 +99,28 @@ def count_flops(
         device: Where the dummy batch is created; defaults to the device of
             the model's first parameter (CPU for a parameterless model).
     """
-    totals: list[int] = []
-    hooks = []
-
-    def conv_hook(module: nn.Conv2d, _inputs, output) -> None:
-        kernel_ops = module.kernel_size[0] * module.kernel_size[1]
-        macs = output.numel() * kernel_ops * (module.in_channels // module.groups)
-        totals.append(2 * macs)
-
-    def linear_hook(module: nn.Linear, _inputs, output) -> None:
-        totals.append(2 * output.numel() * module.in_features)
-
     height, width = (image_size, image_size) if isinstance(image_size, int) else image_size
     target = torch.device(device) if device is not None else module_device(model)
-    for module in model.modules():
-        if isinstance(module, nn.Conv2d):
-            hooks.append(module.register_forward_hook(conv_hook))
-        elif isinstance(module, nn.Linear):
-            hooks.append(module.register_forward_hook(linear_hook))
+    # A fixed input, so a model whose work depends on what it finds (one mask
+    # per detection) counts the same every time.
+    noise = torch.Generator().manual_seed(0)
+    images = torch.randn(1, 3, height, width, generator=noise).to(target)
+    fast = torch.backends.mha.get_fastpath_enabled()
+    trainable = [p for p in model.parameters() if p.requires_grad]
     try:
-        with torch.inference_mode():
-            (forward or model)(torch.randn(1, 3, height, width, device=target))
+        # The fused kernel of nn.MultiheadAttention hides its products from the
+        # counter, and the counter cannot follow weights that need gradients
+        # into an inference-mode forward.
+        torch.backends.mha.set_fastpath_enabled(False)
+        for parameter in trainable:
+            parameter.requires_grad_(False)
+        with torch.no_grad(), FlopCounterMode(display=False) as counter:
+            (forward or model)(images)
     finally:
-        for hook in hooks:
-            hook.remove()
-    return sum(totals)
+        torch.backends.mha.set_fastpath_enabled(fast)
+        for parameter in trainable:
+            parameter.requires_grad_(True)
+    return int(counter.get_total_flops())
 
 
 def module_device(model: nn.Module) -> torch.device:

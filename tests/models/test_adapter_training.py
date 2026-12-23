@@ -9,7 +9,9 @@ import json
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
+from PIL import Image
 
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
@@ -19,8 +21,10 @@ from test_adapters import FakeRF  # noqa: E402
 from lofop import LOFOP  # noqa: E402
 from lofop.cli import main as cli_main  # noqa: E402
 from lofop.core.exceptions import LofopError  # noqa: E402
+from lofop.data import load_dataset  # noqa: E402
 from lofop.data.synthetic import generate_shapes_dataset  # noqa: E402
 from lofop.models.adapter_training import (  # noqa: E402
+    _RTDETRData,
     match_classes,
     retarget_rtdetr,
     write_rfdetr_dataset,
@@ -55,12 +59,106 @@ def shapes(tmp_path_factory):
     return train, val
 
 
+# -- photos stored sideways ----------------------------------------------------------
+
+# Stored 120 x 60 and tagged "rotate 90 degrees clockwise": viewers show 60 x 120.
+# The red object covers x 0-40, y 0-20 as stored, and x 40-60, y 0-40 as shown.
+STORED = {"size": (120, 60), "bbox": [0, 0, 40, 20]}
+SHOWN = {"size": (60, 120), "bbox": [40, 0, 20, 40]}
+
+
+def sideways_photo(root, labelled):
+    """A COCO dataset of one phone photo, labelled as shown or as stored."""
+    root.mkdir(parents=True, exist_ok=True)
+    image = Image.new("RGB", STORED["size"], (20, 20, 20))
+    image.paste((250, 10, 10), (0, 0, 40, 20))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    image.save(root / "photo.jpg", exif=exif, quality=95)
+    width, height = labelled["size"]
+    (root / "coco.json").write_text(json.dumps({
+        "images": [{"id": 1, "file_name": "photo.jpg", "width": width, "height": height}],
+        "annotations": [{"id": 1, "image_id": 1, "category_id": 1, "iscrowd": 0,
+                         "bbox": labelled["bbox"], "area": 800}],
+        "categories": [{"id": 1, "name": "cat"}]}))
+    return load_dataset("coco", root / "coco.json", image_root=root)
+
+
+def red_box(pixels):
+    """xyxy of the red object in a (3, H, W) image, in fractions of its sides."""
+    rows, columns = torch.where((pixels[0] > 0.6) & (pixels[1] < 0.4))
+    height, width = pixels.shape[1:]
+    return [columns.min().item() / width, rows.min().item() / height,
+            (columns.max().item() + 1) / width, (rows.max().item() + 1) / height]
+
+
+@pytest.mark.parametrize("labelled", [SHOWN, STORED], ids=["as shown", "as stored"])
+@pytest.mark.parametrize("augment", [False, True])
+def test_rtdetr_trains_on_photos_the_right_way_up(tmp_path, monkeypatch, labelled, augment):
+    monkeypatch.setattr("random.random", lambda: 0.0)  # with augment: always mirrored
+    data = _RTDETRData(sideways_photo(tmp_path, labelled), 120, None, None, augment=augment)
+    pixels, target = data[0]
+    cx, cy, w, h = target["boxes"][0].tolist()
+    box = [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2]
+    assert red_box(pixels) == pytest.approx(box, abs=0.03)
+
+
+def test_rtdetr_trains_on_the_picture_it_predicts_on(tmp_path):
+    dataset = sideways_photo(tmp_path, SHOWN)
+    model = rtdetr_adapter()
+    seen = []
+    model.hf_model.register_forward_pre_hook(
+        lambda _, args, kwargs: seen.append(kwargs["pixel_values"]), with_kwargs=True)
+    [result] = model.predict(str(tmp_path / "photo.jpg"))
+    trained, _ = _RTDETRData(dataset, model.image_size, model.mean, model.std, augment=False)[0]
+    assert tuple(result.orig_shape) == (120, 60)
+    assert torch.equal(trained, seen[0][0])
+
+
+@pytest.mark.parametrize("labelled", [SHOWN, STORED], ids=["as shown", "as stored"])
+def test_rfdetr_gets_photos_the_right_way_up(tmp_path, labelled):
+    """rfdetr releases read the rotation tag differently; the file it gets has none."""
+    dataset = sideways_photo(tmp_path / "data", labelled)
+    original = (tmp_path / "data" / "photo.jpg").read_bytes()
+    root = write_rfdetr_dataset(dataset, dataset, tmp_path / "rf")
+    written = json.loads((root / "train" / "_annotations.coco.json").read_text())
+    x, y, w, h = written["annotations"][0]["bbox"]
+    with Image.open(written["images"][0]["file_name"]) as image:
+        assert image.size == labelled["size"] and image.getexif().get(0x0112, 1) == 1
+        pixels = torch.from_numpy(np.asarray(image.convert("RGB")).copy()).permute(2, 0, 1) / 255
+    width, height = labelled["size"]
+    box = [x / width, y / height, (x + w) / width, (y + h) / height]
+    assert red_box(pixels) == pytest.approx(box, abs=0.03)
+    assert (tmp_path / "data" / "photo.jpg").read_bytes() == original
+
+
+def test_rfdetr_reads_plain_images_in_place(shapes, tmp_path):
+    train, val = shapes
+    root = write_rfdetr_dataset(train, val, tmp_path / "rf")
+    written = json.loads((root / "train" / "_annotations.coco.json").read_text())
+    assert [Path(image["file_name"]) for image in written["images"]] == [
+        train.image_path(sample).resolve() for sample in train.samples]
+    assert not (root / "upright").exists()
+
+
 # -- class matching ------------------------------------------------------------------
 
 
 def test_match_classes_is_by_name_and_case_insensitive():
     assert match_classes(["person", "Car", "dog"], ["car", "truck", "PERSON"]) == {0: 2, 1: 0}
     assert match_classes(["a"], ["b"]) == {}
+
+
+def test_match_classes_knows_the_voc_names_of_coco_classes():
+    """The names in the RT-DETR and D-FINE checkpoints against COCO's own."""
+    checkpoint = ["motorbike", "aeroplane", "sofa", "pottedplant", "diningtable", "tvmonitor"]
+    coco = ["airplane", "motorcycle", "potted plant", "couch", "tv", "dining table"]
+    assert match_classes(checkpoint, coco) == {0: 1, 1: 0, 2: 3, 3: 2, 4: 5, 5: 4}
+    assert match_classes(coco, checkpoint) == {0: 1, 1: 0, 2: 3, 3: 2, 4: 5, 5: 4}
+    # An exact name wins, and no dataset class is given twice.
+    assert match_classes(["sofa", "couch"], ["couch"]) == {1: 0}
+    assert match_classes(["sofa", "couch"], ["couch", "sofa"]) == {0: 1, 1: 0}
+    assert match_classes(["", "person"], ["-", "person"]) == {1: 1}
 
 
 def test_retarget_keeps_rows_of_shared_classes():
@@ -78,6 +176,14 @@ def test_retarget_keeps_rows_of_shared_classes():
     assert torch.equal(new_state[embed][2], old_state[embed][3])  # padding row
     box = "model.decoder.bbox_embed.0.layers.2.weight"
     assert torch.equal(new_state[box], old_state[box])  # class-free weights carried
+
+
+def test_retarget_keeps_rows_across_voc_and_coco_names():
+    model = tiny_rtdetr(("cat", "sofa", "tvmonitor"))
+    new, kept = retarget_rtdetr(model, ["tv", "couch"])
+    key = "model.decoder.class_embed.0.weight"
+    assert kept == 2
+    assert torch.equal(new.state_dict()[key], model.state_dict()[key][[2, 1]])
 
 
 # -- RT-DETR training ------------------------------------------------------------------
@@ -104,6 +210,28 @@ def test_rtdetr_train_saves_reloadable_checkpoints(shapes, tmp_path):
     assert reloaded.class_names == ["box", "disc"] and reloaded.image_size == 64
     [result] = reloaded.predict(str(val.image_path(val.samples[0])), conf=0.0)
     assert set(result.names) <= {"box", "disc"}
+
+
+def test_rtdetr_eval_interval(shapes, tmp_path, monkeypatch):
+    """Skipped epochs report no metrics, are never the best, and the last one counts."""
+    from lofop.models import adapter_training
+    from lofop.training import DetectionMetrics
+
+    scores = iter([0.3, 0.2, 0.1])
+    monkeypatch.setattr(adapter_training, "evaluate_adapter", lambda *_, **__:
+                        DetectionMetrics(0.0, next(scores), 0.0, 0.0, {}))
+    train, val = shapes
+    model = rtdetr_adapter()
+    epochs, saved = [], []
+    model.add_callback("train.epoch_end", lambda event: epochs.append(
+        event["metrics"] and event["metrics"]["map50_95"]))
+    model.add_callback("checkpoint.saved", lambda event: saved.append(event["epoch"]))
+    metrics = model.train(train_data=train, val_data=val, epochs=5, eval_interval=2,
+                          batch_size=8, workers=0, device="cpu", output_dir=tmp_path / "run")
+    assert epochs == [None, 0.3, None, 0.2, 0.1] and saved == [1]
+    assert metrics.map50_95 == 0.3
+    with pytest.raises(LofopError, match="eval_interval"):
+        model.train(train_data=train, device="cpu", eval_interval=0)
 
 
 def test_rtdetr_training_reduces_the_loss(shapes, tmp_path):

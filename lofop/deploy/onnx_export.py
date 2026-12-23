@@ -8,7 +8,7 @@ deployment-time decision, so the graph outputs dense ``(boxes, scores)`` and
 LOFOP's native C++ NMS (torch-free, works next to any ONNX runtime).
 
 Export is fixed-resolution by default: pyramid decode points are baked in for
-one input size, which is what edge runtimes (TensorRT, OpenVINO) want anyway.
+one input size, which is what edge runtimes (OpenVINO, LiteRT) want anyway.
 Pass ``dynamic=True`` for a graph with symbolic batch/height/width axes -- the
 grid points are recomputed from the input shape at run time -- for servers that
 must accept variable input sizes. Dynamic export is verified at two resolutions
@@ -20,10 +20,10 @@ masks and skeletons for the detections NMS keeps (see
 :mod:`lofop.runtime.detector`). NMS-free models (LF-DETR, ``lofop-q-*``) export through
 :class:`QueryExportWrapper`: the same ``(boxes, scores)`` pair, one row per
 query slot, marked ``output_format: query`` so runtimes skip suppression.
-NMS-free CNN models (``lofop-n/s/m/ex``, ``lofop-mb-n/s``, the seg and pose variants: an
-:class:`~lofop.models.ApexHead` with ``nms_free=True``) export their one-to-one
-branch through :class:`DenseExportWrapper`, also marked ``output_format:
-query``: every location is a slot, ranked and capped with no suppression.
+A CNN model decoding NMS-free (``nms_mode="one_to_one"``, or
+``export(..., nms_free=True)``) exports its one-to-one branch through
+:class:`DenseExportWrapper`, also marked ``output_format: query``: every
+location is a slot, ranked and capped with no suppression.
 Every file records its contract -- task,
 output layout, preprocessing -- as ``lofop.*`` metadata, so a runtime never
 has to guess how to read it.
@@ -36,6 +36,7 @@ import copy
 import json
 import logging
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -54,16 +55,19 @@ logger = get_logger(__name__)
 class ExportModule(nn.Module):
     """A module with a fixed, documented set of graph outputs, ready to export.
 
-    Every exporter (ONNX, TensorRT, OpenVINO, LiteRT, TorchScript) traces one
+    Every exporter (ONNX, OpenVINO, LiteRT, TorchScript) traces one
     of these, so a new model family only has to describe its outputs once.
 
     Attributes:
         output_names: Graph output names, in the order ``forward`` returns them.
         dynamic_axes: ONNX dynamic axes for ``dynamic=True`` export.
+        pixel_outputs: How many leading columns of an output are input-pixel
+            coordinates, by output name; see :meth:`difference`.
         tolerance: Default verification tolerance for this graph.
     """
 
     output_names: tuple[str, ...] = ()
+    pixel_outputs: dict[str, int] = {}
     dynamic_axes: dict[str, dict[int, str]] = {}
     tolerance: float = 1e-4
     #: Random inputs verification may try before it rejects a graph. Above 1
@@ -100,6 +104,29 @@ class ExportModule(nn.Module):
         output = self(example)
         return output if isinstance(output, tuple) else (output,)
 
+    def difference(self, want: Sequence[Tensor], got: Sequence[Tensor], example: Tensor) -> float:
+        """The largest scaled difference between two sets of outputs.
+
+        Each output is compared with :func:`scaled_difference`. Pixel
+        coordinates (``pixel_outputs``) are compared at the scale of the
+        input's longer side: an edge at 0.4 px is a grid point minus a
+        predicted distance, both of them up to that size, so it carries
+        their float32 rounding, not that of a number near 0.4.
+        """
+        side = float(max(example.shape[-2:]))
+        names = self.output_names or ("",) * len(want)
+        worst = 0.0
+        for name, a, b in zip(names, want, got):
+            if not a.numel():
+                continue
+            pixels = self.pixel_outputs.get(name, 0)
+            if pixels:
+                worst = max(worst, float(scaled_difference(a[..., :pixels], b[..., :pixels], side)))
+                a, b = a[..., pixels:], b[..., pixels:]
+            if a.numel():
+                worst = max(worst, float(scaled_difference(a, b)))
+        return worst
+
 
 class DenseExportWrapper(ExportModule):
     """Wraps a LOFOP model into an ONNX-friendly dense-output module.
@@ -124,9 +151,11 @@ class DenseExportWrapper(ExportModule):
     true``), so ``lofop.runtime`` and the C++ SDK (``Decoding::Auto``) take
     each location's best class, keep scores at or above the threshold, sort
     and cap them -- with no NMS, exactly as ``LofopDetect.predict`` decodes.
-    Otherwise (``nms_mode="greedy"`` on such a model) the one-to-many
-    branch is exported as a dense graph, for NMS.
+    Otherwise (``nms_mode="greedy"``, the default) the one-to-many branch
+    is exported as a dense graph, for NMS.
     """
+
+    pixel_outputs = {"boxes": 4, "keypoints": 2}
 
     def __init__(self, model: LofopDetect) -> None:
         super().__init__()
@@ -152,12 +181,14 @@ class DenseExportWrapper(ExportModule):
         contract: dict[str, Any] = {
             "task": self.task, "output_format": "dense",
             "preprocess": {"resize": "letterbox"},
+            "max_detections": int(self.model.max_detections),
         }
-        if self.one_to_one:
+        if not self.one_to_one:
+            contract["nms_iou"] = float(self.model.nms_iou)
+        else:
             contract.update({
                 "output_format": "query", "nms_free": True,
                 "box_format": "xyxy", "box_units": "pixels", "score_kind": "probabilities",
-                "max_detections": int(self.model.max_detections),
             })
         if self.task == "segment":
             contract["mask_threshold"] = float(self.model.mask_threshold)
@@ -223,6 +254,7 @@ class QueryExportWrapper(ExportModule):
         "coefficients": {0: "batch", 1: "num_queries"},
         "prototypes": {0: "batch", 2: "proto_height", 3: "proto_width"},
     }
+    pixel_outputs = {"boxes": 4}
     #: Two backends may rank near-tied proposals differently; a selection is
     #: accepted when every chosen proposal scores within this many logits of
     #: torch's own k-th best.
@@ -307,8 +339,8 @@ class QueryExportWrapper(ExportModule):
 def as_export_module(model: Any) -> ExportModule:
     """The :class:`ExportModule` that exports ``model``.
 
-    Dense LOFOP models -- NMS-free CNN detectors included, which export
-    their one-to-one branch -- are wrapped in :class:`DenseExportWrapper`,
+    Dense LOFOP models -- CNN detectors decoding NMS-free included, which
+    export their one-to-one branch -- are wrapped in :class:`DenseExportWrapper`,
     query models (LF-DETR, ``lofop-q-*``) in :class:`QueryExportWrapper`; an
     :class:`ExportModule` (as the RT-DETR adapter builds) is used as is.
 
@@ -369,7 +401,7 @@ def export_onnx(
             32). Verification then runs at two resolutions.
         verify: Run the exported graph under onnxruntime and compare against
             the torch outputs.
-        tolerance: Maximum allowed absolute output difference during
+        tolerance: Maximum allowed scaled output difference during
             verification (default: the module's own, 1e-4 for LOFOP models).
         metadata: Values stored in the graph's ``metadata_props`` under
             ``lofop.<key>`` (JSON-encoded), e.g. ``class_names``, on top of
@@ -502,11 +534,11 @@ def _write_metadata(path: Path, metadata: dict[str, Any]) -> None:
     onnx.save(proto, str(path))
 
 
-def scaled_difference(want: Tensor, got: Tensor) -> Tensor:
-    """Largest ``|want - got| / max(1, |want|)``: absolute up to magnitude 1,
-    relative above it."""
+def scaled_difference(want: Tensor, got: Tensor, scale: float = 1.0) -> Tensor:
+    """Largest ``|want - got| / max(scale, |want|)``: absolute (in units of
+    ``scale``) up to that magnitude, relative above it."""
     want, got = want.float(), got.float()
-    return ((want - got).abs() / want.abs().clamp(min=1.0)).max()
+    return ((want - got).abs() / want.abs().clamp(min=scale)).max()
 
 
 def verify_onnx(
@@ -523,10 +555,8 @@ def verify_onnx(
             verified at more than one resolution).
 
     Differences are absolute for values up to 1 in magnitude (scores,
-    probabilities, normalized boxes) and relative above it, so pixel
-    coordinates are held to float32's precision at their size rather than to
-    an absolute bound finer than float32 can represent (one rounding step at
-    1024 px is 1.2e-4).
+    probabilities, normalized boxes) and relative above it; pixel coordinates
+    are compared relative to the input size, see :meth:`ExportModule.difference`.
 
     Returns:
         The maximum such difference observed across all examples.
@@ -545,15 +575,12 @@ def verify_onnx(
     # eval here or BatchNorm would verify against batch statistics.
     wrapper.eval()
     session = onnxruntime.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+
     def compare(example: Tensor) -> float:
         actual = session.run(None, {"images": example.numpy()})
         with torch.inference_mode():
             expected = wrapper.reference(example, actual)
-        return max(
-            float(scaled_difference(want, torch.from_numpy(got)))
-            if want.numel() else 0.0
-            for want, got in zip(expected, actual)
-        )
+        return wrapper.difference(expected, [torch.from_numpy(a) for a in actual], example)
 
     max_diff = 0.0
     for example in inputs:

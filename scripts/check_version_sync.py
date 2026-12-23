@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Fail if the package version is not consistent across its sources.
 
-The version lives in four places that must agree: ``lofop/version.py`` (the
+The version lives in five places that must agree: ``lofop/version.py`` (the
 runtime source of truth, exposed as ``lofop.__version__``), the
 ``[project].version`` field in ``pyproject.toml`` (what the built wheel
 reports), and, for the C++ SDK, ``project(... VERSION ...)`` in
 ``cpp/CMakeLists.txt`` and ``lofop::kVersion`` in ``cpp/include/lofop/lofop.hpp``
-(what ``lofop_version()`` returns). This check keeps a release from shipping
-with a mismatch. Run it locally or in CI; it exits non-zero and prints the
-mismatch on failure.
+(what ``lofop_version()`` returns), and ``pkgver`` of the Arch package. This
+check keeps a release from shipping with a mismatch. Run it locally or in CI;
+it exits non-zero and prints the mismatch on failure.
 """
 
 from __future__ import annotations
@@ -58,6 +58,10 @@ def _cpp_header_version() -> str:
     return _search("cpp/include/lofop/lofop.hpp", r'kVersion\s*=\s*"([^"]+)"')
 
 
+def _pkgbuild_version() -> str:
+    return _search("packaging/aur/PKGBUILD", r"(?m)^pkgver=(\S+)")
+
+
 def collect() -> dict[str, str]:
     """Every version source, keyed by where it lives."""
     return {
@@ -65,6 +69,7 @@ def collect() -> dict[str, str]:
         "pyproject.toml": _pyproject_version(),
         "cpp/CMakeLists.txt": _cmake_version(),
         "cpp/include/lofop/lofop.hpp": _cpp_header_version(),
+        "packaging/aur/PKGBUILD": _pkgbuild_version(),
     }
 
 

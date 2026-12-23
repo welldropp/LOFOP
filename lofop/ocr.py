@@ -458,8 +458,7 @@ def export_ocr_onnx_pair(det: Path, rec: Path, path: str | Path | None, *, forma
     fmt = format.lower()
     if fmt not in ("onnx", "openvino"):
         raise LofopError(
-            f"{name} exists only as ONNX graphs, so it exports to onnx or openvino; "
-            "TensorRT engines can be built from the ONNX export",
+            f"{name} exists only as ONNX graphs, so it exports to onnx or openvino",
             context={"format": format},
         )
     suffix = ".onnx" if fmt == "onnx" else ".xml"

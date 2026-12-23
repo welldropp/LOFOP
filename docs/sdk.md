@@ -52,7 +52,7 @@ Detector(
     class_names=None,         # optional label names, len == num_classes
     image_size=640,           # inference resolution
     device=None,              # "cpu" / "cuda"; auto-selects CUDA when available
-    pretrained=False,         # True: published hub weights for the variant
+    pretrained=False,         # True: published hub weights (native models: none yet)
 )
 ```
 
@@ -61,7 +61,7 @@ Detector(
 | Form | Example | Use when |
 |---|---|---|
 | Variant name | `"lofop-ex"` or just `"ex"` | you want a standard size |
-| Hub weights | `"lofop-n.pt"`, `"lofop-n.onnx"` | you want published pretrained weights |
+| Hub weights | `"lofop-n.pt"`, `"lofop-n.onnx"` | you want published pretrained weights (none are uploaded yet) |
 | Config YAML path | `"my_model.yaml"` | you keep custom model configs |
 | Config / dict | `Detector({"model": {...}})` | programmatic model specs |
 | Built module | `Detector(my_lofop_detect)` | you assembled the model yourself |
@@ -94,7 +94,7 @@ for result in det.predict("clip.mp4", stream=True):      # generator, one frame 
 ```
 
 - **Inputs**: file paths (`str`/`Path`), folders, glob patterns, videos and stream URLs
-  (OpenCV), PIL images, HWC uint8 arrays, float CHW / NxCHW tensors in `[0, 1]`, or any
+  (OpenCV), PIL images, HWC arrays (8-bit, 16-bit, or floats in `[0, 1]`), float CHW / NxCHW tensors in `[0, 1]`, or any
   list or iterator of these.
 - **Output**: one `Results` per image (formerly `Detections`, still an alias) with
   parallel lists `boxes` (xyxy floats), `scores` (descending), `labels` (class indices),
@@ -201,23 +201,23 @@ print(metrics.map50, metrics.map50_95, metrics.precision, metrics.recall)
 
 ```python
 det.export("model.onnx")                       # ONNX, verified via onnxruntime
-det.export("model.engine", half=True)          # TensorRT FP16 (suffix picks the format)
+det.export("model.xml", half=True)             # OpenVINO FP16 (suffix picks the format)
 det.export(format="onnx", dynamic=True)        # -> runs/export/model.onnx
 det.export("m.onnx", opset=18, verify=False)   # kwargs pass to the deploy layer
-det.export("m.onnx", nms_free=True)            # require an NMS-free graph (LF-DETR, ...)
+det.export("m.onnx", nms_free=True)            # an NMS-free graph, or an error
 ```
 
 Formats are `Exporter` classes in the `lofop.registries.EXPORTERS` registry (`onnx`,
-`tensorrt`/`engine`, `openvino`, `litert`/`tflite`, `torchscript`; plugins add more). The
+`openvino`, `litert`/`tflite`, `torch_export`, `torchscript`; plugins add more). The
 format comes from `format=`, an `ExportConfig`, or the suffix. Options a format cannot
-honour (`half`/`int8` for ONNX, `dynamic` for TensorRT) raise an error naming the formats
+honour (`half`/`int8` for ONNX, `dynamic` for LiteRT) raise an error naming the formats
 that can. Exports store the class names, image size, task and output contract, which
 `LOFOP("model.onnx")` reads back. The exported graph contains network + box decoding;
 finish inference torch-free with `lofop.deploy.postprocess_dense` for dense models or
-`lofop.deploy.postprocess.select_slots` for NMS-free ones (the `lofop-n/s/m/ex/mb-n/mb-s`
-models with their seg / pose variants, LF-DETR, `lf-detr-seg`, `lofop-q-*`). `nms_free=True` fails with a `LofopError`
-for a model that needs NMS (`-v1`); `nms_free=False` exports an NMS-free
-CNN model's one-to-many branch as a dense graph. See [docs/deploy.md](deploy.md).
+`lofop.deploy.postprocess.select_slots` for NMS-free ones (LF-DETR, `lf-detr-seg`,
+`lofop-q-*`, and the CNN models with `nms_mode="one_to_one"`). The CNN models export a dense
+graph by default; `nms_free=True` exports their one-to-one branch as an NMS-free graph, and
+fails with a `LofopError` for a model that has none (`-v1`). See [docs/deploy.md](deploy.md).
 
 ## Weights: `save()` / `checkpoint=`
 
@@ -294,7 +294,7 @@ print(f"mAP@50: {metrics.map50:.3f}" if metrics else "trained (no val set)")
 
 det.save("safety_weights.pt")
 det.export("safety.onnx")                    # portable
-det.export("safety.engine", fp16=True)       # NVIDIA deployment
+det.export("safety.xml", fp16=True)          # OpenVINO deployment (Intel)
 
 for hit in det.predict("cctv_frame.jpg", score_threshold=0.4):
     for box, score, label in zip(hit.boxes, hit.scores, hit.labels):

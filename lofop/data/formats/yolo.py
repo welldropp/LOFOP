@@ -23,7 +23,7 @@ from PIL import Image, UnidentifiedImageError
 from lofop.core.exceptions import DataError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample
-from lofop.data.formats.base import FORMATS, DatasetAdapter
+from lofop.data.formats.base import FORMATS, DatasetAdapter, objects_only
 from lofop.data.orientation import oriented_size
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
@@ -121,14 +121,15 @@ class YoloAdapter(DatasetAdapter):
         (root / "classes.txt").write_text(
             "".join(f"{c.name}\n" for c in dataset.categories), encoding="utf-8"
         )
-        for sample in dataset.samples:
+        objects = objects_only(dataset, "YOLO")
+        for number, sample in enumerate(dataset.samples):
             if sample.width <= 0 or sample.height <= 0:
                 raise DataError(
                     "YOLO export needs positive image sizes to normalize boxes",
                     context={"dataset": dataset.name, "sample": sample.image},
                 )
             rows = []
-            for box in sample.annotations:
+            for box in objects[number]:
                 x1, y1, x2, y2 = box.bbox
                 cx = (x1 + x2) / 2 / sample.width
                 cy = (y1 + y2) / 2 / sample.height

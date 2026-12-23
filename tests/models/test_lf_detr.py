@@ -405,6 +405,7 @@ class TestExport:
         assert model.export(tmp_path / "dyn.onnx", dynamic=True).is_file()
 
     @staticmethod
+    @pytest.mark.torchscript
     def test_torchscript_export(tmp_path):
         from lofop import LOFOP
 

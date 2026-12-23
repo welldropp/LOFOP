@@ -4,7 +4,7 @@ A complete, practical guide to installing, running, training, exporting, and dep
 its flagship detector **LOFOP-Detect**. This is the hands-on manual; for architecture and design
 rationale see [`docs/architecture.md`](docs/architecture.md) and the per-module docs it links.
 
-- **Version:** 1.3.0
+- **Version:** 1.4.0
 - **Python:** 3.9+
 - **Platforms:** Linux, macOS, Windows
 
@@ -35,7 +35,7 @@ rationale see [`docs/architecture.md`](docs/architecture.md) and the per-module 
 | PyYAML, Pillow | core + data | installed automatically |
 | PyTorch >= 2.0 | models, training, export | `pip install lofop[models]` |
 | onnx, onnxruntime | ONNX export/verify | `pip install lofop[deploy]` |
-| tensorrt + CUDA GPU | TensorRT engines | NVIDIA only; `pip install lofop[tensorrt]` |
+| openvino | OpenVINO export | `pip install lofop[openvino]` |
 | A C++ compiler | optional native ops speedup | g++/clang/MSVC; never required |
 
 The **core and data layers need no PyTorch** — dataset tooling runs on an edge box or in CI without
@@ -55,8 +55,9 @@ Add optional feature sets with pip extras:
 ```bash
 pip install "lofop[models]"     # + PyTorch, for lofop.models / lofop.training
 pip install "lofop[deploy]"     # + onnx, onnxruntime, for ONNX export
-pip install "lofop[tensorrt]"   # + tensorrt, numpy (NVIDIA GPU machines only)
+pip install "lofop[openvino]"   # + openvino, for OpenVINO export
 pip install "lofop[tensorboard]"   # + tensorboard, for the training hook
+pip install "lofop[coco]"          # + pycocotools, for official COCO numbers
 pip install "lofop[all]"        # models + deploy + tensorboard
 ```
 
@@ -70,7 +71,7 @@ pip install -e ".[dev]"        # framework + dev tools (pytest, ruff, build, twi
 pip install -e ".[dev,models,deploy]"   # combine extras
 ```
 
-Maintainers: release steps (PyPI + AUR) are in [`docs/packaging.md`](packaging.md).
+Maintainers: release steps (PyPI + AUR) are in [`docs/packaging.md`](docs/packaging.md).
 
 ### Platform notes
 
@@ -85,7 +86,7 @@ Maintainers: release steps (PyPI + AUR) are in [`docs/packaging.md`](packaging.m
 ## 3. Verify your install
 
 ```bash
-lofop version                  # prints 1.3.0
+lofop version                  # prints 1.4.0
 python -m pytest               # runs the test suite (446 passed, 3 skipped without GPU/TensorBoard)
 ```
 
@@ -195,7 +196,9 @@ lofop train --config configs/train/example.yaml --resume   # continue from last.
 ```
 
 Reads a training config (see [section 7](#7-training)), trains, checkpoints to
-`training.checkpoint_dir`, and evaluates if a validation set is configured.
+`training.checkpoint_dir`, and evaluates if a validation set is configured. It runs the same code
+as `LOFOP(...).train(...)`, so `training:` takes every option of `train()`, for example
+`recipe: coco` and `recipe_options: {mixup_probability: 0.1}`.
 
 ### 4.4 `lofop benchmark`
 
@@ -222,19 +225,19 @@ human- and machine-readable. The full variant sweep is `python benchmarks/run_su
 lofop export --config lofop/configs/lofop-detect/s.yaml --checkpoint runs/train/best.pt \
     --size 640 -o model.onnx
 
-# TensorRT engine (NVIDIA GPU):
+# OpenVINO IR with FP16 weights (Intel CPU / iGPU / NPU):
 lofop export --config lofop/configs/lofop-detect/s.yaml --checkpoint runs/train/best.pt \
-    --format tensorrt --fp16 -o model.engine
+    --format openvino --fp16 -o model.xml
 ```
 
 | Flag | Meaning |
 |---|---|
-| `--format` | `onnx` (default) or `tensorrt` |
+| `--format` | `onnx` (default), `openvino`, `litert`, `torch_export` or `torchscript` (PyTorch 2.15 or older) |
 | `--size` | input resolution baked into the graph |
 | `--opset` | ONNX opset (default 18) |
 | `--dynamic` | ONNX: symbolic batch/height/width axes for variable input sizes (multiples of 32) |
 | `--no-verify` | skip the onnxruntime verification step |
-| `--fp16` | TensorRT: enable FP16 kernels |
+| `--fp16` | OpenVINO: store FP16 weights |
 | `--checkpoint` | load weights (EMA weights are used automatically if present) |
 
 ### 4.6 `lofop predict`
@@ -269,8 +272,13 @@ lofop evaluate --config lofop-s --checkpoint runs/train/best.pt \
     --format coco --source instances_val.json --image-root images/
 lofop evaluate --config lofop-s --checkpoint best.pt \
     --format yolo --source dataset_root/ --json -o metrics.json
-lofop evaluate --config lofop-s --checkpoint best.pt --data coco --split val   # hub dataset
+lofop evaluate --model best.pt --data coco --split val   # hub dataset; the file knows its model
+lofop evaluate --config lofop-s --checkpoint best.pt --data coco --protocol coco
 ```
+
+`--protocol coco` scores by the official COCO protocol (scores from 0.001, at most 100
+detections per image, AP by object size), with pycocotools when `lofop[coco]` is installed.
+Use it for numbers you compare with published ones.
 
 `--data` takes a hub dataset name or a data YAML and replaces `--format` / `--source`.
 
@@ -278,7 +286,7 @@ lofop evaluate --config lofop-s --checkpoint best.pt --data coco --split val   #
 
 Print the environment LOFOP sees: version, Python/OS, the active box-ops
 backend (native C++ or pure Python), and which optional dependencies (torch,
-onnx, onnxruntime, tensorrt, ...) are installed. Runs without the `models`
+onnx, onnxruntime, ...) are installed. Runs without the `models`
 extra, so it is the first command to reach for when diagnosing an install.
 
 ```bash
@@ -454,13 +462,13 @@ duplicate-removal strategies at inference:
 
 | Mode | What it does | When to use |
 |---|---|---|
-| `one_to_one` (default of `n`/`s`/`m`/`ex`/`mb-n`/`mb-s`) | NMS-free: the head's one-to-one branch, top-k with no suppression | general use; exports with no NMS step |
-| `greedy` (default of seg, pose and `-v1`) | classic class-aware NMS on the one-to-many branch | the fallback; short training runs |
+| `greedy` (default) | classic class-aware NMS on the one-to-many branch | general use |
+| `one_to_one` | NMS-free: the head's one-to-one branch, top-k with no suppression | exports with no NMS step, no IoU threshold; compare its mAP with `greedy` first |
 | `soft` | decays overlapping scores (gaussian, `soft_nms_sigma`) instead of dropping | crowded scenes with touching objects |
 | `free` | keeps only 3x3 local score peaks -- pure tensor math, no suppression loop | latency-critical paths; large candidate counts |
 
-`one_to_one` needs a head trained with its one-to-one branch (`head.nms_free: true`, the
-default of the six detection configs); see `docs/lofop-detect.md` section 2.7.
+`one_to_one` needs a head trained with its one-to-one branch (`head.nms_free: true`, as in
+every config except the `-v1` ones); see `docs/lofop-detect.md` section 2.7.
 
 Config keys: `model.nms_mode`, `model.soft_nms_sigma`. At runtime:
 `det.model.nms_mode = "soft"`.
@@ -492,6 +500,7 @@ training:
   scheduler_kwargs: {min_factor: 0.05}
   patience: 20                     # early stop after N epochs without improvement (omit to disable)
   min_delta: 0.0
+  eval_interval: 1                 # evaluate every N epochs, and always after the last
   amp: true
   workers: 4
   checkpoint_dir: runs/train
@@ -511,9 +520,10 @@ formats.
 | `yolo` | dataset root directory | `classes.txt`, `images/`, `labels/*.txt` (normalized cxcywh) |
 | `voc` | dataset root directory | `Annotations/*.xml`, `JPEGImages/` |
 
-Round-trip caveats: COCO preserves category/image ids and `iscrowd`; YOLO reassigns contiguous
-class indices (inherent to the format) and reads image sizes from the files; VOC preserves the
-`difficult` flag. Full reference: [`docs/data.md`](docs/data.md).
+Round-trip caveats: COCO preserves category/image ids, `iscrowd` and masks; YOLO and VOC cannot mark
+crowd regions, so those are left out, with a warning; YOLO reassigns contiguous class indices
+(inherent to the format) and reads image sizes from the files; VOC preserves the `difficult` flag.
+Full reference: [`docs/data.md`](docs/data.md).
 
 The dataset hub prepares `coco`, `coco128`, `voc` and `objects365` for you
 (section 4.2): `model.train(data="coco128")` downloads the 128-image smoke-test set on
@@ -550,6 +560,9 @@ lofop dataset validate --format coco --source instances_train.json --image-root 
   New schedules can be registered in the `scheduler` group.
 - **Early stopping** — set `patience` (epochs without a validation-metric gain beyond `min_delta`)
   to stop a plateaued run and emit `train.early_stop`. Disabled when `patience` is omitted.
+- **Evaluation** — after every epoch, or every `eval_interval` epochs and after the last one.
+  Epochs without an evaluation write `last.pt` only, and `patience` still counts epochs. With
+  several GPUs rank 0 evaluates while the others wait, however long it takes.
 - **Gradient clipping** at norm 10.
 - **Atomic checkpointing** with `--resume` support.
 - **Lifecycle events** on the LOFOP event bus (`train.start`, `train.epoch_end`, `eval.end`,
@@ -615,16 +628,19 @@ lofop benchmark --config lofop/configs/lofop-detect/n.yaml --config lofop/config
 ```
 
 The evaluator implements the COCO protocol: greedy score-descending matching, 101-point
-interpolated AP, mAP@50:95, and micro precision/recall. It also returns F1 (the harmonic mean
+interpolated AP, mAP@50:95, and micro precision/recall. COCO crowd regions are ignored, by
+COCO's crowd IoU rule (targets may carry `crowd_boxes` and `crowd_labels`). It also returns F1 (the harmonic mean
 of the micro precision/recall), per-class precision/recall, and a class confusion matrix
 (cross-class matching, with a trailing background row/column for spurious detections and missed
-ground truths). Use it directly via `lofop.training.evaluate_detections` (section 11), or through
+ground truths). Segmentation models also get the mAP of their masks (`mask_map50`,
+`mask_map50_95`), when the dataset has outlines. Use it directly via `lofop.training.evaluate_detections` (section 11), or through
 `lofop evaluate` for a dataset on disk.
 
 ## 9. Export and deployment
 
 Full reference: [`docs/deploy.md`](docs/deploy.md). Two-stage by design: **model -> ONNX ->
-engine**, so ONNX Runtime and TensorRT share one verified graph and one post-processing routine.
+runtime format**, so ONNX Runtime and OpenVINO share one verified graph and one post-processing
+routine.
 
 ### 9.1 ONNX
 
@@ -636,20 +652,15 @@ The graph contains the network **plus box decoding**; NMS stays outside (runtime
 ops, and thresholds are deployment decisions). Export verifies the graph against the torch model by
 default.
 
-### 9.2 TensorRT
+### 9.2 NVIDIA GPUs
 
-```bash
-lofop export --config lofop/configs/lofop-detect/s.yaml --checkpoint runs/train/best.pt \
-    --format tensorrt --fp16 -o model.engine
-```
-
-FP16 is one flag; INT8 needs calibration data (`export_tensorrt(..., int8=True,
-calibration_inputs=[...])` in the SDK). Engines are GPU- and TensorRT-version-specific — build on
-the target hardware.
+Run the `.onnx` file with ONNX Runtime's GPU build (`pip install onnxruntime-gpu` in place of
+`onnxruntime`): `LOFOP("model.onnx", device="cuda")`. TensorRT export was removed after 1.3.2,
+because TensorRT is under NVIDIA's proprietary licence and every format LOFOP offers is open source.
 
 ### 9.3 Inference without PyTorch
 
-Serving hosts need only a runtime (onnxruntime/TensorRT) plus the torch-free LOFOP core:
+Serving hosts need only a runtime (onnxruntime) plus the torch-free LOFOP core:
 
 ```python
 import onnxruntime
@@ -720,7 +731,7 @@ det.train(data_format="coco", train_source="train.json",
           val_source="val.json", image_root="images/", epochs=100)
 for hit in det.predict("photo.jpg"):        # boxes in ORIGINAL image coordinates
     print(hit.boxes, hit.scores, hit.labels)
-det.export("model.onnx")                    # or .engine for TensorRT
+det.export("model.onnx")                    # or .xml for OpenVINO
 det.save("weights.pt")
 ```
 
@@ -774,11 +785,10 @@ print(metrics.map50, metrics.map50_95)
 
 ```python
 from lofop.training import evaluate_detections
-from lofop.deploy import export_onnx, export_tensorrt
+from lofop.deploy import export_onnx
 
 metrics = evaluate_detections(predictions, targets)     # COCO-protocol metrics
 export_onnx(model, "model.onnx", image_size=640)
-export_tensorrt(model, "model.engine", image_size=640, fp16=True)   # NVIDIA GPU
 ```
 
 ## 12. Extending LOFOP
@@ -807,7 +817,7 @@ programmatically with `PLUGINS.add(...)`. See [`docs/core-engine.md`](docs/core-
 | `No C++ compiler found` on `build_native()` | no compiler on PATH | Install g++/clang/MSVC, or ignore — the Python ops path works regardless (section 10) |
 | `Cannot read COCO file: instances.json` | the example path does not exist on your disk | point `--source` at a real file; the README commands are templates |
 | `YOLO root has no classes.txt` | pointing at a directory without the expected layout | ensure `classes.txt` + `images/` + `labels/` (section 6) |
-| `TensorRT is not installed` | building an engine without the tensorrt package/GPU | install `lofop[tensorrt]` on an NVIDIA machine, or export ONNX instead |
+| `LOFOP no longer supports TensorRT` | a `.engine` path or `format="tensorrt"` | export to ONNX and run it with ONNX Runtime (section 9.2) |
 | DataLoader hangs/errors on Windows | multiprocessing workers | set `workers: 0` in the training config |
 | `Config is frozen and cannot be modified` | mutating a frozen config | clone before editing, or freeze later |
 | Import error for `lofop.models` | torch not installed | `pip install -e ".[models]"` |

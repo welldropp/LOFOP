@@ -3,7 +3,7 @@ extends: [s.yaml]
 
 model:
   type: model/LofopSegment
-  # NMS-free like the detector it extends (head.nms_free in base.yaml): the
+  # Two branches like the detector it extends (head.nms_free in base.yaml): the
   # one-to-one branch has its own mask-coefficient tower.
   mask_head:
     type: head/StencilHead

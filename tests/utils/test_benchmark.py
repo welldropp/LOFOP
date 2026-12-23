@@ -62,6 +62,105 @@ class TestFlops:
         assert full == plain + 2 * 2 * 16 * 4
 
 
+class TestAttentionFlops:
+    """Attention's matrix products count, however the layer computes them.
+
+    One 4-head self-attention over 10 tokens of width 32: four 32x32 linear
+    layers, then query x key and weights x value.
+    """
+
+    TOKENS, WIDTH, HEADS = 10, 32, 4
+    LINEAR = 2 * 4 * TOKENS * WIDTH * WIDTH
+    PRODUCTS = 2 * 2 * HEADS * TOKENS * TOKENS * (WIDTH // HEADS)
+
+    @staticmethod
+    def count(attend):
+        class Net(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.attend = attend
+
+            def forward(self, x):
+                return self.attend(x.flatten()[:320].reshape(1, 10, 32))
+
+        return count_flops(Net().eval(), image_size=16)
+
+    @pytest.mark.parametrize("need_weights", [False, True])
+    def test_the_built_in_layer(self, need_weights):
+        class SelfAttention(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.layer = nn.MultiheadAttention(32, 4, batch_first=True)
+
+            def forward(self, x):
+                return self.layer(x, x, x, need_weights=need_weights)[0]
+
+        assert self.count(SelfAttention()) == self.LINEAR + self.PRODUCTS
+        assert torch.backends.mha.get_fastpath_enabled()
+
+    @pytest.mark.parametrize("kind", ["written out", "scaled_dot_product_attention"])
+    def test_separate_projections(self, kind):
+        class SelfAttention(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.q, self.k, self.v, self.out = (nn.Linear(32, 32) for _ in range(4))
+
+            def forward(self, x):
+                q, k, v = (layer(x).reshape(1, 10, 4, 8).transpose(1, 2)
+                           for layer in (self.q, self.k, self.v))
+                if kind == "written out":
+                    mixed = torch.softmax(q @ k.transpose(-2, -1), dim=-1) @ v
+                else:
+                    mixed = nn.functional.scaled_dot_product_attention(q, k, v)
+                return self.out(mixed.transpose(1, 2).reshape(1, 10, 32))
+
+        assert self.count(SelfAttention()) == self.LINEAR + self.PRODUCTS
+
+    def test_inside_inference_mode(self):
+        """A parameter as a module's input (query embeddings) included."""
+        class Queries(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.queries = nn.Parameter(torch.rand(1, 10, 32))
+                self.layer = nn.MultiheadAttention(32, 4, batch_first=True)
+
+            def forward(self, x):
+                return self.layer(self.queries, x, x)[0]
+
+        model = Queries()
+        with torch.inference_mode():
+            assert self.count(model) == self.LINEAR + self.PRODUCTS
+
+        class Net(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.layers = model
+
+            @torch.inference_mode()
+            def forward(self, x):
+                return self.layers(x.flatten()[:320].reshape(1, 10, 32))
+
+        assert count_flops(Net().eval(), image_size=16) == self.LINEAR + self.PRODUCTS
+        model(torch.rand(1, 10, 32)).sum().backward()  # the model still trains
+        assert model.queries.grad is not None
+
+    @staticmethod
+    def test_the_same_count_every_time():
+        class DependsOnTheImage(nn.Module):
+            def forward(self, x):
+                found = x[0, 0][x[0, 0] > 0].reshape(-1, 1)
+                return found @ found.T
+
+        assert len({count_flops(DependsOnTheImage(), image_size=16) for _ in range(3)}) == 1
+
+    @staticmethod
+    def test_lf_detr():
+        from lofop import Detector
+
+        model = Detector("lf-detr-n", device="cpu").model.eval()
+        assert count_flops(model, 640, forward=model.predict) / 1e9 == pytest.approx(9.27, abs=0.01)
+
+
 class TestReportAndTable:
     @staticmethod
     def make_report(accuracy=None):

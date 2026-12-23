@@ -128,6 +128,18 @@ public:
     std::string output_format() const override { return "query"; }
 };
 
+// The stub, exported with NMS settings of its own.
+class StoredSettingsEngine : public StubEngine {
+public:
+    StoredSettingsEngine(int size, float iou, int cap) : StubEngine(size), iou_(iou), cap_(cap) {}
+    float nms_iou() const override { return iou_; }
+    int max_detections() const override { return cap_; }
+
+private:
+    float iou_;
+    int cap_;
+};
+
 // Four slots, two of them tied at 0.6: a stable sort must keep slot order.
 class TiedQueryEngine : public lofop::Engine {
 public:
@@ -257,6 +269,35 @@ void test_threshold_and_names() {
     const auto fallback = plain.predict(make_test_image());
     check(!fallback.empty() && fallback[0].name == "class_0",
           "missing class names fall back to class_<index>");
+}
+
+void test_model_nms_settings() {
+    std::cout << "test_model_nms_settings\n";
+    const auto make = [](float iou, int cap, const lofop::Options& options) {
+        return lofop::Detector(
+            std::unique_ptr<lofop::Engine>(new StoredSettingsEngine(64, iou, cap)), options);
+    };
+    // The first two boxes of the stub overlap with an IoU of 0.82.
+    const lofop::Options defaults = stub_options();
+    const lofop::Detector plain = make(-1.0f, -1, defaults);
+    check_close(plain.nms_iou(), 0.6f, "without stored settings the IoU threshold is 0.6");
+    check(plain.max_detections() == 300, "without stored settings the cap is 300");
+    check(plain.predict(make_test_image()).size() == 2, "IoU 0.6 removes the duplicate");
+
+    const lofop::Detector loose = make(0.9f, -1, defaults);
+    check_close(loose.nms_iou(), 0.9f, "the model's IoU threshold is used");
+    check(loose.predict(make_test_image()).size() == 3, "the model's IoU 0.9 keeps the duplicate");
+    const lofop::Detector capped = make(-1.0f, 1, defaults);
+    check(capped.max_detections() == 1, "the model's detection cap is used");
+    check(capped.predict(make_test_image()).size() == 1, "the model's cap limits the output");
+
+    lofop::Options chosen = stub_options();
+    chosen.nms_iou = 0.6f;
+    chosen.max_detections = 0;
+    const lofop::Detector explicit_values = make(0.9f, 1, chosen);
+    check_close(explicit_values.nms_iou(), 0.6f, "Options::nms_iou wins over the model");
+    check(explicit_values.predict(make_test_image()).size() == 2,
+          "Options::max_detections = 0 lifts the model's cap");
 }
 
 void test_soft_nms_keeps_both() {
@@ -391,6 +432,14 @@ void test_metadata_parsing() {
     check(parse_json_positive_int("640.5") == 0, "a float is rejected");
     check(parse_json_positive_int("[640, 640]") == 0, "a list is rejected");
     check(parse_json_positive_int("99999999999") == 0, "an absurd size is rejected");
+
+    using lofop::parse_json_fraction;
+    check_close(parse_json_fraction("0.6"), 0.6f, "a fraction parses");
+    check_close(parse_json_fraction(" 1 "), 1.0f, "an integer in range is a fraction too");
+    check_close(parse_json_fraction("5e-1"), 0.5f, "exponents parse");
+    for (const char* bad : {"", "-0.1", "1.5", "\"0.6\"", "0.6x", "[0.6]", "null", "nan"}) {
+        check(parse_json_fraction(bad) < 0.0f, "anything else is not a fraction");
+    }
 }
 
 void test_model_class_names() {
@@ -568,7 +617,8 @@ void test_c_abi() {
     lofop_options options;
     lofop_options_default(&options);
     check_close(options.score_threshold, 0.25f, "C ABI defaults match the C++ defaults");
-    check(options.max_detections == 300, "C ABI default detection cap");
+    check(options.nms_iou < 0.0f && options.max_detections < 0,
+          "C ABI default NMS settings follow the model");
     check(options.decoding == 0, "C ABI default decoding follows the model");
 
     // Failure path: a model that cannot be loaded must return NULL and leave a
@@ -597,6 +647,7 @@ int main() {
     test_metadata_parsing();
     test_model_class_names();
     test_model_contract_guard();
+    test_model_nms_settings();
     test_soft_nms_keeps_both();
     test_nms_free_decoding();
     test_high_class_ids();

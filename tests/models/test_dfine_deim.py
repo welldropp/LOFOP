@@ -172,6 +172,8 @@ def test_full_lifecycle(name, kind, cls, shapes, tmp_path):
     assert len(onnx_result) == len(torch_result)
     assert np.allclose(onnx_result.boxes[:5], torch_result.boxes[:5], atol=0.05)
 
+    if not hasattr(torch.jit, "trace"):  # PyTorch 2.16 cannot write TorchScript
+        return
     script_path = model.export(tmp_path / f"{name}.torchscript")
     extra = {"lofop.json": ""}
     torch.jit.load(str(script_path), _extra_files=extra)

@@ -44,7 +44,8 @@ public:
         }
         if (session_.GetOutputCount() < 2) {
             throw Error("Model does not expose LOFOP's (boxes, scores) outputs: " +
-                        model_path);
+                        model_path + ". An OCR export runs with LOFOP(\"" + model_path +
+                        "\") in Python.");
         }
 
         Ort::AllocatorWithDefaultOptions allocator;
@@ -70,6 +71,9 @@ public:
                         "\") in Python, which read this model's full contract.");
         }
         class_names_ = parse_json_string_list(read_metadata("class_names"));
+        nms_iou_ = parse_json_fraction(read_metadata("nms_iou"));
+        const int cap = parse_json_positive_int(read_metadata("max_detections"));
+        max_detections_ = cap > 0 ? cap : -1;
         input_size_ = image_size > 0 ? image_size : infer_input_size();
     }
 
@@ -116,6 +120,10 @@ public:
 
     std::vector<std::string> class_names() const override { return class_names_; }
 
+    float nms_iou() const override { return nms_iou_; }
+
+    int max_detections() const override { return max_detections_; }
+
 private:
     // Same precedence as lofop.runtime.Detector: a fixed-shape graph's own
     // side length, else the lofop.image_size metadata the exporter stores for
@@ -150,6 +158,8 @@ private:
     int input_size_ = 640;
     std::string output_format_ = "dense";
     std::vector<std::string> class_names_;
+    float nms_iou_ = -1.0f;
+    int max_detections_ = -1;
 };
 
 }  // namespace

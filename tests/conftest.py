@@ -8,6 +8,14 @@ from PIL import Image
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample
 
 
+def pytest_runtest_setup(item):
+    """Tests marked ``torchscript`` need a PyTorch that can still write it (before 2.16)."""
+    if item.get_closest_marker("torchscript"):
+        torch = pytest.importorskip("torch")
+        if not hasattr(torch.jit, "trace"):
+            pytest.skip(f"PyTorch {torch.__version__} has no torch.jit.trace")
+
+
 def make_image(path, width, height):
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (width, height), color=(120, 30, 200)).save(path)

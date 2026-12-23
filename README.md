@@ -5,22 +5,24 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 
-**LOFOP** is a modular, enterprise-grade computer vision framework built on PyTorch, with its own
-original detector: **LOFOP-Detect**. It is an independent design and implementation that follows
-modern computer-vision engineering practices while remaining self-contained.
+**LOFOP** is a modular computer vision framework built on PyTorch, with its own detector family,
+**LOFOP-Detect**: an independent implementation that combines published methods, which are
+[credited below](#published-methods).
 
-> **Status:** **1.3.2** is published on [PyPI](https://pypi.org/project/lofop/) (`pip install lofop`).
-> Pretrained weights are in training and will appear on the Hugging Face Hub, no upgrade needed.
+> **Status:** this is version **1.4.0**; [PyPI](https://pypi.org/project/lofop/) shows the latest
+> published release (`pip install lofop`).
+> **There are no pretrained weights for the native models yet**, so `pretrained=True` does not work
+> for them and they have no COCO accuracy result: [details](#pretrained-weights).
 > Core engine, data subsystem (with visualization), three-tier native ops (Python /
-> C++ / optional CUDA), the LOFOP-Detect family (NMS-free detection by consistent dual
-> assignment, plus segmentation and pose variants), training engine (schedulers, early
+> C++ / optional CUDA), the LOFOP-Detect family (with an optional NMS-free decode by consistent
+> dual assignment, plus segmentation and pose variants), training engine (schedulers, early
 > stopping, strong augmentation), full
 > CLI, Python SDK, LF-DETR (native NMS-free transformers),
 > RT-DETR / RF-DETR / D-FINE adapters, Grounding DINO open-vocabulary
 > detection, OCR (native lofop-ocr + PP-OCR / docTR / TrOCR adapters),
-> verified ONNX (fixed + dynamic shapes) / TensorRT / OpenVINO / LiteRT / TorchScript export,
+> verified ONNX (fixed + dynamic shapes) / OpenVINO / LiteRT / torch.export export,
 > a torch-free Python runtime and a C++17 SDK that return the same detections.
-> 1,500+ tests (GPU-only TensorRT checks skip without the hardware) with a coverage-gated CI. See
+> 1,500+ tests with a coverage-gated CI. See
 > [`docs/architecture.md`](docs/architecture.md) for the subsystem map and
 > [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
@@ -28,13 +30,33 @@ modern computer-vision engineering practices while remaining self-contained.
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
 
+## What's new in 1.4.0
+
+> **Licence correction.** LOFOP 1.3.2 listed **DEIMv2 (`deim-n`)** as Apache-2.0. That was wrong:
+> the DEIMv2 License allows **non-commercial use only**. Treat a model you fine-tuned from `deim-n`
+> the same way. LOFOP 1.4.0 no longer offers it; `dfine-n` (Apache-2.0) is the closest replacement.
+
+- **Removed**: DEIMv2, LF-BACKV3 (Meta's DINOv3 License) and TensorRT export (NVIDIA's proprietary
+  licence). Every model and export format is now open source under a permissive licence.
+- **NMS is the default decode again** for the CNN models; NMS-free stays with
+  `nms_mode="one_to_one"`, now also for `lofop-seg` and `lofop-pos`.
+- **Official COCO scoring** (`protocol="coco"`, pycocotools), crowd regions handled as COCO does, and
+  mask AP for the segmentation models.
+- **`format="torch_export"`** writes a `.pt2` file, and everything except TorchScript works on
+  PyTorch 2.16, which removed TorchScript.
+- **Training fixes** for mosaic scale, LF-DETR's backbone learning rate, multi-GPU batches without
+  objects, soft one-to-one targets, EXIF-rotated photos and pose data with unlabelled people.
+- **[What each model family can do](#what-each-model-family-can-do)**, as a table the tests check.
+
+Full list: [`CHANGELOG.md`](CHANGELOG.md).
+
 ## What's new in 1.3.2
 
 **New models**
-- **NMS-free CNN detectors by default**: `lofop-n/s/m/ex` and `lofop-mb-n/s` train a
-  one-to-one head branch beside the one-to-many one (consistent dual assignment) and
-  predict and export with that branch alone — no NMS in PyTorch, the runtime or the C++ SDK.
-  Exports carry `output_format: query`; `nms_mode="greedy"` brings the NMS path back.
+- **CNN detectors that can run without NMS**: `lofop-n/s/m/ex` and `lofop-mb-n/s` train a
+  one-to-one head branch beside the one-to-many one (consistent dual assignment). They decode
+  with NMS by default; `nms_mode="one_to_one"` predicts and exports with the one-to-one branch
+  alone, with no NMS in PyTorch, the runtime or the C++ SDK (`output_format: query`).
 - **Open-vocabulary detection** with Grounding DINO (`grounding-dino-tiny`, `-base`,
   Apache-2.0): `model.predict("site.jpg", text_prompts=["helmet", "safety vest"])`, also
   `lofop predict --text-prompts ...`.
@@ -78,8 +100,8 @@ only (no `train()` or `export()`).
 - **One `LOFOP(...)` entry point** for variant names, configs, `.pt` checkpoints and
   exported `.onnx` files. Task-aware names (`lofop-n/s/m/ex`, `lofop-seg`, `lofop-pos`),
   with the earlier `lofop-detect-*` names still accepted.
-- **More export targets**: OpenVINO, LiteRT/TFLite and TorchScript join ONNX and
-  TensorRT, for detection, segmentation and pose. Segmentation and pose ONNX graphs
+- **More export targets**: OpenVINO, LiteRT/TFLite and TorchScript join ONNX,
+  for detection, segmentation and pose. Segmentation and pose ONNX graphs
   decode in the torch-free runtime too.
 - **RT-DETR and RF-DETR adapters** (Apache-2.0, via `transformers` and `rfdetr`). The
   non-Apache `rfdetr[plus]` weights are refused with a `ModelError`.
@@ -134,16 +156,23 @@ only (no `train()` or `export()`).
   rather than returning no boxes.
 - The quality benchmark scores at the evaluation threshold again.
 - **Pretrained weights hub**: `LOFOP("lofop-n.pt")` / `.onnx` / `pretrained=True`
-  download from the Hugging Face Hub as weights are published (see below).
+  download from the Hugging Face Hub once weights are published. None are yet (see below).
 - Python 3.10-3.13 in CI. One version, `1.3.0`, across the package, the C++ SDK and the
   docs. Full list: [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Pretrained weights
 
-Published weights live on the Hugging Face Hub in
-[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS). They are being
-trained now; LOFOP 1.3.0 already knows where to find them, so they work as soon as they are
-uploaded, with no new release:
+**`pretrained=True` does not work yet for the native models** (`lofop-*`, `lf-detr-*`,
+`lofop-ocr-*`). No native model has been trained on COCO, and the weights repository
+[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS) is empty. Today:
+
+| You want | Use |
+|---|---|
+| A detector that works out of the box | an adapter, whose authors publish COCO weights: `LOFOP("dfine-n")`, `LOFOP("rtdetr-r18")`, `LOFOP("rfdetr-nano")` |
+| A native model | `LOFOP("lofop-n")` builds it with **untrained** weights: train it on your data first |
+
+These calls raise a `LofopError` that says the file has not been uploaded. They will work, with no
+new release, once it is:
 
 ```python
 from lofop import LOFOP
@@ -154,9 +183,7 @@ model = LOFOP("lofop-n", pretrained=True)    # same as "lofop-n.pt"
 ```
 
 The file is taken from the local path if it exists, else the cache `~/.cache/lofop/weights/`,
-else downloaded from the hub with a SHA-256 check. Until a variant is uploaded, these calls
-raise a clear `LofopError`; `LOFOP("lofop-n")` always builds the architecture with untrained
-weights, ready to train. Settings: `LOFOP_HUB_URL` (a mirror), `LOFOP_HUB_REPO`,
+else downloaded from the hub with a SHA-256 check. Settings: `LOFOP_HUB_URL` (a mirror), `LOFOP_HUB_REPO`,
 `LOFOP_HUB_REVISION`, `LOFOP_WEIGHTS_DIR`, `HF_TOKEN`. Maintainers publish a trained
 checkpoint with `scripts/publish_weights.py` ([SDK Book, chapter 5](SDK_BOOK.md#5-choosing-a-model)).
 
@@ -170,35 +197,35 @@ lineup is in the [SDK Book](SDK_BOOK.md#the-model-zoo). The table is generated b
 <!-- zoo-table:start:core -->
 | Model | Task | Input shape | Dataset | AP^val | AP_50^val | Params(M) | FLOPs(G) | Supported Exports |
 |---|---|---|---|---|---|---|---|---|
-| **lofop-n** | detect | 640×640 | COCO val2017 | pending | pending | 1.81 | 8.9 | onnx, tensorrt, openvino, litert, torchscript |
-| **lofop-s** | detect | 640×640 | COCO val2017 | pending | pending | 5.18 | 19.8 | onnx, tensorrt, openvino, litert, torchscript |
-| **lofop-seg** | segment | 640×640 | COCO val2017 | pending | pending | 1.97 | 11.3 | onnx, tensorrt, openvino, litert, torchscript |
-| **lf-detr-n** | detect | 640×640 | COCO val2017 | pending | pending | 2.23 | 6.0 | onnx, tensorrt, openvino, litert, torchscript |
-| **lofop-ocr-n** | ocr | 640×640 + 32×320 lines | pending | pending | pending | 1.20 | 2.3 | onnx, tensorrt, openvino, litert, torchscript |
-| **lofop-ocr-s** | ocr | 960×960 + 48×480 lines | pending | pending | pending | 3.49 | 22.2 | onnx, tensorrt, openvino, litert, torchscript |
-| rtdetr-r18 | detect | 640×640 | COCO val2017 | 46.5 | 63.8 | 20 | 60 | onnx, tensorrt, openvino, litert, torchscript |
-| rtdetr-r34 | detect | 640×640 | COCO val2017 | 48.9 | 66.8 | 31 | 92 | onnx, tensorrt, openvino, litert, torchscript |
-| rtdetr-l (r50) | detect | 640×640 | COCO val2017 | 53.1 | 71.3 | 42 | 136 | onnx, tensorrt, openvino, litert, torchscript |
-| rtdetr-x (r101) | detect | 640×640 | COCO val2017 | 54.3 | 72.7 | 76 | 259 | onnx, tensorrt, openvino, litert, torchscript |
-| rtdetr-v2-s | detect | 640×640 | COCO val2017 | 48.1 | 65.1 | 20 | 60 | onnx, tensorrt, openvino, litert, torchscript |
-| rtdetr-v2-m | detect | 640×640 | COCO val2017 | 49.9 | 67.5 | 31 | 92 | onnx, tensorrt, openvino, litert, torchscript |
-| rtdetr-v2-l | detect | 640×640 | COCO val2017 | 53.4 | 71.6 | 42 | 136 | onnx, tensorrt, openvino, litert, torchscript |
-| rtdetr-v2-x | detect | 640×640 | COCO val2017 | 54.3 | 72.8 | 76 | 259 | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-nano | detect | 384×384 | COCO val2017 | 48.4 | 67.6 | 30.5 | — | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-small | detect | 512×512 | COCO val2017 | 53.0 | 72.1 | 32.1 | — | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-medium | detect | 576×576 | COCO val2017 | 54.7 | 73.6 | 33.7 | — | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-large | detect | 704×704 | COCO val2017 | 56.5 | 75.1 | 33.9 | — | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-seg-nano | segment | 312×312 | COCO val2017 | 40.3 | 63.0 | 33.6 | — | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-seg-small | segment | 384×384 | COCO val2017 | 43.1 | 66.2 | 33.7 | — | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-seg-medium | segment | 432×432 | COCO val2017 | 45.3 | 68.4 | 35.7 | — | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-seg-large | segment | 504×504 | COCO val2017 | 47.1 | 70.5 | 36.2 | — | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-seg-xlarge | segment | 624×624 | COCO val2017 | 48.8 | 72.2 | 38.1 | — | onnx, tensorrt, openvino, litert, torchscript |
-| rfdetr-seg-2xlarge | segment | 768×768 | COCO val2017 | 49.9 | 73.1 | 38.6 | — | onnx, tensorrt, openvino, litert, torchscript |
-| dfine-n | detect | 640×640 | COCO val2017 | 42.8 | 60.3 | 4 | 7 | onnx, tensorrt, openvino, litert, torchscript |
-| dfine-s | detect | 640×640 | COCO val2017 | 48.5 | 65.6 | 10 | 25 | onnx, tensorrt, openvino, litert, torchscript |
-| dfine-m | detect | 640×640 | COCO val2017 | 52.3 | 69.8 | 19 | 57 | onnx, tensorrt, openvino, litert, torchscript |
-| dfine-l | detect | 640×640 | COCO val2017 | 54.0 | 71.6 | 31 | 91 | onnx, tensorrt, openvino, litert, torchscript |
-| dfine-x | detect | 640×640 | COCO val2017 | 55.8 | 73.7 | 62 | 202 | onnx, tensorrt, openvino, litert, torchscript |
+| **lofop-n** | detect | 640×640 | COCO val2017 | pending | pending | 1.81 | 8.9 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-s** | detect | 640×640 | COCO val2017 | pending | pending | 5.18 | 19.8 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-seg** | segment | 640×640 | COCO val2017 | pending | pending | 1.97 | 11.3 | onnx, openvino, litert, torch_export, torchscript |
+| **lf-detr-n** | detect | 640×640 | COCO val2017 | pending | pending | 2.23 | 9.3 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-ocr-n** | ocr | 640×640 + 32×320 lines | pending | pending | pending | 1.20 | 2.3 | onnx, openvino, litert, torch_export, torchscript |
+| **lofop-ocr-s** | ocr | 960×960 + 48×480 lines | pending | pending | pending | 3.49 | 22.2 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-r18 | detect | 640×640 | COCO val2017 | 46.5 | 63.8 | 20 | 60 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-r34 | detect | 640×640 | COCO val2017 | 48.9 | 66.8 | 31 | 92 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-l (r50) | detect | 640×640 | COCO val2017 | 53.1 | 71.3 | 42 | 136 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-x (r101) | detect | 640×640 | COCO val2017 | 54.3 | 72.7 | 76 | 259 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-v2-s | detect | 640×640 | COCO val2017 | 48.1 | 65.1 | 20 | 60 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-v2-m | detect | 640×640 | COCO val2017 | 49.9 | 67.5 | 31 | 92 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-v2-l | detect | 640×640 | COCO val2017 | 53.4 | 71.6 | 42 | 136 | onnx, openvino, litert, torch_export, torchscript |
+| rtdetr-v2-x | detect | 640×640 | COCO val2017 | 54.3 | 72.8 | 76 | 259 | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-nano | detect | 384×384 | COCO val2017 | 48.4 | 67.6 | 30.5 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-small | detect | 512×512 | COCO val2017 | 53.0 | 72.1 | 32.1 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-medium | detect | 576×576 | COCO val2017 | 54.7 | 73.6 | 33.7 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-large | detect | 704×704 | COCO val2017 | 56.5 | 75.1 | 33.9 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-nano | segment | 312×312 | COCO val2017 | 40.3 | 63.0 | 33.6 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-small | segment | 384×384 | COCO val2017 | 43.1 | 66.2 | 33.7 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-medium | segment | 432×432 | COCO val2017 | 45.3 | 68.4 | 35.7 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-large | segment | 504×504 | COCO val2017 | 47.1 | 70.5 | 36.2 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-xlarge | segment | 624×624 | COCO val2017 | 48.8 | 72.2 | 38.1 | — | onnx, openvino, litert, torch_export, torchscript |
+| rfdetr-seg-2xlarge | segment | 768×768 | COCO val2017 | 49.9 | 73.1 | 38.6 | — | onnx, openvino, litert, torch_export, torchscript |
+| dfine-n | detect | 640×640 | COCO val2017 | 42.8 | 60.3 | 4 | 7 | onnx, openvino, litert, torch_export, torchscript |
+| dfine-s | detect | 640×640 | COCO val2017 | 48.5 | 65.6 | 10 | 25 | onnx, openvino, litert, torch_export, torchscript |
+| dfine-m | detect | 640×640 | COCO val2017 | 52.3 | 69.8 | 19 | 57 | onnx, openvino, litert, torch_export, torchscript |
+| dfine-l | detect | 640×640 | COCO val2017 | 54.0 | 71.6 | 31 | 91 | onnx, openvino, litert, torch_export, torchscript |
+| dfine-x | detect | 640×640 | COCO val2017 | 55.8 | 73.7 | 62 | 202 | onnx, openvino, litert, torch_export, torchscript |
 | grounding-dino-tiny | open-vocab | 800 short side | zero-shot, see note | — | — | — | — | — (PyTorch) |
 | grounding-dino-base | open-vocab | 800 short side | zero-shot, see note | — | — | — | — | — (PyTorch) |
 | rapidocr (PP-OCRv3) / ppocr-v4 | ocr | 736 short side + 48×320 lines | see note | — | — | — | — | onnx, openvino |
@@ -209,13 +236,14 @@ lineup is in the [SDK Book](SDK_BOOK.md#the-model-zoo). The table is generated b
 
 Native rows: the Phase 1 core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`)
 and native OCR. Parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
-MACs of convolution and linear layers for one image at the listed input, via
+MACs of convolutions, linear layers and attention for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
-input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `lofop-seg` are
-NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the
-one-to-many branch they also train with is counted in neither. Every other LOFOP variant
+input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `lofop-seg` train
+two head branches (consistent dual assignment) and deploy one of them, so the branch that is
+not decoded is counted in neither. The two have the same size. Every other LOFOP variant
 still loads by name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is
-`pending` until COCO pretraining completes and the weights are published.
+`pending`: no native
+model has been trained on COCO yet.
 
 Published figures, quoted from the authors (not re-measured by LOFOP):
 
@@ -238,6 +266,38 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   and the original YOLOv9 code and weights are GPL-3.0.
 <!-- zoo-table:end -->
 
+## What each model family can do
+
+An action marked "—" raises an error that names an alternative. Every "✓" is run by the tests
+with small random models (`tests/models/test_capabilities.py`, `test_pipelines.py`).
+
+<!-- capabilities:start -->
+| Models | Train | Evaluate | Predict | Track | Export formats | Run tracking | Resume | Multi-GPU | `lofop.runtime` | C++ SDK |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| **LOFOP** (`lofop-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | ✓ | ✓ [2] | ✓ | ✓ [3] |
+| **LF-DETR** (`lf-detr`, `lofop-q-*`, `lofop-mbq-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | ✓ | ✓ [2] | ✓ | ✓ [3] |
+| **RT-DETR** (`rtdetr-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | — | — | ✓ | — [4] |
+| **D-FINE** (`dfine-*`) | ✓ | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | — | — | ✓ | — [4] |
+| **RF-DETR** (`rfdetr-*`) | ✓ [5] | ✓ | ✓ | ✓ | onnx, openvino, litert, torch_export, torchscript [1] | ✓ [6] | ✓ [7] | ✓ [8] | ✓ | — [4] |
+| **Grounding DINO** (`grounding-dino-*`) | — | ✓ | ✓ [9] | ✓ | — | — | — | — | — | — |
+| **LOFOP-OCR** (`lofop-ocr-*`) | ✓ | ✓ | ✓ | — | onnx, openvino, litert, torch_export, torchscript [1] | ✓ | — | — | ✓ | — [10] |
+| **PP-OCR** (`rapidocr`, `ppocr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [10] |
+| **docTR** (`doctr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [10] |
+| **TrOCR** (`trocr-*`) | ✓ | ✓ | ✓ [11] | — | — | ✓ | — | — | — | — |
+
+[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place.<br>
+[2] `torchrun --nproc_per_node=<GPUs> train.py`.<br>
+[3] From a segmentation or pose model the C++ SDK reads the boxes only.<br>
+[4] The C++ SDK refuses the file with a clear error: these models stretch the image, which it does not do. Use `LOFOP("model.onnx")` in Python.<br>
+[5] Needs `pip install "lofop[detr-train]"`.<br>
+[6] With rfdetr 1.6 or newer.<br>
+[7] `train(..., resume="<output_dir>/last.ckpt")`.<br>
+[8] rfdetr's own options: `train(..., devices=2, strategy="ddp")`. Tested with two CPU processes, not on GPUs.<br>
+[9] Name what to find: `predict(..., text_prompts=[...])`. `evaluate()` uses the dataset's class names.<br>
+[10] Run OCR exports with `LOFOP("model.onnx")` in Python.<br>
+[11] Reads one text line per image; it does not look for lines.<br>
+<!-- capabilities:end -->
+
 ## What works today
 
 - **Datasets** — COCO, YOLO, and VOC support through one canonical model: any-to-any conversion,
@@ -246,17 +306,17 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
 - **Dataset hub** — `coco`, `coco128`, `voc` and `objects365` by name: resumable HTTP
   downloads, safe archive extraction, conversion to COCO JSON, and `data="coco128"` anywhere
   a dataset is read. Register your own with a YAML file. Torch-free.
-- **LOFOP-Detect** — an original anchor-free detector (RidgeNet backbone, DeltaFusion neck with
+- **LOFOP-Detect** — an anchor-free detector (RidgeNet backbone, DeltaFusion neck with
   attention only on the cheap stride-32 level, ApexHead with an IoU-quality branch, task-aligned
   label assignment). Phase 1 variants: `lofop-n` 1.8M and `lofop-s` 5.1M params at inference
   (RidgeNetV2, DeltaFusionV2, CIoU + DFL). Opt-in v2.1 variants (`lofop-n-v21`,
   `lofop-s-v21`, `lofop-seg-v21`, `lf-detr-n-v21`) use fusable batch-norm heads, NMS-free
   masks and a lighter LF-DETR decoder: 17-38% fewer FLOPs
   ([SDK Book](SDK_BOOK.md#v21-options-lighter-heads-nms-free-segmentation-faster-lf-detr)).
-  **NMS-free**: the head trains a one-to-one branch beside its one-to-many one (consistent
-  dual assignment), and inference keeps the one-to-one branch's top-scoring locations with
-  no NMS, in PyTorch, `lofop.runtime` and the C++ SDK. `nms_mode="greedy"` decodes the
-  one-to-many branch with NMS instead.
+  **NMS or NMS-free**: the head trains a one-to-one branch beside its one-to-many one
+  (consistent dual assignment). By default the one-to-many branch is decoded with NMS;
+  `nms_mode="one_to_one"` keeps the one-to-one branch's top-scoring locations with no NMS,
+  in PyTorch, `lofop.runtime` and the C++ SDK.
   Design + trade-offs: [`docs/lofop-detect.md`](docs/lofop-detect.md).
 - **Instance segmentation** — `lofop-seg`: a prototype-based mask branch (StencilHead, 16
   prototypes) on `lofop-n`; trains from COCO polygons through the same SDK/CLI and attaches
@@ -265,12 +325,12 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
   convolution/attention backbone (LumenNet), a transformer encoder neck (LumenEncoder) and
   a decoder with encoder-side query selection (LumenHead), trained with one-to-one
   matching, so inference emits one box per object and runs **no suppression pass at
-  all**. Exports to ONNX, TensorRT, OpenVINO, LiteRT and TorchScript; PyTorch, the
+  all**. Exports to ONNX, OpenVINO, LiteRT and torch.export; PyTorch, the
   torch-free runtime and the C++ SDK return the same detections.
 - **Contrastive denoising** — LF-DETR trains with positive and negative
   noised copies of the ground truth behind an attention mask (`denoising_queries` in the
   head config). Training-only: inference and exports are unchanged.
-- **Tracking** — `Detector.track(frames)` assigns persistent identities using an original
+- **Tracking** — `Detector.track(frames)` assigns persistent identities using a
   constant-velocity Kalman filter over `[cx, cy, w, h]` and IoU association running on
   LOFOP's native kernel. Confidence-tiered: low-confidence detections sustain tracks
   through occlusion but never create them. Opt-in: `pip install "lofop[tracking]"`.
@@ -287,8 +347,9 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
 - **Training** — AMP, EMA weights, config-driven LR schedulers (`warmup_cosine`,
   `warmup_linear`, `constant`, `step`), early stopping, an optional TensorBoard hook,
   gradient clipping, atomic checkpointing with resume, an opt-in strong-augmentation recipe
-  (2x2 mosaic + color jitter, original tensor-native ops), and a COCO-protocol evaluator
-  (mAP@50, mAP@50:95, precision, recall, F1, per-class precision/recall, confusion matrix).
+  (2x2 mosaic + color jitter, tensor-native ops), and a COCO-protocol evaluator
+  (mAP@50, mAP@50:95, precision, recall, F1, per-class precision/recall, confusion matrix),
+  with an official COCO mode (`protocol="coco"`, pycocotools).
 - **Three-tier native ops** — IoU, class-aware NMS, Soft-NMS, and dense decode with a
   verified-identical Python fallback (a compiler is never required), a C++ fast path (20-200x;
   g++/clang on Linux/macOS, MinGW/clang/MSVC on Windows), and an optional CUDA tier
@@ -300,10 +361,11 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
 - **Experiment tracking (MLOps)** — `with lofop.mlops.track("runs/registry"):` records every
   training run (settings, environment, per-epoch history, best/final metrics) as plain JSON
   through the event bus; inspect with `lofop runs list / show / compare`. Torch-free.
-- **Export: ONNX, TensorRT, OpenVINO, LiteRT, TorchScript** — `lofop export` writes a
+- **Export: ONNX, OpenVINO, LiteRT, torch.export** — `lofop export` writes a
   numerically verified ONNX graph (network + box decoding; `--dynamic` for variable input
-  sizes, verified at two resolutions), a TensorRT engine (`--format tensorrt --fp16`) via that
-  same ONNX, or an OpenVINO / LiteRT (`tflite`) / TorchScript model. Every export records its
+  sizes, verified at two resolutions), an OpenVINO model (`--format openvino --fp16`) via that
+  same ONNX, a LiteRT (`tflite`) model or a PyTorch `.pt2` file (`torch_export`); TorchScript
+  too, on PyTorch 2.15 or older. Every export records its
   class names, image size, task and output format, so runtimes need no side files;
   `postprocess_dense` finishes inference torch-free with the C++ NMS, so serving hosts need only a
   runtime + the LOFOP core. Details: [`docs/deploy.md`](docs/deploy.md).
@@ -359,7 +421,7 @@ with LOFOP's evaluator, comparing directly with native LOFOP models:
 model = LOFOP("rfdetr-small")                     # or "rtdetr-l", "dfine-s"
 model.train(data="my_data.yaml", epochs=50, imgsz=640, batch=8)  # CUDA + AMP
 model.evaluate(data="my_data.yaml", batch_size=8) # mAP50-95 (AP^val), mAP50, P, R
-model.export(format="onnx")                       # or tensorrt, openvino, litert, torchscript
+model.export(format="onnx")                       # or openvino, litert, torch_export
 LOFOP("rtdetr-l", weights="runs/detr/<run>/best") # reload a fine-tuned RT-DETR
 ```
 
@@ -388,10 +450,12 @@ lofop evaluate --model rfdetr-small --data coco128
 lofop predict  --model grounding-dino-tiny --source site.jpg --text-prompts helmet "safety vest"
 ```
 
-RF-DETR training uses rfdetr's trainer: `pip install "lofop[detr-train]"`.
+RF-DETR training uses rfdetr's trainer: `pip install "lofop[detr-train]"`. Its epochs and
+checkpoints reach `lofop.mlops` and your callbacks like any other model's, and
+`stop_training()` stops it (rfdetr 1.6 or newer).
 
 The non-Apache rfdetr[plus] models (`rfdetr-atto`, `-femto`, `-pico`, `-xl`,
-`-2xl`) are refused by design, and so are two families offered up to 1.3.2: DEIMv2
+`-2xl`) are refused by design, and so are two families offered in 1.3.2: DEIMv2
 (`deim-*`; the DEIMv2 License allows non-commercial use only) and LF-BACKV3
 (`lf-backv3-*`, built on DINOv3 weights under Meta's DINOv3 License). Every model
 `LOFOP(...)` loads is Apache-2.0 or MIT (see [License](#license)). YOLOv9 is not offered:
@@ -401,17 +465,18 @@ names keep working.
 Optional extras:
 
 ```bash
-pip install "lofop[edge]"        # TensorRT + OpenVINO + LiteRT toolchains
-pip install "lofop[openvino]"    # OpenVINO only (also: tensorrt, litert)
+pip install "lofop[edge]"        # OpenVINO + LiteRT toolchains
+pip install "lofop[openvino]"    # OpenVINO only (also: litert)
 pip install "lofop[tensorboard]" # + tensorboard, for the training hook
+pip install "lofop[coco]"        # + pycocotools, for official COCO numbers
 pip install "lofop[supervision]" # + supervision, for the ecosystem bridge
 pip install "lofop[ocr]"         # + RapidOCR (PP-OCR) and docTR, for OCR adapters
 python -c "from lofop.ops import build_native; build_native()"   # optional C++ fast path
 ```
 
-Export formats: `onnx` (default), `tensorrt`/`engine`, `openvino`,
-`litert`/`tflite`, `torchscript` -- for detection, segmentation and pose
-models. Every export records its class names, image size, task and version.
+Export formats: `onnx` (default), `openvino`,
+`litert`/`tflite`, `torch_export` (`.pt2`), and `torchscript` on PyTorch 2.15 or older -- for
+detection, segmentation and pose models. Every export records its class names, image size, task and version.
 
 From a source checkout instead:
 
@@ -450,6 +515,8 @@ lofop train --config configs/train/coco.yaml   # data: {dataset: coco}
 model = LOFOP("lofop-s", num_classes=80)
 model.train(data="coco", epochs=300, imgsz=640, batch=32, strong_augment=True)
 model.evaluate("coco")                         # the val2017 split
+model.evaluate("coco", protocol="coco")        # official protocol: AP, AP50, AP75, APs/m/l
+                                               # segmentation models: the same six for masks
 ```
 
 The other hub datasets work the same way: `--name voc` (20 classes, VOC2007+2012) and
@@ -467,15 +534,18 @@ model.train(data={"format": "yolo", "train_source": "data/train", "val_source": 
 Each YOLO folder holds `classes.txt`, `images/` and `labels/`. For COCO JSON, give
 `"format": "coco"`, the JSON files as sources and `train_image_root` / `val_image_root`.
 
-**4. Detect without NMS** (crowded scenes, a fixed post-processing cost):
+**4. Detect without NMS** (a fixed post-processing cost, no IoU threshold):
 
 ```python
-model = LOFOP("lofop-s", num_classes=80)       # the CNN detectors are NMS-free by default
-model.train(data="coco", epochs=300)
+model = LOFOP("lofop-s", num_classes=80, nms_mode="one_to_one")    # default: "greedy" (NMS)
+model.train(data="coco", epochs=300)           # trains both head branches in either mode
 model.export("lofop-s.onnx", nms_free=True)    # fails loudly for a model with NMS (lofop-s-v1)
 
-model = LOFOP("lf-detr-n", num_classes=80)     # or the transformer family
+model = LOFOP("lf-detr-n", num_classes=80)     # the transformer family never needs NMS
 ```
+
+Compare both modes on your validation data first: `model.model.nms_mode = "greedy"` switches
+a trained model. In our small benchmark NMS scores higher.
 
 **5. Segment**:
 
@@ -486,10 +556,9 @@ model.predict("street.jpg")[0].masks           # (K, H, W) bool
 LOFOP(model.export("lofop-seg.onnx")).predict("street.jpg")     # same masks, no PyTorch
 ```
 
-`lofop-seg` and `lofop-pos` (with their `s` and `ex` sizes) are NMS-free like the detectors:
-a one-to-one branch keeps one location per object and reads that object's mask coefficients
-or keypoints from a tower trained on the same assignment. After a short training run,
-compare it with `nms_mode="greedy"`, which decodes the one-to-many branch with NMS.
+`lofop-seg` and `lofop-pos` (with their `s` and `ex` sizes) have both modes, like the
+detectors: with `nms_mode="one_to_one"`, a one-to-one branch keeps one location per object and
+reads that object's mask coefficients or keypoints from a tower trained on the same assignment.
 
 **6. Run live video**:
 
@@ -504,7 +573,6 @@ for result in LOFOP("best.pt").predict("rtsp://camera/stream", stream=True, show
 ```python
 model = LOFOP("runs/train/best.pt")
 model.export("model.onnx")                     # ONNX Runtime, C++ SDK, lofop.runtime
-model.export("model.engine", half=True)        # TensorRT FP16 (NVIDIA)
 model.export("model.xml", half=True)           # OpenVINO (Intel CPU / iGPU / NPU)
 model.export("model.tflite")                   # LiteRT (Android, ARM NPUs)
 ```
@@ -533,15 +601,15 @@ lofop benchmark --config lofop/configs/lofop-detect/n.yaml --config lofop/config
 lofop predict  --model lofop-n --checkpoint runs/shapes/checkpoints/best.pt --source image.png
 lofop predict  --model model.onnx --source clip.mp4 --classes person --vid-stride 2 --save
 lofop evaluate --config lofop-n --checkpoint runs/shapes/checkpoints/best.pt --format coco --source val.json
-lofop evaluate --config lofop-n --checkpoint best.pt --data coco128          # a hub dataset
+lofop evaluate --model best.pt --data coco128                                # a hub dataset
 lofop export --config lofop/configs/lofop-detect/n.yaml --checkpoint runs/shapes/checkpoints/best.pt -o model.onnx
-lofop export --config lofop/configs/lofop-detect/n.yaml --format tensorrt --fp16 -o model.engine   # NVIDIA GPU
+lofop export --config lofop/configs/lofop-detect/n.yaml --format openvino --fp16 -o model.xml   # OpenVINO FP16
 lofop doctor   # environment + backend diagnostics
 ```
 
 Measured on the fixed-protocol benchmark (`benchmarks/quality_benchmark.py`, 30 CPU epochs,
-128px shapes): mAP@50 0.92, best F1 0.90, 0.8 false positives/image at conf 0.25, 115 FPS
-end-to-end predict. Accuracy on a real dataset awaits a full GPU training run — the protocol
+128px synthetic shapes, 3 seeds): mAP@50 0.93 ± 0.02 with NMS (the default) and 0.84 ± 0.02 with
+`nms_mode="one_to_one"`. Accuracy on a real dataset awaits a full GPU training run — the protocol
 is documented in `docs/lofop-detect.md`, and the table renders `-` until numbers are measured.
 
 **Python SDK** — the one-import path ([full reference](docs/sdk.md)):
@@ -568,7 +636,7 @@ LOFOP("lf-detr-n", num_classes=2).export("lf-detr-n.onnx", nms_free=True)
 LOFOP("lofop-seg", num_classes=80).train(data="coco128", epochs=3)
 
 # Deployment: fold BatchNorm and RepConv branches, then export or serve
-model.fuse().export("model.engine", half=True)            # TensorRT FP16 (NVIDIA GPU)
+model.fuse().export("model.xml", half=True)               # OpenVINO FP16
 
 # Tracking across frames (pip install "lofop[tracking]")
 for frame in model.track("clip.mp4"):
@@ -627,7 +695,7 @@ lofop/
                  # native OCR (ocr_net.py) and OCR adapters (ocr.py)
   ocr.py         # OCR model names and the torch-free OCR models (PP-OCR, exports)
   training/      # trainer, EMA, checkpoints, torch data bridge, COCO-protocol evaluator
-  deploy/        # ONNX/TensorRT/OpenVINO/LiteRT/TorchScript export, torch-free post-processing
+  deploy/        # ONNX/OpenVINO/LiteRT/torch.export export, torch-free post-processing
   ops/ + csrc/   # native C++/CUDA IoU, NMS, Soft-NMS, decode + assignment solver
   tracking/      # Kalman motion model, IoU association, LofopTracker (opt-in extra)
   utils/         # model benchmarking (metric table, FLOPs, FPS)
@@ -679,15 +747,34 @@ vulnerabilities. Bug reports and feature requests use the issue templates.
 `lofop-s`, `lofop-seg` and `lf-detr-n`, in this order: README cleanup; head and decoder
 refinements (a fusable, lighter ApexHead tower, an NMS-free `lofop-seg`, the LF-DETR query
 count); a `coco128` convergence and `fuse()` / export parity check; full COCO training with
-distillation; then TensorRT / ONNX latency and FPS benchmarks against published edge
+distillation; then ONNX / OpenVINO latency and FPS benchmarks against published edge
 detectors. The other variants (`-m`, `-ex`, `lofop-mb-*`, `lofop-q-*`, `lf-detr-s/ex`, the
 `-seg` / `-pose` siblings) keep working but wait for Phase 2.
 
 Then, ordered by expected return: pretrained checkpoints for LOFOP and LF-DETR on
-[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS) (COCO training in
-progress; 1.3.0 downloads them by name once uploaded), mask/keypoint evaluation metrics, C++ SDK decoding of masks and
+[`tedo001/LOFOPV1-WEIGHTS`](https://huggingface.co/tedo001/LOFOPV1-WEIGHTS) (COCO training has
+not started; the names download once the files are uploaded), keypoint evaluation metrics (OKS), C++ SDK decoding of masks and
 keypoints, then REST serving. The full
 subsystem map with per-phase status lives in [`docs/architecture.md`](docs/architecture.md).
+
+## Published methods
+
+The native models combine published methods, implemented here from their papers; no code is copied.
+The names LOFOP gives its parts (RidgeNet, DeltaFusion, ApexHead, ...) are names for these
+combinations. Please cite the original papers when you build on them.
+
+| Method | Paper | Where LOFOP uses it |
+|---|---|---|
+| Consistent dual assignment (YOLOv10) | Wang et al., *YOLOv10: Real-Time End-to-End Object Detection*, NeurIPS 2024 | the one-to-one branch of ApexHead, for detection without NMS |
+| Task-aligned assignment (TOOD) | Feng et al., *TOOD: Task-aligned One-stage Object Detection*, ICCV 2021 | `TaskAlignedAssigner` and `OneToOneAssigner` |
+| BiFPN | Tan et al., *EfficientDet: Scalable and Efficient Object Detection*, CVPR 2020 | weighted fusion in DeltaFusionV2 |
+| RepVGG | Ding et al., *RepVGG: Making VGG-style ConvNets Great Again*, CVPR 2021 | `RepConv`, merged into one convolution by `fuse()` |
+| ConvNeXt | Liu et al., *A ConvNet for the 2020s*, CVPR 2022 | `NeXtBlock` and the patchify stem of RidgeNetV2 |
+| Generalized Focal Loss (DFL, QFL) | Li et al., *Generalized Focal Loss: Learning Qualified and Distributed Bounding Boxes for Dense Object Detection*, NeurIPS 2020 | box distances as distributions; the loss for soft targets |
+| CIoU | Zheng et al., *Distance-IoU Loss: Faster and Better Learning for Bounding Box Regression*, AAAI 2020 | the box loss |
+
+The [design document](docs/lofop-detect.md#8-published-methods) lists the other published ideas the
+models use.
 
 ## Authors
 
@@ -704,7 +791,6 @@ LOFOP is licensed under the Apache License 2.0. See [LICENSE](LICENSE) and [NOTI
 | RT-DETR, D-FINE, RF-DETR adapter weights | Apache-2.0 |
 | PP-OCR (`rapidocr`, `ppocr-v4`) and docTR (`doctr-mobile`, `doctr-resnet50`) OCR adapters | Apache-2.0 |
 | TrOCR (`trocr-small`, `trocr-base`) OCR adapter weights | MIT |
-| TensorRT (optional `tensorrt` extra) | NVIDIA proprietary |
 
 Apache-2.0 and MIT are both permissive licences that allow commercial use, modification
 and redistribution, and they combine without conflict. What they ask of you is to keep the

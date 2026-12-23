@@ -9,11 +9,11 @@
 
 **Native rows are measured here.** Each native variant is instantiated from
 its config; ``Params(M)`` counts every parameter and ``FLOPs(G)`` is
-:func:`lofop.utils.benchmark.count_flops` (2 x MACs of the convolution and
-linear layers) for one image at the model's input size, run through the same
+:func:`lofop.utils.benchmark.count_flops` (2 x MACs of the convolutions, the
+linear layers and attention) for one image at the model's input size, run through the same
 ``predict`` path :meth:`lofop.Detector.summary` uses. OCR rows add one text
 line at the recognizer's widest input. ``AP^val`` / ``AP_50^val`` read
-``pending`` until the COCO pretraining runs finish and their weights are
+``pending`` until the COCO training runs are done and their weights are
 published; nothing in this table is estimated.
 
 **Adapter rows quote the authors.** The accuracy, parameter and FLOP figures
@@ -43,7 +43,7 @@ START_PREFIX = "<!-- zoo-table:start"
 HEADER = ("Model", "Task", "Input shape", "Dataset", "AP^val", "AP_50^val", "Params(M)",
           "FLOPs(G)", "Supported Exports")
 
-ALL_FORMATS = "onnx, tensorrt, openvino, litert, torchscript"
+ALL_FORMATS = "onnx, openvino, litert, torch_export, torchscript"
 
 # (name, task) of every native variant in the table, in display order.
 NATIVE_ROWS: tuple[tuple[str, str], ...] = (
@@ -160,23 +160,25 @@ Published figures, quoted from the authors (not re-measured by LOFOP):
 
 NATIVE_NOTE = """\
 Native rows: parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
-MACs of convolution and linear layers for one image at the listed input, via
+MACs of convolutions, linear layers and attention for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
 input). Parameters and FLOPs are what inference runs: `lofop-n/s/m/ex` (with their
-seg / pose variants) and `lofop-mb-n/s` are NMS-free (consistent dual assignment) and deploy
-their one-to-one head branch only, so the one-to-many branch they also train with is counted in
-neither. AP is `pending` until COCO pretraining completes and the weights are published."""
+seg / pose variants) and `lofop-mb-n/s` train two head branches (consistent dual assignment)
+and deploy one of them, so the branch that is not decoded is counted in neither. The two have
+the same size. AP is `pending`: no native
+model has been trained on COCO yet."""
 
 CORE_NOTE = """\
 Native rows: the Phase 1 core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`)
 and native OCR. Parameters and FLOPs measured by `scripts/generate_zoo_table.py` (FLOPs = 2 x
-MACs of convolution and linear layers for one image at the listed input, via
+MACs of convolutions, linear layers and attention for one image at the listed input, via
 `lofop.utils.benchmark.count_flops`; OCR rows include one text line at the recognizer's widest
-input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `lofop-seg` are
-NMS-free (consistent dual assignment) and deploy their one-to-one head branch only, so the
-one-to-many branch they also train with is counted in neither. Every other LOFOP variant
+input). Parameters and FLOPs are what inference runs: `lofop-n`, `lofop-s` and `lofop-seg` train
+two head branches (consistent dual assignment) and deploy one of them, so the branch that is
+not decoded is counted in neither. The two have the same size. Every other LOFOP variant
 still loads by name and is listed in the [SDK Book](SDK_BOOK.md#the-model-zoo). AP is
-`pending` until COCO pretraining completes and the weights are published."""
+`pending`: no native
+model has been trained on COCO yet."""
 
 
 def _fmt(value: float, digits: int = 2) -> str:
@@ -205,7 +207,7 @@ def measure_native(name: str, task: str) -> Row:
         size = int(model.image_size)
         with torch.inference_mode():
             flops = count_flops(network, size, forward=network.predict)
-        # What inference runs: an NMS-free detector's training-only branch is left out.
+        # What inference runs: the head branch the model does not decode is left out.
         used = getattr(network, "inference_parameters", network.parameters)()
         params = sum(p.numel() for p in used)
         shape = f"{size}×{size}"

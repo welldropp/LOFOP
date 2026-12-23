@@ -204,6 +204,7 @@ def test_lofop_ocr_s_exports(tmp_path):
     assert isinstance(LOFOP(str(path)), OCROnnxModel)
 
 
+@pytest.mark.torchscript
 def test_torchscript_export_writes_the_pair_and_contract(trained, tmp_path):
     model, _, _ = trained
     path = model.export(tmp_path / "ocr.torchscript", format="torchscript")

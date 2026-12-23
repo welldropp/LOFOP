@@ -4,42 +4,220 @@ All notable changes to LOFOP are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.4.0] - not yet released
+
+### Licence correction for 1.3.2
+- **LOFOP 1.3.2 listed DEIMv2 (`deim-n`) as Apache-2.0. That was wrong.** The DEIMv2 License covers
+  its code, architecture and weights and allows **non-commercial use only**. Treat a
+  model you fine-tuned from `deim-n` the same way. Do not use either commercially without permission
+  from the DEIMv2 authors; `dfine-n` (Apache-2.0) is the closest replacement. No other release
+  offered DEIMv2, and LOFOP's own code never contained any of it.
 
 ### Removed
 - **LF-BACKV3** (`lf-backv3-t`, `lf-backv3-s`): its DINOv3 weights are under Meta's DINOv3
   License, not Apache-2.0 or MIT.
-- **DEIMv2** (`deim-n`): the DEIMv2 License covers its code, architecture and weights and
-  allows non-commercial use only. Earlier releases listed it as Apache-2.0, which was wrong;
-  check that licence if you use `deim-n`, or a model fine-tuned from it, commercially.
+- **DEIMv2** (`deim-n`), because of its licence (see above).
 - Both names now raise a `ModelError` that gives the reason and an alternative
   (`lofop.zoo.EXCLUDED_FAMILIES`). LOFOP 1.3.2 still opens checkpoints trained with them.
   Every model `LOFOP(...)` offers is now Apache-2.0 or MIT, checked by a test.
+- **TensorRT export** (`format="tensorrt"`, `.engine` files), the `tensorrt` extra (also from
+  `lofop[edge]`), `export_tensorrt`, `build_engine_from_onnx` and `TensorRTExporter`. TensorRT
+  is under NVIDIA's proprietary licence. On NVIDIA GPUs run the ONNX export with ONNX Runtime:
+  `LOFOP("model.onnx", device="cuda")`. The old names raise a `LofopError` that says so; an
+  exporter registered under them by a plugin still works. INT8 export goes with it, since no
+  other built-in format had it; the `int8` option stays for plugin formats.
 
 ### Changed
-- **`lofop-seg`, `lofop-pos` and their `s` / `ex` sizes are NMS-free**, like the detectors.
+- **The CNN models decode with NMS by default** (`nms_mode="greedy"`). 1.3.2 decoded
+  `lofop-n/s/m/ex` and `lofop-mb-n/s` without it. On our small benchmark (synthetic shapes, 3
+  seeds) the same weights score 0.926 mAP@50 with NMS and 0.841 without; no COCO result exists
+  yet. NMS-free decoding stays: `LOFOP(..., nms_mode="one_to_one")` or
+  `export(..., nms_free=True)`.
+  - A detection checkpoint from 1.3.2 now returns the detections of its NMS branch. Pass
+    `nms_mode="one_to_one"` when loading it to keep the old ones.
+  - Files exported earlier keep their own output format and are decoded as before.
+  - New checkpoints record the mode, so a model set to `one_to_one` reloads that way.
+- **`lofop-seg`, `lofop-pos` and their `s` / `ex` sizes can run NMS-free**, like the detectors.
   They train a one-to-one head branch with its own mask-coefficient or keypoint tower
-  (`VertexHead(one_to_one=True)` is new; losses `o2o_mask`, `o2o_kpt`), and predict and export
-  with it alone (`output_format: query`). Their inference parameter counts do not change. After
-  a short training run compare with `nms_mode="greedy"`, the previous NMS decode. Checkpoints
-  saved earlier load and decode with NMS as before. The `-v1` configs are unchanged.
+  (`VertexHead(one_to_one=True)` is new; losses `o2o_mask`, `o2o_kpt`), which
+  `nms_mode="one_to_one"` predicts and exports with alone (`output_format: query`). Their
+  inference parameter counts do not change. Checkpoints saved earlier load and decode with NMS
+  as before. The `-v1` configs are unchanged.
 - An exported NMS-free pose model needs this version of `lofop.runtime`; older versions
   return its boxes without keypoints.
 
+- **The documentation says plainly that `pretrained=True` does not work yet for the native models**:
+  none has been trained on COCO and the weights repository is empty.
+- **The published methods behind the native models are credited** in the README, `NOTICE` and the
+  design document: YOLOv10, TOOD, BiFPN, RepVGG, ConvNeXt, Generalized Focal Loss, CIoU and others.
+
 ### Fixed
-- Exporting to OpenVINO or TensorRT (OCR models included) overwrote and then deleted an
+- **PyTorch 2.16 removed TorchScript** (`torch.jit.trace`, `save`, `load`), so the TorchScript export
+  and RF-DETR's OpenVINO export failed with it. `format="torchscript"` keeps working up to PyTorch 2.15;
+  on 2.16 its error recommends `torch_export` or `onnx`. RF-DETR reaches OpenVINO through its ONNX
+  export there. All other formats work on 2.16 for every family.
+- **The weights hub check stopped at the hub's own redirect.** Hugging Face answers the repository
+  name with a redirect to its lower-case form, so a missing file gave "HTTP 404" instead of "not
+  uploaded yet", and a downloaded file would not have been compared with the SHA-256 the hub reports.
+- **Pose training crashed on an image whose objects have no keypoints** ("Target size must be the
+  same as input size"), so one unlabelled person stopped the run. Such objects now train their
+  boxes only. A dataset without any keypoints, or with another number of them than the model
+  predicts, gets an error that says what to change.
+- Training options a model does not have gave a raw Python error or nothing at all: TrOCR ignored
+  `resume=` and `devices=`, and under `torchrun` RT-DETR, D-FINE and the OCR models trained one
+  separate copy per process into the same folder. `resume`, `devices`, `device="0,1"` and
+  `torchrun` are now refused where they cannot work, with the alternative in the message. TrOCR
+  warns about other options it does not have.
+- **D-FINE could not be exported to LiteRT**, although the tables listed it: the converter has no
+  counterpart for a size check inside the model, and the LiteRT runtime none for a sort. Both are
+  now left out of the graph; the file returns the numbers of PyTorch.
+- TrOCR training did not report its checkpoints or an early stop (`checkpoint.saved`,
+  `train.stopped`), so `lofop.mlops` recorded none.
+- Evaluating a segmentation model kept the full-size masks of every image in memory until the
+  end, too much for a dataset like COCO. They are now compared and dropped image by image.
+- **RT-DETR and D-FINE trained on phone photos lying on their side**: training ignored the EXIF
+  rotation tag that prediction applies, so the boxes did not match the picture. Training now
+  opens images like the native models do. RF-DETR gets an upright copy of such photos, because
+  older rfdetr releases ignore the tag as well (`<output_dir>/dataset/upright`).
+- A dense export did not say which NMS settings its model uses, so a model with its own
+  `nms_iou` or `max_detections` returned other detections from `LOFOP("model.onnx")` than from
+  PyTorch. The file now records both and the runtime uses them unless you pass your own.
+- Exporting to OpenVINO (OCR models included) overwrote and then deleted an
   `.onnx` file of the same name. The intermediate ONNX file now lives in a scratch folder
   (`lofop.deploy.exporters.intermediate_onnx`).
 - Exporting RT-DETR and D-FINE could fail at random with "ONNX outputs diverge": their query
   selection picks differently on near-tied scores. Verification now tries up to five random
   inputs for these models; a wrong graph still fails on all of them.
+- **COCO crowd regions** (`iscrowd`) were trained on and scored as if each were one object. They
+  are now left out of every training target (native models, RT-DETR / D-FINE, OCR), and
+  evaluation ignores them as COCO does: a detection inside a crowd of its class counts neither
+  as right nor as wrong. mAP on data with crowds rises to what pycocotools reports.
+  RF-DETR still receives the flag, and `rfdetr-seg-*` training no longer refuses COCO files
+  because a crowd has no polygon. `BoxAnnotation.is_crowd` is new; the unaugmented
+  `DetectionTorchDataset` adds `crowd_boxes` / `crowd_labels` for images with crowds.
+- **Multi-GPU training stopped with an error after a batch without objects**, for every native
+  model: the box outputs (and mask or keypoint outputs) got no gradient, and
+  DistributedDataParallel fails on the next step. These loss terms now start from a zero that
+  is connected to those outputs (`lofop.models.losses.connected_zero`). Losses and gradients of
+  batches with objects are bit-for-bit the same.
+- **The NMS-free (one-to-one) branch learned the wrong class scores.** Its targets are soft (the
+  IoU of the box), but it trained with the focal loss, which is smallest away from a soft
+  target: 0.3 settled at 0.12 and 0.7 at 0.88. Soft targets now train with the Quality Focal
+  Loss (`lofop.models.quality_focal_loss`). Hard targets (the one-to-many branch, the `-v1`
+  configs, LF-DETR) are unchanged. On the small fixed benchmark (6 seeds) mAP stays the same
+  within the noise, 0.848 against 0.856 mAP@50, and F1 at confidence 0.25 drops from 0.714 to
+  0.676 because scores have a new meaning: choose the threshold again after training.
+- mAP uses the exact recall points of pycocotools. A class whose recall lands exactly on a point
+  such as 7/10 scored up to 0.009 AP too high.
+- **Six COCO classes of the pretrained RT-DETR and D-FINE models scored 0 AP.** Those
+  checkpoints use the VOC names ("motorbike", "aeroplane", "sofa", "pottedplant",
+  "diningtable", "tvmonitor"), and `evaluate()` matches classes by name. Both spellings now
+  match, also when fine-tuning keeps the pretrained rows of shared classes. On 500 val2017
+  images `dfine-n` moves up by about 5 points of AP.
+
+- **FLOPs left out attention.** `count_flops`, `summary()` and the model tables counted
+  convolutions and linear layers only. They now count the matrix products too: `lf-detr-n` is
+  9.3 G (was 6.0), `lf-detr-s` 20.3 (14.4), `lf-detr-ex` 95.3 (62.4), `lf-detr-seg` 11.5 (8.2).
+  CNN models change by 0.1 G at the most.
+- **Multi-GPU training failed when the evaluation on rank 0 took over 10 minutes.** The other
+  processes waited in an NCCL operation, which gives up after that time. They now wait over the
+  CPU (gloo), also while rank 0 saves checkpoints.
+- **Exporting a trained model could fail with "ONNX outputs diverge"** although the file was
+  right. A box edge near pixel 0 is the difference of two numbers in the hundreds, so it carries
+  their rounding (about 0.0003 px), and the check compared it with the edge's own tiny size. Boxes
+  and keypoints are now compared at the scale of the image, with a limit of 0.064 px at 640 px;
+  scores as before.
+- **16-bit images were cut off at 255**, so an X-ray, thermal or depth picture became almost pure
+  white in training and prediction. Their full range is now scaled to 8 bits. A picture that uses
+  only a small part of the range (12-bit cameras) gives one warning, because it stays dark.
+- **`.pt` and `.onnx` models accepted different arrays** (RGBA only the first, float and uint16
+  only the second). Both now take gray, gray + alpha, RGB and RGBA arrays of uint8, uint16, bool
+  or float (0-1 or 0-255), with the same pixels (`lofop.data.pixels`). Values without a known
+  scale are refused instead of guessed.
+- **The C++ SDK ignored the NMS settings stored in the model** and always used IoU 0.6 and 300
+  detections. It now reads both, like the Python runtime. `Options::nms_iou` and
+  `Options::max_detections` default to a negative value, "from the model"; your own values still
+  win. `Detector::nms_iou()` and `max_detections()` return what is in effect, and a custom
+  `Engine` can state both.
+- **`lofop train --config` refused options that `train()` takes**, `recipe` among them. It now runs
+  the same code as `LOFOP(...).train(...)`, so `training:` accepts every option.
+- `lofop evaluate --model` failed for native models. It now takes a variant name or a `.pt` file;
+  `--size` and `--num-classes` default to the model's own.
+- **Wrong input ended in a raw Python error.** A missing, damaged or unsafe checkpoint, a broken
+  image, a GPU that is not there, a misspelled training option, an `image_size` that is not one
+  number or that the model cannot run at: each now gives one `LofopError` that says what to do, and
+  the command line prints it as a single line. `model.train("coco128")` works too, with the data
+  first.
+- Training a model with more classes than the dataset kept only placeholder names; the dataset's
+  names are now used for the classes it has.
+- **Converting COCO to YOLO or VOC turned crowd regions into ordinary objects.** Those formats
+  cannot mark them, so they are left out, with a warning.
+- CI did not run on pull requests, because its trigger named a branch that does not exist.
+- `LICENSE` lacked the end of the standard Apache-2.0 text, so GitHub did not recognise it. The
+  terms are unchanged.
+
+### Faster
+- **Mosaic training images load about three times faster**: 36 instead of 12 images per second on
+  one 2.1 GHz Xeon core (COCO photos, 640 px, `recipe="coco"` augmentation), and 32 instead of 11
+  without a recipe. The four images are now joined as 8-bit pixels and converted once at the end.
+  Boxes, masks and keypoints are the same; pixels differ by at most two of 255 brightness levels.
 
 ### Added
+- **Hugging Face models load at a fixed commit** (`lofop.hub_revisions`): RT-DETR, D-FINE,
+  Grounding DINO and TrOCR stay the files LOFOP was tested with, whatever happens to their
+  repositories. `revision="main"` or another commit opens a different version.
+- **`format="torch_export"`** (alias `pt2`): a `.pt2` file written by `torch.export`, for every native
+  model, RT-DETR, D-FINE, RF-DETR and `lofop-ocr-*`. It carries the class names, image size, task and
+  output format, and is reloaded and compared with the model like the other exports.
+- **A table of what each model family can do** (`lofop.capabilities`, in the README and the SDK
+  Book): train, evaluate, predict, track, export formats, run tracking, resume, multi-GPU,
+  `lofop.runtime` and the C++ SDK. The tests run every claim on small random models, the export
+  formats with their real converters where those are installed.
+- `benchmarks/run_jrtip_eval.py`: runs a model in PyTorch, ONNX Runtime, OpenVINO, LiteRT and the
+  C++ SDK and compares their raw outputs, detections, COCO mAP, latency and memory.
+- One pipeline test per trainable family (`tests/models/test_pipelines.py`): train an epoch,
+  evaluate, export, reload the export, predict with both, find the run in `lofop.mlops`.
+- **Mask AP for segmentation models** (`lofop-seg`, `lf-detr-seg`, `rfdetr-seg-*`), which were
+  scored on their boxes only. `evaluate()` and every training epoch return `mask_map50` and
+  `mask_map50_95`; `protocol="coco"` adds `mask_map75` and the three sizes and gives exactly the
+  numbers of pycocotools' `segm` evaluation. The fields are `None` for box models and for
+  datasets without outlines. Run history, TensorBoard, `lofop evaluate` and
+  `benchmarks/coco_eval.py` show them.
+- COCO run-length masks (crowd regions, brushed objects) are read, kept when saving COCO files
+  and used as they are in scoring and training (`BoxAnnotation.mask_rle`, `lofop.data.masks`).
+  Before, such an object trained as if its whole box were the mask.
+- RF-DETR training reports every batch, epoch and checkpoint (`train.batch_end`,
+  `train.epoch_end`, `checkpoint.saved`), so `lofop.mlops` records its history, and
+  `stop_training()` stops it after the current batch. Before, LOFOP saw only the start and the
+  end, and the stop request was ignored without a word. This uses PyTorch Lightning's callback
+  entry point (`lofop.mlops.lightning`), not rfdetr internals, and needs rfdetr 1.6 or newer
+  (`lofop[detr-train]` now asks for it). Older releases still train; there `stop_training()`
+  raises an error that says why it cannot stop the run.
+- **`benchmarks/quality_benchmark.py --seeds 0 1 2 --jobs 3`** trains once per seed and scores
+  the same weights with and without NMS; `--train-images` sets the amount of data. Over 3 seeds
+  `lofop-n` reaches 0.841 ± 0.019 mAP@50 NMS-free and 0.926 ± 0.017 with `nms_mode="greedy"`;
+  with four times the data 0.938 and 0.980 (`docs/lofop-detect.md`, section 2.7).
+- **`eval_interval`** for `train()` of native models, RT-DETR, D-FINE and RF-DETR, for `Trainer`
+  and `lofop train --eval-interval`: evaluate every N epochs, and always after the last one.
+- **Faster validation, same results.** The matching runs on the whole dataset at once: 5,000
+  images with 300 detections each take 2 s instead of 234 s (one CPU thread). Images load in
+  worker processes: the trainer uses its `workers`, and `evaluate()` has a `workers` option
+  that defaults to up to 4 for 64 images or more, where that is safe.
+- **The official COCO protocol**: `evaluate(data, protocol="coco")` for native models and
+  adapters, and `lofop evaluate --protocol coco`. Scores count from 0.001, at most 100
+  detections per image, in original pixels; the result adds `map75`, `map_small`,
+  `map_medium` and `map_large`. pycocotools computes it when it is installed (new extra
+  `lofop[coco]`); LOFOP's own evaluator gives the same numbers without it, and
+  `metrics.evaluator` names the one used. The default protocol is unchanged.
+- `benchmarks/coco_eval.py` measures the numbers to publish. It insists on pycocotools and
+  records versions, commit and settings.
+- COCO files keep the `area` of their objects (`BoxAnnotation.mask_area`), which decides
+  between small, medium and large; writing COCO files no longer replaces it by the box area.
 - **Training recipes.** `train(..., recipe="coco")` (from scratch, large data) or
   `recipe="finetune"` (from trained weights) applies tested settings per model family
   (`lofop.training.recipes`). CNN detectors get SGD with Nesterov momentum 0.937. Query
-  detectors (`lf-detr-*`, `lofop-q-*`) get AdamW at 2e-4 with the backbone at 0.1x and
-  gradient clipping at 0.1. Both get weight decay on convolution and linear weights only,
+  detectors (`lf-detr-*`, `lofop-q-*`) get AdamW at 2e-4 and gradient clipping at 0.1;
+  their backbone trains at the full rate with `"coco"` and at 0.1x with `"finetune"`. Both get weight decay on convolution and linear weights only,
   mosaic, random zoom and shift, mixup and stochastic depth scaled by model size,
   copy-paste for segmentation, and mosaic and mixup off for the final epochs. Keywords
   passed to `train()` still win; `recipe_options` replaces single values; checkpoints
@@ -51,6 +229,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mixup_probability` and `copy_paste_probability` (off by default), with the
   augmentations `random_affine`, `mixup_targets` and `copy_paste` in
   `lofop.training.augment`. They carry boxes, masks and keypoints.
+- `lofop.training.augment.full_scale_mosaic`: the recipes' mosaic. Four images keep their
+  size on a canvas twice as wide, then one random zoom, shift and crop follows, so objects
+  appear at 0.5-1.5 times their normal size (`recipe="coco"`). The first version of the
+  recipes halved every image first, which kept objects at 0.25-0.75. `mosaic`,
+  `mosaic_targets` and plain `strong_augment=True` are unchanged.
 - `lofop.training.attach_drop_path(model, rate)`: stochastic depth on the backbone's
   residual blocks as removable forward hooks, with no new parameters and no effect at
   inference or export.
@@ -87,7 +270,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   names the two licences and `lofop.zoo.is_permissive_license()` checks a licence string
   (SPDX id or common spelling). An RF-DETR model that reports MIT now loads; one that
   reports any other licence, and every rfdetr[plus] size, is still refused. The README licence table lists the OCR adapters (PP-OCR and docTR
-  Apache-2.0, TrOCR MIT) and the optional TensorRT extra.
+  Apache-2.0, TrOCR MIT).
 - **README: Phase 1 lineup.** The README's Model Zoo table and model listings now show
   only the four core edge models (`lofop-n`, `lofop-s`, `lofop-seg`, `lf-detr-n`) and
   native OCR; the third-party adapter rows are unchanged. Every other variant still loads
