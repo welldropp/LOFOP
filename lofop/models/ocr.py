@@ -29,8 +29,10 @@ import torch.nn.functional as F
 from torch import nn
 
 from lofop.capabilities import check_training
+from lofop.core.device import resolve_device
 from lofop.core.exceptions import LofopError, ModelError, missing_dependency
 from lofop.core.logging import get_logger
+from lofop.hub_revisions import hub_options
 from lofop.ocr import (
     CHECKPOINT_MARKER,
     IGNORE_TEXT,
@@ -141,7 +143,7 @@ class LofopOCRModel(OCRModel):
         self.network = HUB.build(spec)
         if checkpoint is not None:
             self.network.load_state_dict(checkpoint["state_dict"])
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         self.network.to(self.device).eval()
         self._setup(score_threshold if score_threshold is not None else text_score)
         self.engine = _TorchEngine(self)
@@ -149,9 +151,7 @@ class LofopOCRModel(OCRModel):
     # -- device -----------------------------------------------------------------------
 
     def to(self, device: Any) -> LofopOCRModel:
-        target = torch.device(device)
-        if target.type == "cuda" and not torch.cuda.is_available():
-            raise LofopError("CUDA is not available", context={"device": str(device)})
+        target = resolve_device(device)
         self.network.to(target)
         self.device = target
         return self
@@ -736,7 +736,7 @@ class DocTRModel(OCRModel):
                  score_threshold: float | None = None, predictor: Any = None) -> None:
         self.spec = ocr_spec(model)
         self.name = self.spec.name
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         if predictor is None:
             try:
                 from doctr.models import detection, ocr_predictor, recognition
@@ -899,6 +899,8 @@ class TrOCRModel(OCRModel):
         weights: A Hugging Face id or local folder (a fine-tuned model).
         detector: Optional OCR model whose boxes TrOCR reads.
         device: ``"cpu"`` / ``"cuda"``.
+        revision: Version of the hub model (a branch or commit id); the
+            published ones default to the commit LOFOP was tested with.
         hf_model / processor: Already-loaded ``transformers`` objects.
         max_new_tokens: Longest line read.
     """
@@ -906,7 +908,8 @@ class TrOCRModel(OCRModel):
     def __init__(self, model: str = "trocr-small", *, weights: str | Path | None = None,
                  detector: Any = None, device: str | None = None, text_score: float = 0.0,
                  score_threshold: float | None = None, hf_model: Any = None,
-                 processor: Any = None, max_new_tokens: int = 64) -> None:
+                 processor: Any = None, max_new_tokens: int = 64,
+                 revision: str | None = None) -> None:
         self.spec = ocr_spec(model)
         self.name = self.spec.name
         self.source = str(weights or self.spec.source)
@@ -916,11 +919,13 @@ class TrOCRModel(OCRModel):
             except ModuleNotFoundError as exc:
                 raise missing_dependency("transformers", "models",
                                          feature=f"LOFOP({self.name!r})") from exc
+            version = hub_options(self.source, revision)
             hf_model = hf_model or transformers.VisionEncoderDecoderModel.from_pretrained(
-                self.source)
-            processor = processor or transformers.TrOCRProcessor.from_pretrained(self.source)
+                self.source, **version)
+            processor = processor or transformers.TrOCRProcessor.from_pretrained(
+                self.source, **version)
         self.hf_model, self.processor = hf_model, processor
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         self.hf_model.to(self.device).eval()
         self.max_new_tokens = int(max_new_tokens)
         if isinstance(detector, str):

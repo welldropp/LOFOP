@@ -50,9 +50,11 @@ from typing import Any
 
 from lofop.api import LOFOP
 from lofop.capabilities import check_training
+from lofop.core.device import resolve_device
 from lofop.core.exceptions import LofopError, ModelError, missing_dependency
 from lofop.core.logging import get_logger
 from lofop.deploy.postprocess import Results, as_pil_image, postprocess_query
+from lofop.hub_revisions import hub_options
 from lofop.version import __version__
 from lofop.zoo import (
     EXCLUDED_RFDETR_CLASSES,
@@ -117,7 +119,7 @@ class DetrModel(LOFOP):
         if self.spec.family != self.family:
             raise ModelError(f"{model!r} is not an {self.family} model")
         torch = _require("torch", "PyTorch")
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.device = resolve_device(device)
         self.dtype = torch.float32
         self.score_threshold = float(score_threshold)
         self.max_detections = int(max_detections)
@@ -285,10 +287,7 @@ class DetrModel(LOFOP):
 
     def to(self, device: Any) -> DetrModel:
         """Move the model to ``device``; returns ``self`` for chaining."""
-        torch = _require("torch", "PyTorch")
-        target = torch.device(device)
-        if target.type == "cuda" and not torch.cuda.is_available():
-            raise LofopError("CUDA is not available", context={"device": str(device)})
+        target = resolve_device(device)
         self._move(target)
         self.device = target
         return self
@@ -328,7 +327,9 @@ class RTDETRModel(DetrModel):
 
     Returned by ``LOFOP("rtdetr-l")`` and the other RT-DETR names; see
     :class:`DetrModel` for the arguments. ``hf_model`` / ``processor`` accept
-    already-loaded ``transformers`` objects instead of downloading.
+    already-loaded ``transformers`` objects instead of downloading. The
+    published models load at the commit LOFOP was tested with
+    (:mod:`lofop.hub_revisions`); ``revision`` picks another one.
     """
 
     family = "rtdetr"
@@ -337,16 +338,18 @@ class RTDETRModel(DetrModel):
     default_model = "rtdetr-l"
 
     def __init__(self, model: str | None = None, *, hf_model: Any = None,
-                 processor: Any = None, **kwargs: Any) -> None:
+                 processor: Any = None, revision: str | None = None, **kwargs: Any) -> None:
         model = model or self.default_model
         super().__init__(model, **kwargs)
         source = str(self.weights or self.spec.source)
+        version = hub_options(source, revision)
         if hf_model is None:
             transformers = _require("transformers", "transformers")
-            hf_model = transformers.AutoModelForObjectDetection.from_pretrained(source)
+            hf_model = transformers.AutoModelForObjectDetection.from_pretrained(
+                source, **version)
             if processor is None:
                 try:
-                    processor = transformers.AutoImageProcessor.from_pretrained(source)
+                    processor = transformers.AutoImageProcessor.from_pretrained(source, **version)
                 except Exception:  # processor config is optional; defaults below match
                     processor = None
         model_type = getattr(getattr(hf_model, "config", None), "model_type", None)
@@ -954,17 +957,18 @@ class GroundingDINOModel(DetrModel):
 
     def __init__(self, model: str | None = None, *, hf_model: Any = None,
                  processor: Any = None, text_prompts: str | list[str] | None = None,
-                 **kwargs: Any) -> None:
+                 revision: str | None = None, **kwargs: Any) -> None:
         model = model or self.default_model
         super().__init__(model, **kwargs)
         source = str(self.weights or self.spec.source)
+        version = hub_options(source, revision)
         if hf_model is None or processor is None:
             transformers = _require("transformers", "transformers")
             if hf_model is None:
                 hf_model = transformers.AutoModelForZeroShotObjectDetection.from_pretrained(
-                    source)
+                    source, **version)
             if processor is None:
-                processor = transformers.AutoProcessor.from_pretrained(source)
+                processor = transformers.AutoProcessor.from_pretrained(source, **version)
         model_type = getattr(getattr(hf_model, "config", None), "model_type", None)
         if model_type not in self.model_types:
             raise ModelError(

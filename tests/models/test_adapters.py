@@ -6,6 +6,7 @@ with rfdetr's prediction interface.
 """
 
 import json
+import re
 import subprocess
 import sys
 import types
@@ -21,6 +22,7 @@ from PIL import Image  # noqa: E402
 from lofop import LOFOP, Results  # noqa: E402
 from lofop.api import OnnxModel  # noqa: E402
 from lofop.core.exceptions import LofopError, ModelError  # noqa: E402
+from lofop.hub_revisions import HUB_REVISIONS  # noqa: E402
 from lofop.models.adapters import RFDETRModel, RTDETRModel  # noqa: E402
 from lofop.zoo import (  # noqa: E402
     ADAPTER_MODELS,
@@ -323,13 +325,17 @@ def test_rtdetr_loads_the_mapped_checkpoint(monkeypatch):
     tiny_model = transformers.RTDetrForObjectDetection(_tiny_rtdetr_config(transformers))
     processor = transformers.RTDetrImageProcessor(size={"height": 64, "width": 64})
 
-    def tiny_from(source):
-        loaded["source"] = source
+    def tiny_from(source, **options):
+        loaded.update(source=source, options=options)
         return tiny_model
+
+    def processor_from(source, **options):
+        loaded["processor"] = (source, options)
+        return processor
 
     fake = types.SimpleNamespace(
         AutoModelForObjectDetection=types.SimpleNamespace(from_pretrained=tiny_from),
-        AutoImageProcessor=types.SimpleNamespace(from_pretrained=lambda source: processor),
+        AutoImageProcessor=types.SimpleNamespace(from_pretrained=processor_from),
     )
     monkeypatch.setitem(sys.modules, "transformers", fake)
     model = LOFOP("rtdetr-x", device="cpu")
@@ -337,8 +343,24 @@ def test_rtdetr_loads_the_mapped_checkpoint(monkeypatch):
     assert isinstance(model, RTDETRModel) and model.image_size == 64
     LOFOP("rtdetr-v2-m", device="cpu")
     assert loaded["source"] == "PekingU/rtdetr_v2_r34vd"
+    # Audit A45: published models load at a fixed commit, the processor too.
+    pinned = {"revision": HUB_REVISIONS["PekingU/rtdetr_v2_r34vd"]}
+    assert loaded["options"] == pinned
+    assert loaded["processor"] == ("PekingU/rtdetr_v2_r34vd", pinned)
+    LOFOP("rtdetr-l", device="cpu", revision="main")
+    assert loaded["options"] == {"revision": "main"} == loaded["processor"][1]
     LOFOP("rtdetr-l", weights="my/finetuned", device="cpu")
-    assert loaded["source"] == "my/finetuned"
+    assert loaded["source"] == "my/finetuned" and loaded["options"] == {}
+
+
+def test_every_published_hub_model_has_a_pinned_commit():
+    from lofop.ocr import OCR_MODELS
+    from lofop.zoo import ADAPTER_MODELS
+
+    sources = {s.source for s in ADAPTER_MODELS.values() if s.family != "rfdetr"}
+    sources |= {s.source for s in OCR_MODELS.values() if s.family == "trocr"}
+    assert sources == set(HUB_REVISIONS)
+    assert all(re.fullmatch(r"[0-9a-f]{40}", commit) for commit in HUB_REVISIONS.values())
 
 
 def test_rtdetr_refuses_other_architectures():
