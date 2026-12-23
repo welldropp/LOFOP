@@ -121,7 +121,7 @@ all = [
 [project.urls]
 Homepage = "https://github.com/tedo001/LOFOP"
 Repository = "https://github.com/tedo001/LOFOP"
-Documentation = "https://github.com/tedo001/LOFOP/blob/main/MANUAL.md"
+Documentation = "https://github.com/tedo001/LOFOP/blob/tedo/MANUAL.md"
 Issues = "https://github.com/tedo001/LOFOP/issues"
 
 [project.entry-points."lofop.plugins"]

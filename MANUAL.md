@@ -71,7 +71,7 @@ pip install -e ".[dev]"        # framework + dev tools (pytest, ruff, build, twi
 pip install -e ".[dev,models,deploy]"   # combine extras
 ```
 
-Maintainers: release steps (PyPI + AUR) are in [`docs/packaging.md`](packaging.md).
+Maintainers: release steps (PyPI + AUR) are in [`docs/packaging.md`](docs/packaging.md).
 
 ### Platform notes
 
@@ -196,7 +196,9 @@ lofop train --config configs/train/example.yaml --resume   # continue from last.
 ```
 
 Reads a training config (see [section 7](#7-training)), trains, checkpoints to
-`training.checkpoint_dir`, and evaluates if a validation set is configured.
+`training.checkpoint_dir`, and evaluates if a validation set is configured. It runs the same code
+as `LOFOP(...).train(...)`, so `training:` takes every option of `train()`, for example
+`recipe: coco` and `recipe_options: {mixup_probability: 0.1}`.
 
 ### 4.4 `lofop benchmark`
 
@@ -270,7 +272,7 @@ lofop evaluate --config lofop-s --checkpoint runs/train/best.pt \
     --format coco --source instances_val.json --image-root images/
 lofop evaluate --config lofop-s --checkpoint best.pt \
     --format yolo --source dataset_root/ --json -o metrics.json
-lofop evaluate --config lofop-s --checkpoint best.pt --data coco --split val   # hub dataset
+lofop evaluate --model best.pt --data coco --split val   # hub dataset; the file knows its model
 lofop evaluate --config lofop-s --checkpoint best.pt --data coco --protocol coco
 ```
 
@@ -518,9 +520,10 @@ formats.
 | `yolo` | dataset root directory | `classes.txt`, `images/`, `labels/*.txt` (normalized cxcywh) |
 | `voc` | dataset root directory | `Annotations/*.xml`, `JPEGImages/` |
 
-Round-trip caveats: COCO preserves category/image ids, `iscrowd` and masks; YOLO reassigns contiguous
-class indices (inherent to the format) and reads image sizes from the files; VOC preserves the
-`difficult` flag. Full reference: [`docs/data.md`](docs/data.md).
+Round-trip caveats: COCO preserves category/image ids, `iscrowd` and masks; YOLO and VOC cannot mark
+crowd regions, so those are left out, with a warning; YOLO reassigns contiguous class indices
+(inherent to the format) and reads image sizes from the files; VOC preserves the `difficult` flag.
+Full reference: [`docs/data.md`](docs/data.md).
 
 The dataset hub prepares `coco`, `coco128`, `voc` and `objects365` for you
 (section 4.2): `model.train(data="coco128")` downloads the 128-image smoke-test set on

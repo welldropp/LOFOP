@@ -8,7 +8,6 @@ on:
   push:
     branches: [main, tedo]
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read

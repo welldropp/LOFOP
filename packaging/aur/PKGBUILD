@@ -7,21 +7,25 @@
 # .SRCINFO (`makepkg --printsrcinfo > .SRCINFO`), and push to the AUR.
 
 pkgname=lofop
-pkgver=0.1.0
+pkgver=1.4.0
 pkgrel=1
 pkgdesc="LOFOP: a modular, enterprise-grade computer vision framework"
 arch=('any')
 url="https://github.com/tedo001/LOFOP"
 license=('Apache-2.0')
-depends=('python' 'python-yaml' 'python-pillow')
+depends=('python' 'python-yaml' 'python-pillow' 'python-numpy')
 optdepends=(
   'python-pytorch: models, training, and export (lofop.models / lofop.training)'
+  'python-torchvision: RT-DETR, D-FINE and RF-DETR models'
   'python-onnx: ONNX export'
   'python-onnxruntime: ONNX export verification and inference'
+  'python-opencv: videos, cameras and live windows'
   'gcc: build the native C++ ops fast path'
 )
 makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools')
 source=("https://files.pythonhosted.org/packages/source/${pkgname:0:1}/${pkgname}/${pkgname}-${pkgver}.tar.gz")
+# SKIP until this version is on PyPI; `updpkgsums` then writes the real checksum.
+# Never push the package with SKIP.
 sha256sums=('SKIP')
 
 build() {

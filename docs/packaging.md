@@ -65,17 +65,17 @@ makepkg -si                                 # optional: build+install locally to
 # Push to the AUR (requires an AUR account + registered SSH key):
 git clone ssh://aur@aur.archlinux.org/lofop.git aur-lofop
 cp PKGBUILD .SRCINFO aur-lofop/
-cd aur-lofop && git commit -am "lofop 1.2.1" && git push
+cd aur-lofop && git commit -am "lofop 1.4.0" && git push
 ```
 
 After that, `yay -S lofop` (or any AUR helper) installs it. Optional features map to AUR
-optdepends: `python-pytorch` for models/training, `python-onnx`/`python-onnxruntime` for export,
-`gcc` for the native C++ ops.
+optdepends: `python-pytorch`/`python-torchvision` for models/training, `python-onnx`/`python-onnxruntime` for
+export, `python-opencv` for video, `gcc` for the native C++ ops.
 
 ## Version bumping
 
-The version is defined in four places that must stay in sync: `lofop/version.py`, `pyproject.toml`,
-`cpp/CMakeLists.txt` and `cpp/include/lofop/lofop.hpp` (`python scripts/check_version_sync.py`
-compares them). The changelog, the README, the SDK Book and the manual name it too, which
+The version is defined in five places that must stay in sync: `lofop/version.py`, `pyproject.toml`,
+`cpp/CMakeLists.txt`, `cpp/include/lofop/lofop.hpp` and `packaging/aur/PKGBUILD`
+(`python scripts/check_version_sync.py` compares them). The changelog, the README, the SDK Book and the manual name it too, which
 `tests/test_version_sync.py` checks. When you tag, put the date in the changelog heading; after the
-PyPI release, update the AUR `pkgver`.
+PyPI release, run `updpkgsums` for the AUR package (see above).
