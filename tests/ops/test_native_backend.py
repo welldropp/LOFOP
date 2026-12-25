@@ -53,6 +53,25 @@ class TestCudaTier:
             build_native(cuda=True)
 
     @staticmethod
+    def test_the_build_keeps_the_results_of_the_python_ops(monkeypatch, tmp_path):
+        # nvcc fuses multiply and add by default, which changes the last bit.
+        from pathlib import Path
+
+        from lofop.ops import native
+
+        commands = []
+
+        def run(cmd, **kwargs):
+            commands.append(cmd)
+            Path(cmd[cmd.index("-o") + 1]).write_bytes(b"library")
+
+        monkeypatch.setattr(native.shutil, "which", lambda name: name)
+        monkeypatch.setattr(native.subprocess, "run", run)
+        monkeypatch.setattr(native, "_candidate_paths", lambda stem: [tmp_path / f"{stem}.so"])
+        native.build_native(cuda=True, force=True)
+        assert len(commands) == 1 and "--fmad=false" in commands[0]
+
+    @staticmethod
     def test_load_without_library_returns_none():
         from lofop.ops.native import _CUDA_LIB_STEM, find_library, load_native_cuda
 

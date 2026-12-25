@@ -236,9 +236,11 @@ def _build_cuda(*, force: bool, compiler: str | None) -> Path:
     errors: list[str] = []
 
     def build(path: Path) -> None:
-        cmd = [nvcc, "-O3", "-std=c++17", "--shared", str(_CUDA_SOURCE), "-o", str(path)]
+        # --fmad=false: no fused multiply-add, as in _build_command.
+        cmd = [nvcc, "-O3", "--fmad=false", "-std=c++17", "--shared"]
         if not _IS_WINDOWS:
-            cmd[4:4] = ["-Xcompiler", "-fPIC"]
+            cmd += ["-Xcompiler", "-fPIC"]
+        cmd += [str(_CUDA_SOURCE), "-o", str(path)]
         subprocess.run(cmd, check=True, capture_output=True, text=True)
 
     for target in _candidate_paths(_CUDA_LIB_STEM):
