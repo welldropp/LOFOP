@@ -3,6 +3,7 @@
 import sys
 import types
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -80,6 +81,35 @@ class TestExport:
                 DenseExportWrapper(model), path,
                 torch.randn(1, 3, IMAGE_SIZE, IMAGE_SIZE), tolerance=-1.0,
             )
+
+    @staticmethod
+    @pytest.mark.parametrize("broken", [float("nan"), float("inf")])
+    def test_verification_refuses_a_graph_that_outputs_no_numbers(model, tmp_path, broken):
+        import onnx
+
+        from lofop.core.exceptions import LofopError
+        from lofop.deploy.onnx_export import verify_onnx
+
+        path = tmp_path / "model.onnx"
+        export_onnx(model, path, image_size=IMAGE_SIZE, verify=False)
+        graph = onnx.load(str(path))
+        weight = next(w for w in graph.graph.initializer if w.name.endswith("weight"))
+        values = np.full(tuple(weight.dims), broken, dtype=np.float32)
+        weight.CopyFrom(onnx.numpy_helper.from_array(values, weight.name))
+        onnx.save(graph, str(path))
+        with pytest.raises(LofopError, match="diverge"):
+            verify_onnx(DenseExportWrapper(model), path,
+                        torch.rand(1, 3, IMAGE_SIZE, IMAGE_SIZE), tolerance=1e-4)
+
+    @staticmethod
+    def test_scaled_difference_with_missing_numbers():
+        nan, inf = float("nan"), float("inf")
+        number, broken = torch.tensor([1.0, 2.0]), torch.tensor([1.0, nan])
+        assert float(scaled_difference(number, broken)) == inf
+        assert float(scaled_difference(broken, number)) == inf
+        assert float(scaled_difference(number, torch.tensor([1.0, inf]))) == inf
+        assert float(scaled_difference(torch.tensor([inf, 2.0]), number)) == inf
+        assert float(scaled_difference(torch.tensor([inf, nan]), torch.tensor([inf, nan]))) == 0.0
 
     @staticmethod
     def test_dynamic_export_runs_at_unseen_sizes(model, tmp_path):

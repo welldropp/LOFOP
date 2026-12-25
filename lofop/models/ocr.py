@@ -705,8 +705,9 @@ def _onnx(graph: nn.Module, path: Path, example: torch.Tensor, opset: int, verif
         with torch.no_grad():
             expected = graph(probe).numpy()
         actual = session.run(None, {name_in: probe.numpy()})[0]
-        diff = float(abs(expected - actual).max())
-        if expected.shape != actual.shape or diff > 1e-3:
+        same_shape = expected.shape == actual.shape
+        diff = float(abs(expected - actual).max()) if same_shape else float("inf")
+        if not diff <= 1e-3:  # also refuses NaN
             raise LofopError("The exported OCR graph diverges from PyTorch",
                              context={"file": str(path), "max_diff": diff})
 
