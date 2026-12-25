@@ -285,7 +285,7 @@ with small random models (`tests/models/test_capabilities.py`, `test_pipelines.p
 | **docTR** (`doctr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [10] |
 | **TrOCR** (`trocr-*`) | ✓ | ✓ | ✓ [11] | — | — | ✓ | — | — | — | — |
 
-[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place.<br>
+[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place; for D-FINE it fails on PyTorch 2.10 and is tested from 2.14 on.<br>
 [2] `torchrun --nproc_per_node=<GPUs> train.py`.<br>
 [3] From a segmentation or pose model the C++ SDK reads the boxes only.<br>
 [4] The C++ SDK refuses the file with a clear error: these models stretch the image, which it does not do. Use `LOFOP("model.onnx")` in Python.<br>
@@ -484,7 +484,8 @@ From a source checkout instead:
 pip install -e ".[dev]"          # framework + dev tools (pytest, ruff, build, twine)
 ```
 
-Requires Python 3.10+. The core, data, runtime and ops layers stay torch-free
+Requires Python 3.10+; use 3.11 or newer for pictures from strangers
+([why](SECURITY.md#minimum-versions)). The core, data, runtime and ops layers stay torch-free
 at import, so an inference host can run exported models without loading
 PyTorch. Maintainer release steps live in [`docs/packaging.md`](docs/packaging.md).
 
