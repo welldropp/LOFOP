@@ -4,6 +4,48 @@ All notable changes to LOFOP are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+**1.3.3 and older are affected.** [SECURITY.md](SECURITY.md) lists what LOFOP checks and what it
+cannot.
+
+- **Downloading `coco128` could overwrite any file of the user.** It used plain `http` without a
+  checksum, and the names in the annotation file became file names unchecked, so anyone on the
+  network path could write, for example, `~/.bashrc`. An annotation file could also copy local
+  files into the dataset. COCO now comes over `https`, COCO and VOC archives must match a pinned
+  checksum, and names or addresses that leave the dataset directory are refused.
+- **Old library versions broke LOFOP's promise that a checkpoint cannot run code.** The minimum
+  versions rise: torch 2.10, torchvision 0.25, transformers 5.10, rfdetr 1.13, onnx 1.22, onnxscript
+  0.5.7, onnxruntime 1.18, opencv-python-headless 4.8.1.78, pillow 13.0 (12.3 on Python 3.10). The
+  GPU Docker image moves from PyTorch 2.4.1 to 2.14.1. **PyTorch 2.10 has no packages for Intel
+  Macs.**
+- **The C++ SDK could read outside its memory with a damaged ONNX model**, and could be made to
+  allocate gigabytes by a damaged model or image file. Both are refused now. `lofop.runtime`
+  raises a clear `LofopError` for the same files instead of an `IndexError`.
+- **Converting a COCO dataset to YOLO or VOC could copy a private file** (such as an SSH key) into
+  the result, when the annotation file named it. Only pictures are copied.
+- **A `.jpg` that is really another format is refused.** Pillow goes by content, so a renamed
+  PostScript file could start Ghostscript. LOFOP opens JPEG, PNG, BMP, GIF, TIFF, WebP, PPM, AVIF and
+  JPEG 2000.
+- The Hugging Face token is no longer sent over `http`, neither after a redirect nor to a hub mirror
+  on another machine.
+- The user name and password in a camera address no longer appear in error messages and file names.
+- An OCR model can no longer point at a recognizer file outside its own folder.
+- The CI and release workflows run pinned actions and verify what they download, and a release waits
+  for the test suite. The Arch package verifies its source.
+
+### Fixed
+- **An ONNX export could be wrong without an error.** The check after the export accepted a model
+  that outputs NaN, and onnxscript before 0.5.7 can write such files: two layers that read the same
+  input got the same bias. The check now refuses NaN and infinite outputs, and onnxscript 0.5.7 is
+  the minimum. **If you exported with an older onnxscript, export the model again.**
+- **A resumed training run could replace `best.pt` with a worse epoch**, when it was stopped right
+  after its best epoch: `last.pt` recorded the best result of the epoch before.
+- **A compiled ops library from an older LOFOP version stayed in use after an upgrade** and could
+  give that version's results. Its name now holds a checksum of the C++ sources. After an upgrade
+  that changes them, LOFOP logs a warning and uses the Python ops until you run `build_native()`.
+
 ## [1.3.3] - 2026-12-23
 
 **Not a drop-in update, despite the small version step:** two model families and TensorRT export
