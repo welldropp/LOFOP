@@ -31,7 +31,8 @@ cannot.
 - The Hugging Face token is no longer sent over `http`, neither after a redirect nor to a hub mirror
   on another machine.
 - The login and the tokens in a camera or stream address no longer appear in error messages and file
-  names. When LOFOP cannot tell where a password ends, it shows `***` instead of the address.
+  names, also for addresses LOFOP cannot open, such as `rtsps://`. When LOFOP cannot tell where a
+  password ends, it shows `***` instead of the address.
 - An OCR model can no longer point at a recognizer file outside its own folder.
 - The CI and release workflows run pinned actions and verify what they download, and a release waits
   for the test suite. The Arch package verifies its source.

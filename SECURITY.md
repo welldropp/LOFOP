@@ -37,8 +37,12 @@ These files can come from a stranger. LOFOP checks them, and a test covers each 
 - **Pictures.** Only common photo formats are opened, whatever the file is called.
 - **Weights from the hub** must match the SHA-256 checksum that LOFOP or the hub publishes.
 - **Your Hugging Face token** goes to the configured hub only, and never over plain `http` to
-  another machine. The login and the tokens in a camera or stream address stay
-  out of file names and error messages.
+  another machine.
+- **Camera and stream addresses.** The login, the query and `name=value` parts of the path stay out
+  of LOFOP's file names and error messages. An address where LOFOP cannot tell what is secret is
+  shown as `***`. Two things stay visible: a secret that is itself a part of the path
+  (`https://host/SECRET/live.m3u8`), and whole addresses in warnings that OpenCV and FFmpeg print
+  themselves.
 
 ## What you must still trust
 

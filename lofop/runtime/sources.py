@@ -28,6 +28,10 @@ IMAGE_SUFFIXES = frozenset(
 )
 VIDEO_SUFFIXES = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg"})
 _STREAM_PREFIXES = ("rtsp://", "rtmp://", "http://", "https://")
+#: Scheme, host with login, and the rest. Any scheme, also one LOFOP cannot open: the
+#: error says so. One slash is enough, because pathlib drops the second. Two letters at
+#: least, so that ``C:/photos`` is a path.
+_ADDRESS = re.compile(r"([a-z][a-z0-9+.-]+:[/\\]+)([^/\\?#]*)(.*)", re.IGNORECASE | re.DOTALL)
 
 
 def iter_sources(source: Any, *, vid_stride: int = 1) -> Iterator[tuple[Any, str | None]]:
@@ -89,29 +93,26 @@ def _is_single_image(source: Any) -> bool:
     return getattr(source, "ndim", None) in (2, 3)
 
 
-def _without_secrets(url: str) -> str:
-    """``url`` for messages and file names, without anything that may be secret.
+def _without_secrets(source: str) -> str:
+    """``source`` for messages and file names, without anything that may be secret.
 
-    Cameras take the login before an ``@`` (``rtsp://user:password@camera/live``)
-    or in the path (``rtsp://camera/user=admin&password=...``), and services take
-    a token after ``?``. So only the host and the path before the first ``?``,
-    ``#`` or ``name=value`` remain.
+    Paths come back unchanged. Of an address, the host and the path up to the first
+    ``?``, ``#`` or ``name=value`` remain: cameras take the login before an ``@``
+    (``rtsp://user:password@camera/live``) or in the path
+    (``rtsp://camera/user=admin&password=...``), and services take a token after ``?``.
 
-    Everything up to the last ``@`` is the login, also when its password holds an
-    unescaped ``/``, ``?`` or ``#``. Only when that ``@`` looks like part of a query
-    value (``https://host/live?user=me@example.com``) is the host in front of it.
-    A ``:`` there may start a password, so then nothing of the address is shown.
+    An ``@`` behind the host is either part of a query or the end of a password with
+    an unescaped ``/``, ``?`` or ``#``. Which one cannot be known, and each reading
+    would show the secret of the other, so then nothing of the address is shown.
     """
-    def host_and_path(text: str) -> str:
-        return re.split(r"[?#]|/[^/?#]*=", text)[0]
-
-    scheme, address = url.split("://", 1)
-    front, _, back = address.rpartition("@")
-    in_query = re.search(r"[/?#]", front) and (
-        re.search(r"[/?#].*=", front) or re.match(r"[^/?#]*[=&]", back)
-    )
-    shown = host_and_path(front if in_query else back)
-    return f"{scheme}://{'***' if in_query and ':' in shown else shown}"
+    match = _ADDRESS.match(source)
+    if match is None:
+        return source
+    scheme, host, rest = match.groups()
+    if "@" in rest:
+        return f"{scheme}***"
+    path = re.split(r"[?#]|[/\\][^/\\?#]*(?:=|%3D)", rest, flags=re.IGNORECASE)[0]
+    return scheme + host.rpartition("@")[2] + path
 
 
 def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, str | None]]:
@@ -128,7 +129,9 @@ def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, s
     if not path.exists() and any(char in text for char in "*?["):
         matches = sorted(Path(p) for p in glob.glob(text) if Path(p).is_file())
         if not matches:
-            raise LofopError("No files match the pattern", context={"pattern": text})
+            raise LofopError(
+                "No files match the pattern", context={"pattern": _without_secrets(text)}
+            )
         for match in matches:
             yield from _iter_path(match, vid_stride)
         return
@@ -143,7 +146,7 @@ def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, s
             yield from _iter_path(file, vid_stride)
         return
     if not path.is_file():
-        raise LofopError("Source not found", context={"path": text})
+        raise LofopError("Source not found", context={"path": _without_secrets(text)})
     if path.suffix.lower() in VIDEO_SUFFIXES:
         yield from _iter_video(str(path), path.stem, vid_stride)
         return
@@ -152,9 +155,7 @@ def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, s
 
 def _iter_video(target: str | int, stem: str, stride: int = 1) -> Iterator[tuple[Any, str]]:
     """Decode every ``stride``-th frame with OpenCV, as RGB uint8 arrays."""
-    shown = str(target)
-    if shown.startswith(_STREAM_PREFIXES):
-        shown = _without_secrets(shown)
+    shown = _without_secrets(str(target))
     try:
         import cv2
     except ModuleNotFoundError as exc:
