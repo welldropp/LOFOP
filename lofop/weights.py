@@ -139,7 +139,7 @@ def _download(filename: str, target: Path, expected: str | None) -> Path:
     from lofop.data.hub import download_file
 
     url = hub_file_url(filename)
-    headers = _auth_headers()
+    headers = _auth_headers(url)
     hub_hash = _probe(url, filename, headers)
     sha256 = expected or hub_hash
     logger.info("Downloading %s from %s", filename, url)
@@ -156,7 +156,11 @@ def _download(filename: str, target: Path, expected: str | None) -> Path:
     return target
 
 
-def _auth_headers() -> dict[str, str]:
+def _auth_headers(url: str) -> dict[str, str]:
+    """The Hugging Face token, unless it would travel unencrypted to another machine."""
+    address = urllib.parse.urlsplit(url)
+    if address.scheme != "https" and address.hostname not in ("127.0.0.1", "::1", "localhost"):
+        return {}
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     return {"Authorization": f"Bearer {token}"} if token else {}
 

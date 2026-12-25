@@ -14,6 +14,7 @@ decoding uses OpenCV when it is installed and is the only optional piece.
 from __future__ import annotations
 
 import glob
+import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -88,10 +89,23 @@ def _is_single_image(source: Any) -> bool:
     return getattr(source, "ndim", None) in (2, 3)
 
 
+def _without_secrets(url: str) -> str:
+    """``url`` for messages and file names: no user, password, query or fragment.
+
+    Cameras put the login in the address (``rtsp://user:password@camera/live``)
+    and services a token after ``?``. An address with an unescaped ``@``, ``/``
+    or ``#`` in its password cannot be split reliably, so everything up to the
+    last ``@`` goes.
+    """
+    return re.split("[?#]", re.sub(r"^(\w+://).*@", r"\1", url))[0]
+
+
 def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, str | None]]:
     text = str(source)
     if text.startswith(_STREAM_PREFIXES):
-        yield from _iter_video(text, text.rsplit("/", 1)[-1] or "stream", vid_stride)
+        address = _without_secrets(text).split("://", 1)[1]
+        name = address.partition("/")[2].rsplit("/", 1)[-1]
+        yield from _iter_video(text, name or "stream", vid_stride)
         return
     if text.isdigit() and not Path(source).exists():  # "0": a camera index, as on the CLI
         yield from _iter_video(int(text), f"camera{text}", vid_stride)
@@ -124,17 +138,20 @@ def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, s
 
 def _iter_video(target: str | int, stem: str, stride: int = 1) -> Iterator[tuple[Any, str]]:
     """Decode every ``stride``-th frame with OpenCV, as RGB uint8 arrays."""
+    shown = str(target)
+    if shown.startswith(_STREAM_PREFIXES):
+        shown = _without_secrets(shown)
     try:
         import cv2
     except ModuleNotFoundError as exc:
         raise LofopError(
             "Reading video files, streams or cameras needs OpenCV: "
             "pip install opencv-python-headless (or pass decoded frames instead)",
-            context={"source": str(target)},
+            context={"source": shown},
         ) from exc
     capture = cv2.VideoCapture(target)
     if not capture.isOpened():
-        raise LofopError("Cannot open video source", context={"source": str(target)})
+        raise LofopError("Cannot open video source", context={"source": shown})
     try:
         index = 0
         while True:

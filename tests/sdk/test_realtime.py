@@ -201,6 +201,44 @@ class TestVideo:
         assert [n for _, n in iter_sources(url, vid_stride=2)] == ["live_0", "live_2"]
         assert opened == [0, 0, url]
 
+    @staticmethod
+    @pytest.mark.parametrize(("url", "name"), [
+        ("rtsp://admin:hunter2@camera.local/live", "live_0"),
+        ("rtsp://admin:hunter2@camera.local", "stream_0"),
+        ("rtsp://admin:hun/ter2@camera.local/live", "live_0"),  # not escaped, still hidden
+        ("rtsp://admin:hunter2#1@camera.local/live", "live_0"),
+        ("https://host/cam/live.m3u8?token=hunter2", "live.m3u8_0"),
+        ("http://camera.local:8080/", "stream_0"),
+    ])
+    def test_a_camera_login_stays_out_of_names_and_errors(monkeypatch, url, name):
+        cv2 = pytest.importorskip("cv2")
+        opened = []
+
+        class Capture:
+            works = True
+
+            def __init__(self, target):
+                opened.append(target)
+                self.left = 1
+
+            def isOpened(self):  # noqa: N802 - OpenCV's name
+                return self.works
+
+            def read(self):
+                self.left -= 1
+                return self.left >= 0, numpy.zeros((4, 4, 3), dtype="uint8")
+
+            def release(self):
+                pass
+
+        monkeypatch.setattr(cv2, "VideoCapture", Capture)
+        assert [n for _, n in iter_sources(url)] == [name]
+        Capture.works = False
+        with pytest.raises(LofopError, match="Cannot open video source") as error:
+            list(iter_sources(url))
+        assert "ter2" not in str(error.value) and "admin" not in str(error.value)
+        assert opened == [url, url]  # OpenCV still gets the whole address
+
 
 # -- show= ------------------------------------------------------------------------------
 
