@@ -37,7 +37,8 @@ These files can come from a stranger. LOFOP checks them, and a test covers each 
 - **Pictures.** Only common photo formats are opened, whatever the file is called.
 - **Weights from the hub** must match the SHA-256 checksum that LOFOP or the hub publishes.
 - **Your Hugging Face token** goes to the configured hub only, and never over plain `http` to
-  another machine. The login in a camera address stays out of file names and error messages.
+  another machine. The login and the tokens in a camera or stream address stay
+  out of file names and error messages.
 
 ## What you must still trust
 

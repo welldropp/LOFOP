@@ -209,6 +209,17 @@ class TestVideo:
         ("rtsp://admin:hunter2#1@camera.local/live", "live_0"),
         ("https://host/cam/live.m3u8?token=hunter2", "live.m3u8_0"),
         ("http://camera.local:8080/", "stream_0"),
+        ("rtsp://admin:hunter2=@camera.local/live", "live_0"),
+        # Cameras that take the login in the path.
+        ("rtsp://10.0.0.5:554/user=admin&password=hunter2&channel=1&stream=0.sdp?real", "stream_0"),
+        # An "@" in the query is not the end of a login.
+        ("https://host/live.m3u8?user=me@x.com&token=hunter2", "live.m3u8_0"),
+        ("https://host/live.m3u8?me@x.com&token=hunter2", "live.m3u8_0"),
+        ("https://host/live.m3u8?token=hun@ter2", "live.m3u8_0"),
+        # A password or a port and a query: nothing of it is safe to show.
+        ("rtsp://admin:hunter2/a?b=c@camera.local/live", "stream_0"),
+        ("https://host:8443/live?user=me@x.com&token=hunter2", "stream_0"),
+        ("rtsp://admin:hunter2@camera.local/live?user=me@x.com", "stream_0"),
     ])
     def test_a_camera_login_stays_out_of_names_and_errors(monkeypatch, url, name):
         cv2 = pytest.importorskip("cv2")
@@ -238,6 +249,18 @@ class TestVideo:
             list(iter_sources(url))
         assert "ter2" not in str(error.value) and "admin" not in str(error.value)
         assert opened == [url, url]  # OpenCV still gets the whole address
+
+    @staticmethod
+    @pytest.mark.parametrize(("url", "shown"), [
+        ("rtsp://admin:hunter2@camera.local:554/live?x=1", "rtsp://camera.local:554/live"),
+        ("https://host/live.m3u8?sig=a@b", "https://host/live.m3u8"),
+        ("rtsp://10.0.0.5:554/user=admin&password=hunter2&channel=1", "rtsp://10.0.0.5:554"),
+        ("https://host:8443/live?user=me@x.com", "https://***"),
+    ])
+    def test_errors_name_the_camera_where_that_is_safe(url, shown):
+        from lofop.runtime.sources import _without_secrets
+
+        assert _without_secrets(url) == shown
 
 
 # -- show= ------------------------------------------------------------------------------

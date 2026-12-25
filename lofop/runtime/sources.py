@@ -90,14 +90,28 @@ def _is_single_image(source: Any) -> bool:
 
 
 def _without_secrets(url: str) -> str:
-    """``url`` for messages and file names: no user, password, query or fragment.
+    """``url`` for messages and file names, without anything that may be secret.
 
-    Cameras put the login in the address (``rtsp://user:password@camera/live``)
-    and services a token after ``?``. An address with an unescaped ``@``, ``/``
-    or ``#`` in its password cannot be split reliably, so everything up to the
-    last ``@`` goes.
+    Cameras take the login before an ``@`` (``rtsp://user:password@camera/live``)
+    or in the path (``rtsp://camera/user=admin&password=...``), and services take
+    a token after ``?``. So only the host and the path before the first ``?``,
+    ``#`` or ``name=value`` remain.
+
+    Everything up to the last ``@`` is the login, also when its password holds an
+    unescaped ``/``, ``?`` or ``#``. Only when that ``@`` looks like part of a query
+    value (``https://host/live?user=me@example.com``) is the host in front of it.
+    A ``:`` there may start a password, so then nothing of the address is shown.
     """
-    return re.split("[?#]", re.sub(r"^(\w+://).*@", r"\1", url))[0]
+    def host_and_path(text: str) -> str:
+        return re.split(r"[?#]|/[^/?#]*=", text)[0]
+
+    scheme, address = url.split("://", 1)
+    front, _, back = address.rpartition("@")
+    in_query = re.search(r"[/?#]", front) and (
+        re.search(r"[/?#].*=", front) or re.match(r"[^/?#]*[=&]", back)
+    )
+    shown = host_and_path(front if in_query else back)
+    return f"{scheme}://{'***' if in_query and ':' in shown else shown}"
 
 
 def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, str | None]]:
