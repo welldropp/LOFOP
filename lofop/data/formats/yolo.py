@@ -18,13 +18,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, UnidentifiedImageError
+from PIL import UnidentifiedImageError
 
 from lofop.core.exceptions import DataError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample
-from lofop.data.formats.base import FORMATS, DatasetAdapter, objects_only
-from lofop.data.orientation import oriented_size
+from lofop.data.formats.base import FORMATS, DatasetAdapter, copy_image, objects_only
+from lofop.data.orientation import open_file, oriented_size
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
@@ -60,7 +60,7 @@ class YoloAdapter(DatasetAdapter):
         )
         for image_file in image_files:
             try:
-                with Image.open(image_file) as img:
+                with open_file(image_file) as img:
                     # YOLO labels are normalised to the picture as shown.
                     width, height = oriented_size(img)
             except (OSError, UnidentifiedImageError) as exc:
@@ -138,8 +138,5 @@ class YoloAdapter(DatasetAdapter):
                 rows.append(f"{index[box.category_id]} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}\n")
             stem = Path(sample.image).stem
             (labels_dir / f"{stem}.txt").write_text("".join(rows), encoding="utf-8")
-            source_image = dataset.image_path(sample)
-            link_target = images_dir / Path(sample.image).name
-            if source_image.is_file() and not link_target.exists():
-                link_target.write_bytes(source_image.read_bytes())
+            copy_image(dataset.image_path(sample), images_dir / Path(sample.image).name)
         logger.info("Wrote YOLO dataset %r to %s", dataset.name, root)

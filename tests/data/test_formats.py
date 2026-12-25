@@ -1,8 +1,10 @@
 """Tests for the COCO, YOLO, and VOC format adapters and cross-conversion."""
 
 import json
+import logging
 
 import pytest
+from PIL import Image
 
 from lofop.core.exceptions import DataError
 from lofop.data import convert_dataset, load_dataset, save_dataset
@@ -183,6 +185,26 @@ class TestConvert:
 
         with pytest.raises(RegistryError, match="coco"):
             convert_dataset("cocoz", coco_file, "yolo", tmp_path / "x")
+
+
+@pytest.mark.parametrize("fmt", ["yolo", "voc"])
+def test_conversion_copies_images_only(tmp_path, fmt, caplog):
+    # An annotation file from elsewhere can name any file of this computer.
+    caplog.set_level(logging.WARNING, logger="lofop.data")
+    (tmp_path / "images").mkdir()
+    (tmp_path / "id_rsa").write_text("PRIVATE KEY")
+    Image.new("RGB", (8, 8)).save(tmp_path / "images" / "a.png")
+    (tmp_path / "a.json").write_text(json.dumps({
+        "images": [{"id": 1, "file_name": "a.png", "width": 8, "height": 8},
+                   {"id": 2, "file_name": "../id_rsa", "width": 8, "height": 8}],
+        "annotations": [], "categories": [{"id": 0, "name": "a"}],
+    }))
+    dataset = load_dataset("coco", tmp_path / "a.json", image_root=tmp_path / "images")
+    save_dataset(dataset, fmt, tmp_path / "out")
+    written = [p for p in (tmp_path / "out").rglob("*") if p.is_file()]
+    assert "a.png" in [p.name for p in written]
+    assert not any(b"PRIVATE KEY" in p.read_bytes() for p in written)
+    assert "is not an image" in caplog.text
 
 
 def test_dataset_rejects_duplicate_categories():
