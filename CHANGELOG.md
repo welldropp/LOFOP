@@ -30,7 +30,8 @@ cannot.
   JPEG 2000.
 - The Hugging Face token is no longer sent over `http`, neither after a redirect nor to a hub mirror
   on another machine.
-- The user name and password in a camera address no longer appear in error messages and file names.
+- The login and the tokens in a camera or stream address no longer appear in error messages and file
+  names. When LOFOP cannot tell where a password ends, it shows `***` instead of the address.
 - An OCR model can no longer point at a recognizer file outside its own folder.
 - The CI and release workflows run pinned actions and verify what they download, and a release waits
   for the test suite. The Arch package verifies its source.
@@ -41,7 +42,10 @@ cannot.
   input got the same bias. The check now refuses NaN and infinite outputs, and onnxscript 0.5.7 is
   the minimum. **If you exported with an older onnxscript, export the model again.**
 - **A resumed training run could replace `best.pt` with a worse epoch**, when it was stopped right
-  after its best epoch: `last.pt` recorded the best result of the epoch before.
+  after its best epoch: `last.pt` recorded the best result of the epoch before. A checkpoint that
+  could not be written (a full disk, for example) no longer counts as the best result either.
+- **The optional CUDA ops can match the Python ops to the last bit**: `build_native(cuda=True)` now
+  turns off fused multiply-add, as the C++ build does. This was not tested on a GPU.
 - **A compiled ops library from an older LOFOP version stayed in use after an upgrade** and could
   give that version's results. Its name now holds a checksum of the C++ sources. After an upgrade
   that changes them, LOFOP logs a warning and uses the Python ops until you run `build_native()`.
