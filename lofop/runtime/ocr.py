@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -479,6 +480,9 @@ class OCRPipeline(OCREngine):
             if not name:
                 raise LofopError("This ONNX file is not a LOFOP OCR model (no recognizer)",
                                  context={"path": str(detector)})
+            if re.search(r"[\\/:]", str(name)) or name == "..":
+                raise LofopError("The OCR model names a recognizer outside its own folder",
+                                 context={"path": str(detector), "file": name})
             recognizer = self.detector_path.parent / str(name)
         self.recognizer_path = Path(recognizer)
         if not self.recognizer_path.is_file():

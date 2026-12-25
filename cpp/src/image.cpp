@@ -88,6 +88,15 @@ Image load_netpbm(const std::string& path) {
     // Exactly one whitespace character separates the header from the payload.
     const std::size_t count =
         static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * channels;
+    // Compare with the file before allocating: a few bytes of header can
+    // declare an image of many gigabytes.
+    const std::streampos start = stream.tellg();
+    stream.seekg(0, std::ios::end);
+    const std::streamoff available = stream.tellg() - start;
+    stream.seekg(start);
+    if (!stream || available < 0 || static_cast<std::size_t>(available) < count) {
+        throw Error("Truncated image data: " + path);
+    }
     std::vector<uint8_t> pixels(count);
     stream.read(reinterpret_cast<char*>(pixels.data()), static_cast<std::streamsize>(count));
     if (static_cast<std::size_t>(stream.gcount()) != count) {

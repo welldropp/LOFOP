@@ -58,6 +58,8 @@ __all__ = ["Detection", "Detector", "stretch_image", "to_runtime_image"]
 ImageSource = Union[str, Path, Image, Any]  # also PIL images and HWC uint8 arrays
 
 _DEFAULT_SIZE = 640
+# The input side comes from the model file; a damaged one can ask for terabytes. As in the C++ SDK.
+_MAX_SIZE = 16384
 
 
 @dataclass(frozen=True)
@@ -154,6 +156,10 @@ class Detector:
         self.preprocess = dict(self.metadata.get("preprocess") or {"resize": "letterbox"})
         self._outputs = self._map_outputs()
         self.image_size = image_size or self._infer_image_size()
+        if self.image_size > _MAX_SIZE:
+            raise LofopError("The model asks for an unreasonably large input",
+                             context={"image_size": self.image_size, "largest": _MAX_SIZE,
+                                      "path": str(self.model_path)})
         stored_names = self.metadata.get("class_names")
         self._class_names = (
             list(class_names) if class_names
@@ -419,9 +425,20 @@ class Detector:
             ) from exc
         by_name = {name: np.asarray(value) for name, value in zip(names, values)}
         outputs = {role: by_name[name] for role, name in self._outputs.items()}
-        boxes = outputs["boxes"]
+        boxes, scores = outputs["boxes"], outputs["scores"]
+        rows = boxes.shape[:-1]
+        per_box = [outputs[role] for role in ("coefficients", "keypoints") if role in outputs]
+        if boxes.ndim < 2 or boxes.shape[-1] != 4 or scores.shape[:-1] != rows or any(
+            value.shape[:len(rows)] != rows for value in per_box
+        ):
+            # A damaged or foreign file: say so here instead of failing on an index later.
+            raise LofopError(
+                "Model outputs do not fit together; expected boxes (1, N, 4) and one row of "
+                "scores per box",
+                context={"path": str(self.model_path),
+                         **{role: value.shape for role, value in outputs.items()}},
+            )
         outputs["boxes"] = boxes.reshape(1, -1, 4)
-        scores = outputs["scores"]
         outputs["scores"] = scores.reshape(1, -1, int(scores.shape[-1]))
         return outputs
 

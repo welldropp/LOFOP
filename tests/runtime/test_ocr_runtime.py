@@ -241,3 +241,14 @@ def test_export_of_an_export_is_refused(rapidocr_model, tmp_path):
     with pytest.raises(LofopError, match="already exported"):
         exported.export(tmp_path / "again.onnx")
     assert Path(exported.model_path).name == "pp.onnx"
+
+
+@pytest.mark.parametrize("name", ["../other.onnx", "/etc/passwd", "sub/rec.onnx",
+                                  "..\\other.onnx", "C:rec.onnx", ".."])
+def test_the_recognizer_must_lie_next_to_the_detector(tmp_path, name):
+    from lofop.runtime.ocr import OCRPipeline
+
+    detector = tmp_path / "ocr.onnx"
+    detector.write_bytes(b"")
+    with pytest.raises(LofopError, match="outside its own folder"):
+        OCRPipeline(detector, metadata={"ocr": {"recognition": {"file": name}}})
