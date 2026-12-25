@@ -24,9 +24,9 @@ optdepends=(
 )
 makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools')
 source=("https://files.pythonhosted.org/packages/source/${pkgname:0:1}/${pkgname}/${pkgname}-${pkgver}.tar.gz")
-# SKIP until this version is on PyPI; `updpkgsums` then writes the real checksum.
-# Never push the package with SKIP.
-sha256sums=('SKIP')
+# The checksum PyPI publishes for this version. After a version bump the build fails
+# until `updpkgsums` writes the new one; never replace it with SKIP.
+sha256sums=('0720d6ed8553b69b4e12389700ce6ac6239c582c5a418aef48d343daa4bd45c5')
 
 build() {
   cd "${pkgname}-${pkgver}"
