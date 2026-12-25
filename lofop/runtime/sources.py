@@ -28,10 +28,17 @@ IMAGE_SUFFIXES = frozenset(
 )
 VIDEO_SUFFIXES = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg"})
 _STREAM_PREFIXES = ("rtsp://", "rtmp://", "http://", "https://")
-#: Scheme, host with login, and the rest. Any scheme, also one LOFOP cannot open: the
-#: error says so. One slash is enough, because pathlib drops the second. Two letters at
-#: least, so that ``C:/photos`` is a path.
-_ADDRESS = re.compile(r"([a-z][a-z0-9+.-]+:[/\\]+)([^/\\?#]*)(.*)", re.IGNORECASE | re.DOTALL)
+#: Scheme, host with login, and the rest of an address. Also of one that LOFOP cannot
+#: open, because the error repeats it. ``C:/photos`` and ``//server/share`` are paths.
+_ADDRESS = re.compile(
+    r"""(
+        [^/\\:]*://                        # rtsp://, also with a typing mistake: p://
+        | [a-z][a-z0-9+.-]+:[/\\]+         # rtsp:/, because pathlib drops a slash
+        | (?![a-z]:[/\\][^:]*\Z)           # no scheme, but user:password@: not C:/me@home
+          [/\\]*(?=[^/\\:]*:.*@)
+    )([^/\\?#]*)(.*)""",
+    re.IGNORECASE | re.DOTALL | re.VERBOSE,
+)
 
 
 def iter_sources(source: Any, *, vid_stride: int = 1) -> Iterator[tuple[Any, str | None]]:
