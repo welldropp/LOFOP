@@ -113,6 +113,27 @@ class TestCheckpoints:
         assert resumed.load(tmp_path / "best.pt")["epoch"] == 0
 
     @staticmethod
+    def test_a_failed_write_does_not_count_as_the_best(tmp_path, monkeypatch):
+        # A full disk, for example: space is freed and the training goes on.
+        model = torch.nn.Linear(3, 3)
+        manager = CheckpointManager(tmp_path)
+        manager.save(model, epoch=0, metric=0.1)
+
+        def disk_full(payload, target):
+            raise OSError("No space left on device")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(manager, "_atomic_write", disk_full)
+            with pytest.raises(OSError, match="No space"):
+                manager.save(model, epoch=1, metric=0.4)
+        # last.pt still matches best.pt, so a resumed run repeats the lost epoch.
+        assert torch.load(tmp_path / "last.pt", weights_only=True)["epoch"] == 0
+        manager.save(model, epoch=2, metric=0.3)
+        for name in ("best.pt", "last.pt"):
+            saved = torch.load(tmp_path / name, weights_only=True)
+            assert saved["epoch"] == 2 and saved["best_metric"] == pytest.approx(0.3)
+
+    @staticmethod
     def test_missing_checkpoint_raises(tmp_path):
         from lofop.core.exceptions import LofopError
 
