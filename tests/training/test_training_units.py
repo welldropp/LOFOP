@@ -103,6 +103,16 @@ class TestCheckpoints:
         assert best["epoch"] == 1 and best["metric"] == pytest.approx(0.3)
 
     @staticmethod
+    def test_a_resumed_run_keeps_the_best_epoch(tmp_path):
+        # Stop right after the best epoch, resume, then get a worse one.
+        model = torch.nn.Linear(3, 3)
+        CheckpointManager(tmp_path).save(model, epoch=0, metric=0.3)
+        resumed = CheckpointManager(tmp_path)
+        assert resumed.load()["best_metric"] == pytest.approx(0.3)
+        resumed.save(model, epoch=1, metric=0.2)
+        assert resumed.load(tmp_path / "best.pt")["epoch"] == 0
+
+    @staticmethod
     def test_missing_checkpoint_raises(tmp_path):
         from lofop.core.exceptions import LofopError
 
