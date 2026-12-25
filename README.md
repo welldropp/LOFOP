@@ -9,7 +9,7 @@
 **LOFOP-Detect**: an independent implementation that combines published methods, which are
 [credited below](#published-methods).
 
-> **Status:** this is version **1.4.0**; [PyPI](https://pypi.org/project/lofop/) shows the latest
+> **Status:** this is version **1.3.3**; [PyPI](https://pypi.org/project/lofop/) shows the latest
 > published release (`pip install lofop`).
 > **There are no pretrained weights for the native models yet**, so `pretrained=True` does not work
 > for them and they have no COCO accuracy result: [details](#pretrained-weights).
@@ -30,11 +30,11 @@
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
 
-## What's new in 1.4.0
+## What's new in 1.3.3
 
 > **Licence correction.** LOFOP 1.3.2 listed **DEIMv2 (`deim-n`)** as Apache-2.0. That was wrong:
 > the DEIMv2 License allows **non-commercial use only**. Treat a model you fine-tuned from `deim-n`
-> the same way. LOFOP 1.4.0 no longer offers it; `dfine-n` (Apache-2.0) is the closest replacement.
+> the same way. LOFOP 1.3.3 no longer offers it; `dfine-n` (Apache-2.0) is the closest replacement.
 
 - **Removed**: DEIMv2, LF-BACKV3 (Meta's DINOv3 License) and TensorRT export (NVIDIA's proprietary
   licence). Every model and export format is now open source under a permissive licence.
@@ -285,7 +285,7 @@ with small random models (`tests/models/test_capabilities.py`, `test_pipelines.p
 | **docTR** (`doctr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [10] |
 | **TrOCR** (`trocr-*`) | ✓ | ✓ | ✓ [11] | — | — | ✓ | — | — | — | — |
 
-[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place.<br>
+[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place; for D-FINE it fails on PyTorch 2.10 and is tested from 2.14 on.<br>
 [2] `torchrun --nproc_per_node=<GPUs> train.py`.<br>
 [3] From a segmentation or pose model the C++ SDK reads the boxes only.<br>
 [4] The C++ SDK refuses the file with a clear error: these models stretch the image, which it does not do. Use `LOFOP("model.onnx")` in Python.<br>
@@ -484,7 +484,8 @@ From a source checkout instead:
 pip install -e ".[dev]"          # framework + dev tools (pytest, ruff, build, twine)
 ```
 
-Requires Python 3.10+. The core, data, runtime and ops layers stay torch-free
+Requires Python 3.10+; use 3.11 or newer for pictures from strangers
+([why](SECURITY.md#minimum-versions)). The core, data, runtime and ops layers stay torch-free
 at import, so an inference host can run exported models without loading
 PyTorch. Maintainer release steps live in [`docs/packaging.md`](docs/packaging.md).
 

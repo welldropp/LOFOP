@@ -2,7 +2,7 @@
 
 **A complete guide to the LOFOP Python SDK, from your first detection to extending the framework.**
 
-LOFOP 1.4.0 &middot; Python 3.10+ &middot; Apache-2.0
+LOFOP 1.3.3 &middot; Python 3.10+ &middot; Apache-2.0
 
 ---
 
@@ -67,7 +67,9 @@ pip install lofop
 One command installs the whole framework: PyTorch and torchvision for training,
 ONNX and ONNX Runtime for export and serving, OpenCV (headless) for video files and
 streams, Pillow, NumPy and PyYAML, and `transformers` plus `rfdetr` for the RT-DETR and
-RF-DETR models of chapter 5. LOFOP needs Python 3.10 or newer.
+RF-DETR models of chapter 5. LOFOP needs Python 3.10 or newer; for pictures from strangers use
+3.11 or newer, because Pillow no longer gets security fixes on 3.10. Do not lower the minimum
+versions of the libraries: `SECURITY.md` lists the ones that are security fixes.
 
 Installing everything does not make everything load. `import lofop` is lazy:
 `LOFOP("model.onnx")` imports neither PyTorch nor `transformers` nor OpenCV, and the
@@ -94,7 +96,7 @@ keep working.
 Verify:
 
 ```bash
-lofop version      # 1.4.0
+lofop version      # 1.3.3
 lofop doctor       # environment + which ops backend is active
 ```
 
@@ -918,7 +920,7 @@ changing it, run `python scripts/generate_capability_table.py --write`.
 | **docTR** (`doctr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [10] |
 | **TrOCR** (`trocr-*`) | ✓ | ✓ | ✓ [11] | — | — | ✓ | — | — | — | — |
 
-[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place.<br>
+[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place; for D-FINE it fails on PyTorch 2.10 and is tested from 2.14 on.<br>
 [2] `torchrun --nproc_per_node=<GPUs> train.py`.<br>
 [3] From a segmentation or pose model the C++ SDK reads the boxes only.<br>
 [4] The C++ SDK refuses the file with a clear error: these models stretch the image, which it does not do. Use `LOFOP("model.onnx")` in Python.<br>
@@ -1087,6 +1089,9 @@ What the downloader does for you:
   A server that ignores `Range` is detected and the file restarts cleanly.
 - **Reports progress** in the log at most every five seconds: bytes, percent, rate and
   time left.
+- **Verifies.** COCO and VOC archives must match the checksum in LOFOP's dataset file, also
+  when they come from a `mirror=`. A file that does not is deleted. Objects365 publishes no
+  checksums.
 - **Extracts safely.** Zip and tar archives are unpacked with a check that rejects
   absolute paths and `..`, and tar links are skipped. Archives are deleted once
   extracted unless `keep_archives=True`.
@@ -2926,7 +2931,8 @@ with the class count you actually need.
 **mAP is near zero from scratch.** Expected on small datasets without pretrained weights.
 Use more data, fewer classes, more epochs, and `strong_augment=True`.
 
-**`backend()` says `python`.** The native library is not built. Run
+**`backend()` says `python`.** The native library is not built, or it was built by a LOFOP
+version with other C++ sources and is ignored (the log says so). Run
 `build_native()`. Results stay correct either way &mdash; only speed changes.
 
 ## 24. API reference

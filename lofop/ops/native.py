@@ -15,20 +15,26 @@ Toolchains supported, tried in this order (override with ``$CXX`` or the
 * Windows: ``g++`` / ``clang++`` (MinGW-w64 or LLVM), then MSVC ``cl.exe``
   (run from a Developer prompt so ``cl`` is on PATH)
 
-The compiled library lands next to this module (``_lofop_ops.so`` on
-Unix, ``_lofop_ops.dll`` on Windows), falling back to ``~/.cache/lofop`` when
-the package directory is read-only, and is picked up automatically next run.
+The compiled library lands next to this module (``_lofop_ops-<sources>.so`` on
+Unix, ``.dll`` on Windows), falling back to ``~/.cache/lofop`` when the package
+directory is read-only, and is picked up automatically next run. ``<sources>``
+is a checksum of the C++ files: a library built from another LOFOP version is
+never loaded, because its results can differ from this version's.
 :func:`backend` reports which implementation is active.
 """
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
+import functools
+import hashlib
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from lofop.core.exceptions import LofopError
@@ -56,13 +62,51 @@ def _lib_suffix() -> str:
     return ".dll" if _IS_WINDOWS else ".so"
 
 
+@functools.cache
+def _fingerprint(stem: str) -> str:
+    """Checksum of the source files that ``stem`` is built from."""
+    digest = hashlib.sha256()
+    for path in [_CUDA_SOURCE] if stem == _CUDA_LIB_STEM else _SOURCES:
+        # Line endings differ between checkouts and do not change the library.
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n") if path.is_file() else b"")
+    return digest.hexdigest()[:12]
+
+
+def _library_dirs() -> list[Path]:
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return [Path(__file__).resolve().parent, cache / "lofop"]
+
+
 def _candidate_paths(stem: str = _LIB_STEM) -> list[Path]:
-    cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "lofop"
-    suffix = _lib_suffix()
+    name = f"{stem}-{_fingerprint(stem)}{_lib_suffix()}"
+    return [directory / name for directory in _library_dirs()]
+
+
+def _outdated_libraries(stem: str = _LIB_STEM) -> list[Path]:
+    """Libraries built from other sources; until 1.3.3 the name held no checksum."""
+    current = _candidate_paths(stem)
     return [
-        Path(__file__).resolve().parent / f"{stem}{suffix}",
-        cache_dir / f"{stem}{suffix}",
+        path for directory in _library_dirs()
+        for pattern in (f"{stem}{_lib_suffix()}", f"{stem}-*{_lib_suffix()}")
+        for path in directory.glob(pattern) if path not in current
     ]
+
+
+def _compile(build: Callable[[Path], None], target: Path) -> None:
+    """Run ``build(path)``, then move its result to ``target`` in one step.
+
+    Another process may load the library at any moment, so a half-written one
+    must never carry its name. Outdated libraries are removed afterwards.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".lofop_build_", dir=target.parent) as folder:
+        built = Path(folder) / target.name
+        build(built)
+        os.replace(built, target)
+    stem = target.name.rsplit("-", 1)[0]
+    for path in _outdated_libraries(stem):
+        with contextlib.suppress(OSError):  # not ours to remove, or in use on Windows
+            path.unlink()
 
 
 def _compiler_candidates(explicit: str | None) -> list[str]:
@@ -151,19 +195,22 @@ def build_native(*, force: bool = False, compiler: str | None = None,
         if shutil.which(binary) is None and compiler is None and not os.environ.get("CXX"):
             continue
         for target in _candidate_paths():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            cmd, workdir = _build_command(binary, _SOURCES, target)
+            def build(path: Path, binary: str = binary) -> None:
+                cmd, workdir = _build_command(binary, _SOURCES, path)
+                try:
+                    subprocess.run(cmd, check=True, capture_output=True, text=True, cwd=workdir)
+                finally:
+                    if workdir is not None:
+                        shutil.rmtree(workdir, ignore_errors=True)
+
             try:
-                subprocess.run(cmd, check=True, capture_output=True, text=True, cwd=workdir)
+                _compile(build, target)
             except FileNotFoundError:
                 errors.append(f"{binary}: not found")
                 break  # try next compiler, not next path
             except (subprocess.CalledProcessError, OSError) as exc:
                 errors.append(f"{binary}: {getattr(exc, 'stderr', exc)}")
                 continue
-            finally:
-                if workdir is not None:
-                    shutil.rmtree(workdir, ignore_errors=True)
             logger.info("Built native ops library at %s (via %s)", target, binary)
             _reset_cache()
             return target
@@ -187,13 +234,18 @@ def _build_cuda(*, force: bool, compiler: str | None) -> Path:
             context={"tried": nvcc},
         )
     errors: list[str] = []
-    for target in _candidate_paths(_CUDA_LIB_STEM):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [nvcc, "-O3", "-std=c++17", "--shared", str(_CUDA_SOURCE), "-o", str(target)]
+
+    def build(path: Path) -> None:
+        # --fmad=false: no fused multiply-add, as in _build_command.
+        cmd = [nvcc, "-O3", "--fmad=false", "-std=c++17", "--shared"]
         if not _IS_WINDOWS:
-            cmd[4:4] = ["-Xcompiler", "-fPIC"]
+            cmd += ["-Xcompiler", "-fPIC"]
+        cmd += [str(_CUDA_SOURCE), "-o", str(path)]
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+
+    for target in _candidate_paths(_CUDA_LIB_STEM):
         try:
-            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            _compile(build, target)
         except (subprocess.CalledProcessError, OSError) as exc:
             errors.append(f"{nvcc}: {getattr(exc, 'stderr', exc)}")
             continue
@@ -207,7 +259,7 @@ def _build_cuda(*, force: bool, compiler: str | None) -> Path:
 
 
 def find_library(stem: str = _LIB_STEM) -> Path | None:
-    """Return the path of a previously built library, if any."""
+    """Return the path of a library built from this version's sources, if any."""
     for path in _candidate_paths(stem):
         if path.is_file():
             return path
@@ -226,7 +278,12 @@ def load_native() -> ctypes.CDLL | None:
     _load_attempted = True
     path = find_library()
     if path is None:
-        logger.debug("Native ops library not built; using pure Python ops")
+        if _outdated_libraries():
+            logger.warning("The compiled ops library was built by another LOFOP version, so "
+                           "the slower Python ops are used. Build it again: "
+                           "lofop.ops.build_native()")
+        else:
+            logger.debug("Native ops library not built; using pure Python ops")
         return None
     try:
         lib = ctypes.CDLL(str(path))

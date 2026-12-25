@@ -9,12 +9,14 @@ license: Annotations CC BY 4.0; images are subject to the Flickr terms of use.
 num_classes: 80
 size_gb: 0.27
 auto_download: true
-base_url: http://images.cocodataset.org/
+# The https address of the bucket behind images.cocodataset.org, which has no certificate.
+base_url: https://s3.amazonaws.com/images.cocodataset.org/
 files:
   # Read in place (not extracted); shared with the coco dataset's download.
   - path: annotations/annotations_trainval2017.zip
     splits: [train, val]
     size: 241 MB
+    sha256: 113a836d90195ee1f884e704da6304dfaaecff1f023f49b6ca93c4aaae470268
     extract: false
     skip_if_exists: coco/annotations/instances_train2017.json
 builder: coco_subset
@@ -24,6 +26,8 @@ subset:
   # Used instead of the archive when the coco dataset is already prepared.
   coco_annotations: coco/annotations/instances_train2017.json
   count: 128
+  # The prefix of the image URLs in that file; the images come from base_url instead.
+  image_urls: http://images.cocodataset.org/
 splits:
   train: {annotations: lofop/train.json, images: images}
   val: {annotations: lofop/train.json, images: images}

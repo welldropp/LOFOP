@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lofop"
-version = "1.4.0"
+version = "1.3.3"
 description = "LOFOP: a modular, enterprise-grade computer vision framework."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -31,21 +31,24 @@ classifiers = [
 # torch-free runtime, ONNX export and the Apache-2.0 RT-DETR / RF-DETR
 # adapters. Heavy libraries are imported lazily, so `import lofop` and
 # LOFOP("model.onnx") stay fast and never load torch or transformers.
+# Some minimum versions are security fixes, not features: see SECURITY.md
+# ("Minimum versions") before lowering one.
 dependencies = [
     "PyYAML>=6.0",
-    "pillow>=10.0",
-    "numpy>=1.23",
-    "torch>=2.2",
-    "torchvision>=0.17",
-    "onnx>=1.16",
+    "pillow>=13.0; python_version >= '3.11'",
+    "pillow>=12.3; python_version < '3.11'",  # the last release for Python 3.10
+    "numpy>=1.23.5",
+    "torch>=2.10",
+    "torchvision>=0.25",
+    "onnx>=1.22",
     # PyTorch's torch.export-based ONNX exporter (LOFOP's default from opset
     # 18) needs onnxscript; without it every export falls back to the legacy
     # exporter.
-    "onnxscript>=0.2",
-    "onnxruntime>=1.17",
-    "opencv-python-headless>=4.8",
-    "transformers>=4.52",
-    "rfdetr>=1.4,<2",
+    "onnxscript>=0.5.7",
+    "onnxruntime>=1.18",
+    "opencv-python-headless>=4.8.1.78",
+    "transformers>=5.10",
+    "rfdetr>=1.13,<2",
 ]
 
 [project.scripts]
@@ -53,7 +56,7 @@ lofop = "lofop.cli:main"
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0",
+    "pytest>=9.0.3",
     "pytest-cov>=5.0",
     "ruff>=0.4",
     "build>=1.0",
@@ -62,14 +65,14 @@ dev = [
     "tensorboard>=2.13",
     "supervision>=0.20",
     "pycocotools>=2.0.7",
-    "rfdetr[train]>=1.6,<2",
+    "rfdetr[train]>=1.13,<2",
 ]
 rich = [
     "rich>=13.0",
 ]
 # RF-DETR fine-tuning: LOFOP("rfdetr-small").train(...) runs rfdetr's trainer.
 detr-train = [
-    "rfdetr[train]>=1.6,<2",
+    "rfdetr[train]>=1.13,<2",
 ]
 # OCR model adapters: LOFOP("rapidocr") / LOFOP("ppocr-v4") (torch-free,
 # Apache-2.0) and LOFOP("doctr-mobile") / LOFOP("doctr-resnet50") (Apache-2.0).

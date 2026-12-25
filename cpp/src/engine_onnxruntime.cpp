@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 
 namespace lofop {
 namespace {
@@ -85,31 +86,25 @@ public:
 
         const char* input_names[] = {input_name_.c_str()};
         const char* output_names[] = {output_names_[0].c_str(), output_names_[1].c_str()};
-        std::vector<Ort::Value> outputs;
         try {
-            outputs = session_.Run(Ort::RunOptions{nullptr}, input_names, &input, 1,
-                                   output_names, 2);
+            const std::vector<Ort::Value> outputs = session_.Run(
+                Ort::RunOptions{nullptr}, input_names, &input, 1, output_names, 2);
+            const Table boxes = read_table(outputs[0], "boxes");
+            const Table scores = read_table(outputs[1], "scores");
+            if (boxes.columns != 4 || scores.rows != boxes.rows) {
+                throw Error("Model outputs do not fit together: boxes " +
+                            describe(boxes) + ", scores " + describe(scores) +
+                            "; expected (N, 4) and (N, classes)");
+            }
+            DenseOutput dense;
+            dense.num_candidates = boxes.rows;
+            dense.num_classes = scores.columns;
+            dense.boxes.assign(boxes.data, boxes.data + boxes.count);
+            dense.scores.assign(scores.data, scores.data + scores.count);
+            return dense;
         } catch (const Ort::Exception& exc) {
             throw Error(std::string("Inference failed: ") + exc.what());
         }
-
-        const auto box_shape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
-        const auto score_shape = outputs[1].GetTensorTypeAndShapeInfo().GetShape();
-        if (box_shape.empty() || score_shape.empty()) {
-            throw Error("Model returned an output with no shape");
-        }
-
-        DenseOutput dense;
-        dense.num_candidates = static_cast<int>(box_shape[box_shape.size() - 2]);
-        dense.num_classes = static_cast<int>(score_shape[score_shape.size() - 1]);
-        const std::size_t box_count = static_cast<std::size_t>(dense.num_candidates) * 4;
-        const std::size_t score_count =
-            static_cast<std::size_t>(dense.num_candidates) * dense.num_classes;
-        const float* box_data = outputs[0].GetTensorData<float>();
-        const float* score_data = outputs[1].GetTensorData<float>();
-        dense.boxes.assign(box_data, box_data + box_count);
-        dense.scores.assign(score_data, score_data + score_count);
-        return dense;
     }
 
     int input_size() const override { return input_size_; }
@@ -125,13 +120,58 @@ public:
     int max_detections() const override { return max_detections_; }
 
 private:
+    // One output tensor seen as rows * columns, pointing into the Ort::Value.
+    struct Table {
+        const float* data = nullptr;
+        std::size_t count = 0;
+        int rows = 0;
+        int columns = 0;
+    };
+
+    static std::string describe(const Table& table) {
+        return "(" + std::to_string(table.rows) + ", " + std::to_string(table.columns) + ")";
+    }
+
+    // The shapes and types come from the model file, so nothing about them is
+    // taken on trust: reading a (1, N, C) tensor of any other type or layout
+    // would run past the end of its buffer.
+    static Table read_table(const Ort::Value& value, const std::string& name) {
+        if (!value.IsTensor()) {
+            throw Error("Model output '" + name + "' is not a tensor");
+        }
+        const auto info = value.GetTensorTypeAndShapeInfo();
+        if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+            throw Error("Model output '" + name + "' is not float32");
+        }
+        const std::vector<int64_t> shape = info.GetShape();
+        const bool batched = shape.size() == 3 && shape[0] == 1;
+        if (!batched && shape.size() != 2) {
+            throw Error("Model output '" + name + "' has an unsupported shape; expected "
+                        "(1, N, C) or (N, C)");
+        }
+        const int64_t rows = shape[shape.size() - 2];
+        const int64_t columns = shape[shape.size() - 1];
+        constexpr int64_t kMax = std::numeric_limits<int32_t>::max();
+        if (rows < 0 || columns < 0 || rows > kMax || columns > kMax) {
+            throw Error("Model output '" + name + "' has an unsupported size");
+        }
+        Table table;
+        table.data = value.GetTensorData<float>();
+        table.count = info.GetElementCount();
+        table.rows = static_cast<int>(rows);
+        table.columns = static_cast<int>(columns);
+        return table;
+    }
+
     // Same precedence as lofop.runtime.Detector: a fixed-shape graph's own
     // side length, else the lofop.image_size metadata the exporter stores for
     // dynamic-shape graphs, else LOFOP's documented default of 640.
     int infer_input_size() const {
         const auto shape = session_.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
         if (shape.size() == 4 && shape[2] > 0) {
-            return static_cast<int>(shape[2]);
+            // Saturated, so an absurd size stays one and Detector refuses it.
+            return static_cast<int>(
+                std::min<int64_t>(shape[2], std::numeric_limits<int>::max()));
         }
         const int stored = parse_json_positive_int(read_metadata("image_size"));
         return stored > 0 ? stored : 640;

@@ -20,6 +20,7 @@ import pytest
 
 from lofop.core.exceptions import LofopError
 from lofop.weights import (
+    _auth_headers,
     hub_file_url,
     pretrained_weights,
     resolve_weights,
@@ -264,6 +265,13 @@ def test_token_is_sent_when_set(hub, cache, manifest, monkeypatch):
     hub.files["lofop-n.pt"] = b"private"
     pretrained_weights("lofop-n")
     assert {auth for _, _, auth in hub.requests} == {"Bearer secret-token"}
+
+
+def test_token_is_never_sent_unencrypted_to_another_machine(monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "secret-token")
+    assert _auth_headers("https://huggingface.co/x") == {"Authorization": "Bearer secret-token"}
+    assert _auth_headers("http://localhost:8080/x") == {"Authorization": "Bearer secret-token"}
+    assert _auth_headers("http://mirror.example/x") == {}
 
 
 def test_token_does_not_follow_a_redirect_to_storage(hub, cache, manifest, monkeypatch):

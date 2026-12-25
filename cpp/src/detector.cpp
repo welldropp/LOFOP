@@ -40,6 +40,10 @@ namespace {
 constexpr float kDefaultNmsIou = 0.6f;
 constexpr int kDefaultMaxDetections = 300;
 
+// The input side comes from the model file. Past this one, a damaged file asks
+// for gigabytes, and size * size stops fitting the kernels' 32-bit indices.
+constexpr int kMaxInputSize = 16384;
+
 // Class-aware suppression is expressed by moving each class into its own band
 // of coordinates, so a class-blind kernel never compares across classes. The
 // band layout must match lofop.ops.class_offset_boxes exactly, or the two
@@ -142,6 +146,10 @@ std::vector<Detection> Detector::predict(const Image& image) const {
     if (size <= 0) {
         throw Error("Engine reported a non-positive input size");
     }
+    if (size > kMaxInputSize) {
+        throw Error("Engine reported an input size of " + std::to_string(size) +
+                    "; the largest supported is " + std::to_string(kMaxInputSize));
+    }
 
     // 1. Preprocess: aspect-preserving resize into a CHW float tensor.
     std::vector<float> tensor(static_cast<std::size_t>(size) * size * 3);
@@ -155,6 +163,16 @@ std::vector<Detection> Detector::predict(const Image& image) const {
     const DenseOutput dense = engine_->run(tensor.data(), tensor.size());
     if (dense.num_candidates <= 0 || dense.num_classes <= 0) {
         return {};
+    }
+
+    // The kernels below trust these counts, whichever Engine reported them.
+    const std::size_t rows = static_cast<std::size_t>(dense.num_candidates);
+    if (dense.boxes.size() / 4 < rows ||
+        dense.scores.size() / static_cast<std::size_t>(dense.num_classes) < rows) {
+        throw Error("Engine returned fewer values than its " + std::to_string(rows) +
+                    " candidates and " + std::to_string(dense.num_classes) +
+                    " classes need (" + std::to_string(dense.boxes.size()) + " for boxes, " +
+                    std::to_string(dense.scores.size()) + " for scores)");
     }
 
     // 3. Dense decode: best class per candidate, thresholded.

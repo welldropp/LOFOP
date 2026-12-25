@@ -1,10 +1,12 @@
 """Shared fixtures: a tiny but real dataset written in each supported format."""
 
 import json
+import logging
 
 import pytest
 from PIL import Image
 
+import lofop.core.logging as lofop_logging
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample
 
 
@@ -14,6 +16,20 @@ def pytest_runtest_setup(item):
         torch = pytest.importorskip("torch")
         if not hasattr(torch.jit, "trace"):
             pytest.skip(f"PyTorch {torch.__version__} has no torch.jit.trace")
+
+
+@pytest.fixture(autouse=True)
+def reset_logging_state():
+    """Undo ``configure_logging``: it stops LOFOP's messages from reaching ``caplog``."""
+    yield
+    if lofop_logging._configured:
+        root = logging.getLogger("lofop")
+        for handler in list(root.handlers):
+            root.removeHandler(handler)
+            handler.close()
+        root.setLevel(logging.NOTSET)
+        root.propagate = True
+        lofop_logging._configured = False
 
 
 def make_image(path, width, height):

@@ -4,7 +4,7 @@ A complete, practical guide to installing, running, training, exporting, and dep
 its flagship detector **LOFOP-Detect**. This is the hands-on manual; for architecture and design
 rationale see [`docs/architecture.md`](docs/architecture.md) and the per-module docs it links.
 
-- **Version:** 1.4.0
+- **Version:** 1.3.3
 - **Python:** 3.9+
 - **Platforms:** Linux, macOS, Windows
 
@@ -31,9 +31,9 @@ rationale see [`docs/architecture.md`](docs/architecture.md) and the per-module 
 
 | Component | Needed for | Notes |
 |---|---|---|
-| Python 3.9+ | everything | 3.10/3.11 recommended |
+| Python 3.10+ | everything | 3.11 or newer recommended ([why](SECURITY.md#minimum-versions)) |
 | PyYAML, Pillow | core + data | installed automatically |
-| PyTorch >= 2.0 | models, training, export | `pip install lofop[models]` |
+| PyTorch >= 2.10 | models, training, export | `pip install lofop[models]` |
 | onnx, onnxruntime | ONNX export/verify | `pip install lofop[deploy]` |
 | openvino | OpenVINO export | `pip install lofop[openvino]` |
 | A C++ compiler | optional native ops speedup | g++/clang/MSVC; never required |
@@ -86,7 +86,7 @@ Maintainers: release steps (PyPI + AUR) are in [`docs/packaging.md`](docs/packag
 ## 3. Verify your install
 
 ```bash
-lofop version                  # prints 1.4.0
+lofop version                  # prints 1.3.3
 python -m pytest               # runs the test suite (446 passed, 3 skipped without GPU/TensorBoard)
 ```
 
@@ -711,6 +711,9 @@ Override with `build_native(compiler="clang++")` or the `CXX` environment variab
 **Windows:** to get the C++ path, either install [MinGW-w64](https://www.mingw-w64.org/) (so `g++`
 is on PATH) or run from a *Developer PowerShell for Visual Studio* (so `cl.exe` is on PATH), then
 call `build_native()`. Without a compiler you simply stay on the Python path — nothing breaks.
+
+**After an upgrade** that changes the C++ sources, LOFOP ignores the old library, logs a warning and
+uses the Python path. Run `build_native()` again.
 
 ## 11. Python SDK
 

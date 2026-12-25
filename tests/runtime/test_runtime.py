@@ -209,6 +209,48 @@ class TestDetector:
         assert "stub.onnx" in repr(Detector(stub_model))
 
 
+def _model(path, boxes, scores, *, side=SIZE):
+    """An ONNX file whose outputs have the shapes ``boxes`` and ``scores``, right or wrong."""
+    from onnx import TensorProto, helper
+
+    def output(name, shape):
+        tensor = helper.make_tensor(name, TensorProto.FLOAT, shape, np.full(shape, 0.9).flatten())
+        return helper.make_node("Constant", [], [name], value=tensor)
+
+    graph = helper.make_graph(
+        [output("boxes", boxes), output("scores", scores)], "damaged",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, side, side])],
+        [helper.make_tensor_value_info("boxes", TensorProto.FLOAT, boxes),
+         helper.make_tensor_value_info("scores", TensorProto.FLOAT, scores)],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    model.ir_version = 9
+    onnx.save(model, str(path))
+    return path
+
+
+class TestDamagedModels:
+    """The same files cpp/tests covers: a clear error, never an index error."""
+
+    @staticmethod
+    @pytest.mark.parametrize(("boxes", "scores"), [
+        ((1, 8, 1), (1, 8, 2)),   # not boxes
+        ((1, 8, 4), (1, 50, 2)),  # more scores than boxes
+        ((1, 50, 4), (1, 8, 2)),  # fewer scores than boxes
+        ((4,), (1, 1, 2)),
+    ])
+    def test_outputs_that_do_not_fit_together(tmp_path, frame, boxes, scores):
+        detector = Detector(_model(tmp_path / "damaged.onnx", boxes, scores))
+        with pytest.raises(LofopError, match="do not fit together"):
+            detector.predict(frame)
+
+    @staticmethod
+    def test_an_absurd_input_size(tmp_path):
+        path = _model(tmp_path / "huge.onnx", (1, 8, 4), (1, 8, 2), side=2**40)
+        with pytest.raises(LofopError, match="unreasonably large input"):
+            Detector(path)
+
+
 class TestDetection:
     @staticmethod
     def test_is_immutable():

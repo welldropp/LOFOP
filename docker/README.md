@@ -5,7 +5,7 @@ Three image variants are provided; pick the one that matches your runtime.
 | Image | Base | Use for | Approx. focus |
 |---|---|---|---|
 | `Dockerfile-cpu` | `python:3.11-slim` + torch CPU wheels | CPU inference, dataset tooling, CI | portability |
-| `Dockerfile-gpu` | `pytorch/pytorch` CUDA 12.4 runtime | training, GPU inference | throughput |
+| `Dockerfile-gpu` | `pytorch/pytorch` CUDA 12.6 runtime | training, GPU inference | throughput |
 | `Dockerfile-onnx` | `python:3.11-slim` + ONNX Runtime | edge/cloud serving of exported models | smallest footprint |
 
 All images install LOFOP with its CLI as the entrypoint, run as a non-root

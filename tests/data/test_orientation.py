@@ -85,3 +85,21 @@ def test_orientation_helpers_stay_torch_free():
         "assert 'torch' not in sys.modules"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize("kind", ["EPS", "PCX", "TGA"])
+def test_a_photo_name_does_not_open_other_formats(tmp_path, kind):
+    # Pillow goes by content: PostScript named photo.jpg could start Ghostscript.
+    path = tmp_path / "photo.jpg"
+    Image.new("RGB", (8, 8)).save(path, format=kind)
+    with pytest.raises(OSError, match="cannot identify"):
+        open_image(path)
+    with pytest.raises(OSError, match="cannot identify"):
+        open_sample_image(path, 8, 8)
+
+
+@pytest.mark.parametrize("suffix", [".jpg", ".png", ".bmp", ".gif", ".tif", ".webp", ".ppm"])
+def test_every_documented_format_opens(tmp_path, suffix):
+    path = tmp_path / f"photo{suffix}"
+    Image.new("RGB", (8, 8), (200, 0, 0)).save(path)
+    assert open_image(path).size == (8, 8)

@@ -4,19 +4,8 @@ import logging
 
 import pytest
 
-import lofop.core.logging as lofop_logging
 from lofop.core.exceptions import ConfigError, EventError, LofopError
 from lofop.core.logging import configure_logging, get_logger
-
-
-@pytest.fixture(autouse=True)
-def reset_logging_state():
-    yield
-    root = logging.getLogger("lofop")
-    for handler in list(root.handlers):
-        root.removeHandler(handler)
-        handler.close()
-    lofop_logging._configured = False
 
 
 class TestGetLogger:

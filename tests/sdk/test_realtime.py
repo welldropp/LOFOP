@@ -6,6 +6,8 @@ The live window is driven through a stand-in for OpenCV's GUI calls: CI has
 no display, and LOFOP's default OpenCV build is headless.
 """
 
+from pathlib import Path
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -200,6 +202,104 @@ class TestVideo:
         url = "rtsp://camera.local/live"
         assert [n for _, n in iter_sources(url, vid_stride=2)] == ["live_0", "live_2"]
         assert opened == [0, 0, url]
+
+    @staticmethod
+    @pytest.mark.parametrize(("url", "name"), [
+        ("rtsp://admin:hunter2@camera.local/live", "live_0"),
+        ("rtsp://admin:hunter2@camera.local", "stream_0"),
+        ("rtsp://admin:hun@ter2=@camera.local:554/live", "live_0"),
+        ("https://host/cam/live.m3u8?token=hunter2", "live.m3u8_0"),
+        ("http://camera.local:8080/", "stream_0"),
+        # Cameras that take the login in the path.
+        ("rtsp://10.0.0.5:554/user=admin&password=hunter2&channel=1&stream=0.sdp?real", "stream_0"),
+        ("rtsp://10.0.0.5/user%3Dadmin%26password%3Dhunter2", "stream_0"),
+        # An "@" behind the host: a password that is not escaped, or a query value.
+        ("rtsp://admin:hun/ter2@camera.local/live", "stream_0"),
+        ("rtsp://admin:hunter2#1@camera.local/live", "stream_0"),
+        ("rtsp://hunter2/a=b@camera.local/live", "stream_0"),
+        ("https://host/live.m3u8?user=me@x.com&token=hunter2", "stream_0"),
+        ("https://host/live.m3u8?a@hunter2", "stream_0"),
+        ("rtsp://admin:hunter2@camera.local/live?user=me@x.com", "stream_0"),
+    ])
+    def test_a_camera_login_stays_out_of_names_and_errors(monkeypatch, url, name):
+        cv2 = pytest.importorskip("cv2")
+        opened = []
+
+        class Capture:
+            works = True
+
+            def __init__(self, target):
+                opened.append(target)
+                self.left = 1
+
+            def isOpened(self):  # noqa: N802 - OpenCV's name
+                return self.works
+
+            def read(self):
+                self.left -= 1
+                return self.left >= 0, numpy.zeros((4, 4, 3), dtype="uint8")
+
+            def release(self):
+                pass
+
+        monkeypatch.setattr(cv2, "VideoCapture", Capture)
+        assert [n for _, n in iter_sources(url)] == [name]
+        Capture.works = False
+        with pytest.raises(LofopError, match="Cannot open video source") as error:
+            list(iter_sources(url))
+        assert "ter2" not in str(error.value) and "admin" not in str(error.value)
+        assert opened == [url, url]  # OpenCV still gets the whole address
+
+    @staticmethod
+    @pytest.mark.parametrize(("url", "shown"), [
+        ("rtsp://admin:hunter2@camera.local:554/live?x=1", "rtsp://camera.local:554/live"),
+        ("https://host/live.m3u8?sig=ab", "https://host/live.m3u8"),
+        ("rtsp://10.0.0.5:554/user=admin&password=hunter2&channel=1", "rtsp://10.0.0.5:554"),
+        ("https://host:8443/live?user=me@x.com", "https://***"),
+        # A typing mistake in the scheme, or no scheme at all.
+        ("x://admin:hunter2@camera.local/live", "x://camera.local/live"),
+        ("x://host/live?token=hunter2", "x://host/live"),
+        (" https://host/live?token=hunter2", " https://host/live"),
+        ("//admin:hunter2@camera.local/live", "//camera.local/live"),
+        ("://admin:hunter2@camera.local/live", "://camera.local/live"),
+        ("admin:hunter2@camera.local/live", "camera.local/live"),
+        ("admin:hun/ter2@camera.local/live", "***"),
+        ("x:/admin:hunter2@camera.local/live", "***"),  # x:// after pathlib
+    ])
+    def test_errors_name_the_camera_where_that_is_safe(url, shown):
+        from lofop.runtime.sources import _without_secrets
+
+        assert _without_secrets(url) == shown
+
+    @staticmethod
+    @pytest.mark.parametrize("path", [
+        "photos/a@b/img?.jpg",
+        "/data/12:30/me@home/lr=1/cat.jpg",
+        "C:/photos/me@home/lr=1/img?.jpg",
+        "C:\\photos\\me@home\\lr=1\\img?.jpg",
+        "C://photos/cat.jpg",
+        "//server/share/me@home/cat.jpg",
+        "\\\\server\\share\\me@home\\cat.jpg",
+    ])
+    def test_errors_show_paths_in_full(path):
+        with pytest.raises(LofopError, match="Source not found|No files match") as error:
+            list(iter_sources(path))
+        assert path in error.value.context.values()
+
+    @staticmethod
+    @pytest.mark.parametrize("url", [
+        "rtsps://admin:hunter2@camera.local/live",
+        "RTSP://admin:hunter2@camera.local/live",
+        "rtsps://admin:hunter2@camera.local/live?x=1",  # "?" also makes it a pattern
+        "srt://camera.local:9000?passphrase=hunter2",
+        "x://admin:hunter2@camera.local/live",
+        "admin:hunter2@camera.local/live",
+        Path("rtsp://admin:hunter2@camera.local/live"),  # pathlib drops one "/"
+    ])
+    def test_a_login_in_an_unsupported_address_stays_hidden(url):
+        with pytest.raises(LofopError, match="Source not found|No files match") as error:
+            list(iter_sources(url))
+        assert "ter2" not in str(error.value) and "camera.local" in str(error.value)
 
 
 # -- show= ------------------------------------------------------------------------------

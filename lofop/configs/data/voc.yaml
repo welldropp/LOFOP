@@ -7,17 +7,22 @@ license: Images are subject to the Flickr terms of use; see the VOC homepage.
 num_classes: 20
 size_gb: 2.8
 auto_download: false
+# Served over plain http: the checksums below (the ones torchvision publishes) are what
+# proves the files are the real ones.
 base_url: http://host.robots.ox.ac.uk/pascal/VOC/
 files:
   - path: voc2012/VOCtrainval_11-May-2012.tar
     splits: [train]
     size: 1.9 GB
+    md5: 6cd6e144f989b92b3379bac3b3de84fd
   - path: voc2007/VOCtrainval_06-Nov-2007.tar
     splits: [train]
     size: 439 MB
+    md5: c52e279531787c972589f7e41ab4ae64
   - path: voc2007/VOCtest_06-Nov-2007.tar
     splits: [val]
     size: 431 MB
+    md5: b6e924de25625d8de591ea690078ad9f
 builder: voc
 classes: [aeroplane, bicycle, bird, boat, bottle, bus, car, cat, chair, cow, diningtable,
           dog, horse, motorbike, person, pottedplant, sheep, sofa, train, tvmonitor]
