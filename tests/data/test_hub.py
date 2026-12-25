@@ -15,6 +15,7 @@ import logging
 import tarfile
 import threading
 import urllib.parse
+import urllib.request
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,6 +28,8 @@ from lofop.data import DATASETS, download_dataset, extract_archive, resolve_data
 from lofop.data.hub import (
     DatasetRegistry,
     DatasetSpec,
+    _BuildContext,
+    _SameHostAuth,
     dataset_root,
     download_file,
     prepared_dataset,
@@ -96,7 +99,7 @@ class FileServer:
 
 
 @pytest.fixture
-def server(monkeypatch):
+def server(monkeypatch, registry_override):
     for name in ("NO_PROXY", "no_proxy"):
         monkeypatch.setenv(name, "127.0.0.1,localhost")
     monkeypatch.setattr("lofop.data.hub.time.sleep", lambda seconds: None)
@@ -119,6 +122,16 @@ def registry_override():
     yield lambda spec: DATASETS.register(spec, override=True)
     for spec in saved.values():
         DATASETS.register(spec, override=True)
+
+
+def publish(server, name):
+    """Record the served files' checksums as the published ones of ``name``."""
+    spec = DATASETS[name]
+    DATASETS.register(dataclasses.replace(spec, files=tuple(
+        dataclasses.replace(item, md5=None, sha256=hashlib.sha256(
+            server.files["/" + item.path]).hexdigest())
+        if "/" + item.path in server.files else item for item in spec.files
+    )), override=True)
 
 
 # -- archive helpers ------------------------------------------------------------------
@@ -330,12 +343,40 @@ class TestRegistry:
     @staticmethod
     def test_every_dataset_downloads_from_its_official_host():
         # Only the datasets' own publishers: no third-party repackaged archives.
-        official = {
-            "images.cocodataset.org", "host.robots.ox.ac.uk", "dorc.ks3-cn-beijing.ksyun.com",
-        }
+        official = (
+            "https://s3.amazonaws.com/images.cocodataset.org/",
+            "http://host.robots.ox.ac.uk/pascal/VOC/",
+            "https://dorc.ks3-cn-beijing.ksyun.com/data-set/2020Objects365",
+        )
         for name in DATASETS:
             for item in DATASETS[name].files:
-                assert urllib.parse.urlsplit(DATASETS[name].url(item)).netloc in official
+                assert DATASETS[name].url(item).startswith(official)
+
+    @staticmethod
+    def test_a_file_served_without_encryption_has_a_checksum():
+        for name in DATASETS:
+            for item in DATASETS[name].files:
+                assert DATASETS[name].url(item).startswith("https://") or item.md5 or item.sha256
+        for name in ("coco", "coco128", "voc"):
+            assert all(item.md5 or item.sha256 for item in DATASETS[name].files)
+
+    @staticmethod
+    @pytest.mark.parametrize("change", [
+        {"name": "../elsewhere"},
+        {"files": [{"path": "a.zip", "splits": ["train"], "extract_to": "/tmp"}]},
+        {"files": [{"path": "a.zip", "splits": ["train"], "extract_to": "x/../../y"}]},
+        {"files": [{"path": "%2e%2e/%2e%2e/a.zip", "splits": ["train"]}]},
+        {"files": [{"path": "a.zip", "splits": ["train"], "skip_if_exists": "../../x"}]},
+        {"splits": {"train": {"annotations": "../../a.json", "images": "img"}}},
+        {"splits": {"train": {"annotations": "a.json", "images": "C:/Users"}}},
+    ])
+    def test_a_description_cannot_leave_the_datasets_directory(change):
+        good = {"name": "mine", "num_classes": 1, "base_url": "https://example.invalid/",
+                "files": [{"path": "a.zip", "splits": ["train"]}], "builder": "coco",
+                "splits": {"train": {"annotations": "a.json", "images": "img"}}}
+        DatasetSpec.from_mapping(good)
+        with pytest.raises(DataError, match="must stay inside the dataset directory"):
+            DatasetSpec.from_mapping({**good, **change})
 
     @staticmethod
     def test_unknown_names_list_the_choices():
@@ -383,6 +424,7 @@ def serve_coco(server, train_ids=(9, 25, 30), val_ids=(139, 285)):
         {f"train2017/{i:012d}.jpg": jpeg() for i in train_ids})
     server.files["/zips/val2017.zip"] = make_zip(
         {f"val2017/{i:012d}.jpg": jpeg() for i in val_ids})
+    publish(server, "coco")
 
 
 class TestCoco:
@@ -427,6 +469,26 @@ class TestCoco:
         assert len(prepared.load("val")) == 2
 
     @staticmethod
+    def test_a_changed_archive_is_refused(server, root):
+        serve_coco(server)
+        server.files["/zips/val2017.zip"] = make_zip({"val2017/000000000139.jpg": b"other"})
+        with pytest.raises(DataError, match="sha256 checksum mismatch"):
+            download_dataset("coco", splits=("val",), mirror=server.url)
+        assert not list((root / "coco").rglob("*.jpg"))
+
+    @staticmethod
+    def test_an_archive_from_before_is_checked_too(server, root):
+        serve_coco(server)
+        spec = DATASETS["coco"]
+        host = urllib.parse.urlsplit(server.url).netloc.replace(":", "_")
+        left = root / "downloads" / host / spec.files[-1].path
+        left.parent.mkdir(parents=True)
+        left.write_bytes(make_zip({"val2017/000000000139.jpg": b"other"}))
+        prepared = download_dataset("coco", splits=("val",), mirror=server.url)
+        assert "/zips/val2017.zip" in server.paths_requested()
+        assert len(prepared.load("val")) == 2
+
+    @staticmethod
     def test_unknown_split(root):
         with pytest.raises(DataError, match=r"has splits \['train', 'val'\]"):
             download_dataset("coco", splits=("test",))
@@ -448,6 +510,7 @@ class TestCoco128:
         })
         for image_id in self.IDS:
             server.files[f"/train2017/{image_id:012d}.jpg"] = jpeg()
+        publish(server, "coco128")
 
     def test_takes_the_first_images_by_id_from_the_official_files(
             self, server, root, registry_override):
@@ -484,8 +547,44 @@ class TestCoco128:
             {"annotations/instances_train2017.json": json.dumps(payload).encode()})
         for image_id in (5, 6):
             server.files[f"/train2017/{image_id:012d}.jpg"] = jpeg()
+        publish(server, "coco128")
         prepared = resolve_dataset("coco128")
         assert len(prepared.load("val")) == 2
+
+
+    @pytest.mark.parametrize("name", ["../../../escaped.jpg", "/{root}/escaped.jpg",
+                                      "..\\..\\escaped.jpg"])
+    def test_an_annotation_file_cannot_write_outside_the_dataset(self, server, root, name):
+        # The names in the annotation file become file names on this computer.
+        self.serve(server)
+        payload = coco_payload(self.IDS, url_base=server.url)
+        payload["images"][-1]["file_name"] = name.replace("/{root}", str(root))
+        server.files["/annotations/annotations_trainval2017.zip"] = make_zip(
+            {"annotations/instances_train2017.json": json.dumps(payload).encode()})
+        publish(server, "coco128")
+        with pytest.raises(DataError, match="must stay inside the dataset directory"):
+            download_dataset("coco128", mirror=server.url)
+        assert not list(root.parent.rglob("*escaped*"))
+
+    def test_an_annotation_file_cannot_copy_local_files(self, server, root, tmp_path):
+        secret = tmp_path / "secret.txt"
+        secret.write_text("password")
+        self.serve(server)
+        payload = coco_payload([1], url_base=server.url)
+        payload["images"][0]["coco_url"] = secret.as_uri()
+        server.files["/annotations/annotations_trainval2017.zip"] = make_zip(
+            {"annotations/instances_train2017.json": json.dumps(payload).encode()})
+        publish(server, "coco128")
+        with pytest.raises(DataError, match="not on the web"):
+            download_dataset("coco128", mirror=server.url)
+        assert [p for p in root.rglob("*.jpg")] == []
+
+    @staticmethod
+    def test_images_come_over_https():
+        # The annotation file lists http addresses; the same files are served over https.
+        context = _BuildContext(DATASETS["coco128"], Path("b"), Path("d"), None, False, 1)
+        assert context.image_url("http://images.cocodataset.org/train2017/000000000009.jpg") == (
+            "https://s3.amazonaws.com/images.cocodataset.org/train2017/000000000009.jpg")
 
 
 class TestVoc:
@@ -510,6 +609,7 @@ class TestVoc:
             "VOC2007", "trainval", ["000005", "000007"], ["dog", "aeroplane"])
         server.files["/voc2007/VOCtest_06-Nov-2007.tar"] = self.voc_tar(
             "VOC2007", "test", ["000001"], ["person"])
+        publish(server, "voc")
         prepared = download_dataset("voc", mirror=server.url)
         train, val = prepared.load("train"), prepared.load("val")
         assert [c.name for c in train.categories][:3] == ["aeroplane", "bicycle", "bird"]
@@ -580,3 +680,18 @@ class TestCli:
 
         assert main(["dataset", "download", "--name", "imagenet"]) == 2
         assert "Unknown dataset 'imagenet'" in capsys.readouterr().err
+
+
+# -- credentials ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("target", "kept"), [
+    ("https://hub.example/other", True),
+    ("https://storage.example/file", False),
+    ("http://hub.example/file", False),  # same host, but readable on the way
+])
+def test_a_token_stays_on_its_host_and_encrypted(target, kept):
+    request = urllib.request.Request("https://hub.example/file",
+                                     headers={"Authorization": "Bearer token"})
+    new = _SameHostAuth().redirect_request(request, None, 302, "Found", {}, target)
+    assert ("Authorization" in new.headers) is kept
