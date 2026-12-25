@@ -1,5 +1,6 @@
 """Tests for cross-platform native-ops building and backend reporting."""
 
+import logging
 import shutil
 
 import pytest
@@ -69,6 +70,54 @@ class TestCudaTier:
         assert row[0] == pytest.approx(1.0)
         idx, labels, _ = decode_dense([[0.1, 0.9]], score_threshold=0.5)
         assert idx == [0] and labels == [1]
+
+
+class TestLibraryMatchesItsSources:
+    """Kernels change between versions, and pip leaves a compiled library behind."""
+
+    @staticmethod
+    @pytest.fixture
+    def folder(monkeypatch, tmp_path):
+        from lofop.ops import native
+
+        monkeypatch.setattr(native, "_library_dirs", lambda: [tmp_path / "ops"])
+        (tmp_path / "ops").mkdir()
+        native._reset_cache()
+        yield tmp_path / "ops"
+        native._reset_cache()
+
+    @staticmethod
+    def test_a_library_from_another_version_is_not_loaded(folder, caplog):
+        from lofop.ops.native import _LIB_STEM, _lib_suffix, find_library, load_native
+
+        caplog.set_level(logging.WARNING, logger="lofop.ops.native")
+        (folder / f"{_LIB_STEM}{_lib_suffix()}").write_bytes(b"1.3.3 and older")
+        (folder / f"{_LIB_STEM}-0123456789ab{_lib_suffix()}").write_bytes(b"other sources")
+        assert find_library() is None and load_native() is None
+        assert "built by another LOFOP version" in caplog.text
+
+    @staticmethod
+    @pytest.mark.skipif(not HAVE_GNU, reason="no g++/clang++ available")
+    def test_a_build_replaces_old_libraries_and_leaves_nothing_else(folder):
+        from lofop.ops.native import _LIB_STEM, _lib_suffix, build_native, load_native
+
+        (folder / f"{_LIB_STEM}{_lib_suffix()}").write_bytes(b"1.3.3 and older")
+        (folder / f"{_LIB_STEM}_cuda{_lib_suffix()}").write_bytes(b"the other tier")
+        built = build_native()
+        assert load_native() is not None
+        assert sorted(p.name for p in folder.iterdir()) == sorted(
+            [built.name, f"{_LIB_STEM}_cuda{_lib_suffix()}"])
+
+    @staticmethod
+    def test_a_failed_build_leaves_nothing_behind(folder):
+        import sys
+
+        from lofop.core.exceptions import LofopError
+        from lofop.ops.native import build_native
+
+        with pytest.raises(LofopError, match="Could not build"):
+            build_native(compiler=sys.executable)  # runs, but compiles nothing
+        assert list(folder.iterdir()) == []
 
 
 class TestCompilerSelection:
