@@ -6,7 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [1.3.4] - not yet released
+## [1.3.4] - 2026-12-26
 
 **A security release: update as soon as you can.** 1.3.3 and older are affected.
 [SECURITY.md](SECURITY.md) lists what LOFOP checks and what it cannot.
