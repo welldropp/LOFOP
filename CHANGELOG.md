@@ -6,9 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.3.4] - not yet released
+
+**A security release: update as soon as you can.** 1.3.3 and older are affected.
+[SECURITY.md](SECURITY.md) lists what LOFOP checks and what it cannot.
+
+**Not a drop-in update:** it needs newer versions of PyTorch and other libraries. **On an Intel Mac,
+`pip` keeps installing the affected 1.3.3 without an error**, because PyTorch 2.10 has no packages
+for it; `lofop version` shows what you have. After the update:
+
+- If you use the compiled C++ or CUDA ops, run `build_native()` once.
+- If you exported ONNX models with onnxscript before 0.5.7, export them again.
+
 ### Security
-**1.3.3 and older are affected.** [SECURITY.md](SECURITY.md) lists what LOFOP checks and what it
-cannot.
 
 - **Downloading `coco128` could overwrite any file of the user.** It used plain `http` without a
   checksum, and the names in the annotation file became file names unchecked, so anyone on the
@@ -18,8 +28,7 @@ cannot.
 - **Old library versions broke LOFOP's promise that a checkpoint cannot run code.** The minimum
   versions rise: torch 2.10, torchvision 0.25, transformers 5.10, rfdetr 1.13, onnx 1.22, onnxscript
   0.5.7, onnxruntime 1.18, opencv-python-headless 4.8.1.78, pillow 13.0 (12.3 on Python 3.10). The
-  GPU Docker image moves from PyTorch 2.4.1 to 2.14.1. **PyTorch 2.10 has no packages for Intel
-  Macs.**
+  GPU Docker image moves from PyTorch 2.4.1 to 2.14.1.
 - **The C++ SDK could read outside its memory with a damaged ONNX model**, and could be made to
   allocate gigabytes by a damaged model or image file. Both are refused now. `lofop.runtime`
   raises a clear `LofopError` for the same files instead of an `IndexError`.
@@ -41,7 +50,7 @@ cannot.
 - **An ONNX export could be wrong without an error.** The check after the export accepted a model
   that outputs NaN, and onnxscript before 0.5.7 can write such files: two layers that read the same
   input got the same bias. The check now refuses NaN and infinite outputs, and onnxscript 0.5.7 is
-  the minimum. **If you exported with an older onnxscript, export the model again.**
+  the minimum.
 - **A resumed training run could replace `best.pt` with a worse epoch**, when it was stopped right
   after its best epoch: `last.pt` recorded the best result of the epoch before. A checkpoint that
   could not be written (a full disk, for example) no longer counts as the best result either.
@@ -50,6 +59,8 @@ cannot.
 - **A compiled ops library from an older LOFOP version stayed in use after an upgrade** and could
   give that version's results. Its name now holds a checksum of the C++ sources. After an upgrade
   that changes them, LOFOP logs a warning and uses the Python ops until you run `build_native()`.
+- The manual's command for PyTorch with CUDA installed PyTorch 2.5 at most, which LOFOP no longer
+  accepts. It now names the CUDA 12.6 packages.
 
 ## [1.3.3] - 2026-12-23
 
@@ -1293,7 +1304,8 @@ are gone, and the CNN models decode with NMS again. See *Removed* and *Changed*.
 - Python SDK (`Detector`) and the `lofop` CLI.
 - Packaging for PyPI (wheel/sdist) and AUR; CI and release workflows.
 
-[Unreleased]: https://github.com/welldropp/LOFOP/compare/v1.3.3...HEAD
+[Unreleased]: https://github.com/welldropp/LOFOP/compare/v1.3.4...HEAD
+[1.3.4]: https://github.com/welldropp/LOFOP/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/welldropp/LOFOP/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/tedo001/LOFOP/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/tedo001/LOFOP/compare/v1.3.0...v1.3.1

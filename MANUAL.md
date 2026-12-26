@@ -4,8 +4,8 @@ A complete, practical guide to installing, running, training, exporting, and dep
 its flagship detector **LOFOP-Detect**. This is the hands-on manual; for architecture and design
 rationale see [`docs/architecture.md`](docs/architecture.md) and the per-module docs it links.
 
-- **Version:** 1.3.3
-- **Python:** 3.9+
+- **Version:** 1.3.4
+- **Python:** 3.10+
 - **Platforms:** Linux, macOS, Windows
 
 ## Table of contents
@@ -79,15 +79,15 @@ Maintainers: release steps (PyPI + AUR) are in [`docs/packaging.md`](docs/packag
   .venv; .venv\Scripts\Activate.ps1`) to avoid clashing with other projects. The optional C++ ops
   need a compiler — see [section 10](#10-native-c-ops).
 - **GPU:** install the CUDA build of PyTorch from the official index if you want GPU training, e.g.
-  `pip install torch --index-url https://download.pytorch.org/whl/cu121`.
+  `pip install torch --index-url https://download.pytorch.org/whl/cu126`.
 - **CPU-only:** `pip install torch --index-url https://download.pytorch.org/whl/cpu` keeps the
   download small.
 
 ## 3. Verify your install
 
 ```bash
-lofop version                  # prints 1.3.3
-python -m pytest               # runs the test suite (446 passed, 3 skipped without GPU/TensorBoard)
+lofop version                  # prints 1.3.4
+python -m pytest               # runs the test suite
 ```
 
 Then run the self-contained demo — it generates its own data, trains LOFOP-Detect end to end, and

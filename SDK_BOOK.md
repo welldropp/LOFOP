@@ -2,7 +2,7 @@
 
 **A complete guide to the LOFOP Python SDK, from your first detection to extending the framework.**
 
-LOFOP 1.3.3 &middot; Python 3.10+ &middot; Apache-2.0
+LOFOP 1.3.4 &middot; Python 3.10+ &middot; Apache-2.0
 
 ---
 
@@ -96,7 +96,7 @@ keep working.
 Verify:
 
 ```bash
-lofop version      # 1.3.3
+lofop version      # 1.3.4
 lofop doctor       # environment + which ops backend is active
 ```
 
