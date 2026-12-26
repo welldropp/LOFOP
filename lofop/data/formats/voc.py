@@ -20,7 +20,7 @@ from pathlib import Path
 from lofop.core.exceptions import DataError
 from lofop.core.logging import get_logger
 from lofop.data.dataset import BoxAnnotation, Category, Dataset, Sample
-from lofop.data.formats.base import FORMATS, DatasetAdapter, objects_only
+from lofop.data.formats.base import FORMATS, DatasetAdapter, copy_image, objects_only
 
 logger = get_logger(__name__)
 
@@ -118,8 +118,5 @@ class VocAdapter(DatasetAdapter):
                 ET.SubElement(bndbox, "ymax").text = str(round(y2 + 1))
             xml_path = annotations_dir / f"{Path(sample.image).stem}.xml"
             ET.ElementTree(xml_root).write(xml_path, encoding="utf-8")
-            source_image = dataset.image_path(sample)
-            link_target = images_dir / Path(sample.image).name
-            if source_image.is_file() and not link_target.exists():
-                link_target.write_bytes(source_image.read_bytes())
+            copy_image(dataset.image_path(sample), images_dir / Path(sample.image).name)
         logger.info("Wrote VOC dataset %r to %s", dataset.name, root)

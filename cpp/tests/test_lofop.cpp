@@ -14,7 +14,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -575,6 +577,69 @@ void test_high_class_ids() {
     check(failures == 0, "same-class duplicates are suppressed for all 80 class ids");
 }
 
+// Reports whatever counts and sizes the test asks for, as an engine wrapped
+// around a damaged model file can.
+class DamagedEngine : public lofop::Engine {
+public:
+    DamagedEngine(int size, std::size_t box_values, std::size_t score_values)
+        : size_(size), box_values_(box_values), score_values_(score_values) {}
+
+    lofop::DenseOutput run(const float*, std::size_t) override {
+        lofop::DenseOutput dense;
+        dense.num_candidates = 4;
+        dense.num_classes = 3;
+        dense.boxes.assign(box_values_, 1.0f);
+        dense.scores.assign(score_values_, 0.9f);
+        return dense;
+    }
+
+    int input_size() const override { return size_; }
+    std::string backend() const override { return "damaged"; }
+
+private:
+    int size_;
+    std::size_t box_values_;
+    std::size_t score_values_;
+};
+
+std::string damaged_error(int size, std::size_t box_values, std::size_t score_values) {
+    const std::vector<uint8_t> pixels(64 * 64 * 3, 128);
+    try {
+        lofop::Detector detector(
+            std::unique_ptr<lofop::Engine>(new DamagedEngine(size, box_values, score_values)),
+            stub_options());
+        detector.predict(lofop::Image::from_pixels(pixels.data(), 64, 64, 3));
+    } catch (const lofop::Error& exc) {
+        return exc.what();
+    }
+    return "";
+}
+
+void test_damaged_models_are_refused() {
+    std::cout << "test_damaged_models_are_refused\n";
+    check(damaged_error(64, 16, 12).empty(), "outputs of the declared size are decoded");
+    check(damaged_error(64, 15, 12).find("fewer values") != std::string::npos,
+          "too few box values are refused, not read past");
+    check(damaged_error(64, 16, 11).find("fewer values") != std::string::npos,
+          "too few score values are refused, not read past");
+    check(damaged_error(64, 0, 0).find("fewer values") != std::string::npos,
+          "empty outputs with a candidate count are refused");
+    check(damaged_error(2147483647, 16, 12).find("largest supported") != std::string::npos,
+          "an absurd input size is refused before allocating");
+
+    const std::string path = "lofop_test_damaged.ppm";
+    std::ofstream(path, std::ios::binary) << "P6\n2000000000 2000000000\n255\nabc";
+    std::string message;
+    try {
+        lofop::Image::load(path);
+    } catch (const lofop::Error& exc) {
+        message = exc.what();
+    }
+    std::remove(path.c_str());
+    check(message.find("Truncated image data") != std::string::npos,
+          "an image larger than its file is refused before allocating");
+}
+
 void test_error_paths() {
     std::cout << "test_error_paths\n";
     bool threw = false;
@@ -653,6 +718,7 @@ int main() {
     test_high_class_ids();
     test_letterbox_golden_values();
     test_padding_boxes_are_dropped();
+    test_damaged_models_are_refused();
     test_error_paths();
     test_c_abi();
     std::cout << (g_failures == 0 ? "PASSED " : "FAILED ") << (g_checks - g_failures) << '/'

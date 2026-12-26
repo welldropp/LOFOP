@@ -25,22 +25,37 @@ TRAINABLE = ("LOFOP", "LF-DETR", "RT-DETR", "D-FINE", "RF-DETR", "LOFOP-OCR", "T
 CASES = {**{name: families.BUILDERS[name] for name in TRAINABLE}, **families.TASK_BUILDERS}
 
 
-def labels_by_score(result, scores, tie=1e-6):
-    """Labels in score order, sorted inside each run of scores closer than ``tie``.
+def in_order_of(found, expected, tie=1e-6):
+    """Labels and boxes of ``found``, reordered inside each run of tied scores.
 
     A model trained for one step scores some of its 300 slots within 1e-8 of each other, which
     is less than the float noise between PyTorch and ONNX Runtime (6e-8), so those may swap.
+    Every detection of ``found`` is still used exactly once.
     """
-    starts = [0, *(np.flatnonzero(-np.diff(scores) > tie) + 1), len(scores)]
-    return [sorted(result.labels[a:b]) for a, b in zip(starts, starts[1:], strict=False)]
+    starts = [0, *(np.flatnonzero(-np.diff(expected.scores) > tie) + 1), len(expected.scores)]
+    boxes, order = np.asarray(found.boxes), []
+    for a, b in zip(starts, starts[1:], strict=False):
+        left = list(range(a, b))
+        for row in range(a, b):
+            order.append(min(left, key=lambda i: (
+                found.labels[i] != expected.labels[row],
+                np.abs(boxes[i] - expected.boxes[row]).max())))
+            left.remove(order[-1])
+    return [found.labels[i] for i in order], boxes[order]
 
 
-def test_labels_by_score_only_forgives_ties():
-    first = SimpleNamespace(labels=[0, 1, 2])
-    swapped = SimpleNamespace(labels=[1, 0, 2])
-    tied, apart = [0.5, 0.5 - 1e-8, 0.1], [0.5, 0.4, 0.1]
-    assert labels_by_score(first, tied) == labels_by_score(swapped, tied) == [[0, 1], [2]]
-    assert labels_by_score(first, apart) != labels_by_score(swapped, apart)
+def test_in_order_of_only_forgives_ties():
+    def result(labels, scores):
+        return SimpleNamespace(labels=labels, scores=scores,
+                               boxes=[[10.0 * label, 0.0, 20.0, 20.0] for label in labels])
+
+    for scores, forgiven in ([0.5, 0.5 - 1e-8, 0.1], True), ([0.5, 0.4, 0.1], False):
+        expected = result([0, 1, 2], scores)
+        labels, boxes = in_order_of(result([1, 0, 2], scores), expected)
+        assert (labels == expected.labels) is forgiven
+        assert np.array_equal(boxes, expected.boxes) is forgiven
+    labels, _ = in_order_of(result([1, 1, 2], [0.5, 0.5, 0.1]), result([0, 1, 2], [0.5, 0.5, 0.1]))
+    assert sorted(labels) == [1, 1, 2]  # a wrong label stays wrong
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -84,7 +99,8 @@ def test_train_evaluate_export_reload_predict(case, tmp_path):
         return
     assert len(found) > 0 and found.class_names == ["box", "disc"]
     np.testing.assert_allclose(found.scores, expected.scores, atol=1e-3)
-    np.testing.assert_allclose(found.boxes, expected.boxes, atol=0.1)
-    assert labels_by_score(found, expected.scores) == labels_by_score(expected, expected.scores)
+    labels, boxes = in_order_of(found, expected)
+    np.testing.assert_allclose(boxes, expected.boxes, atol=0.1)
+    assert labels == list(expected.labels)
     assert (found.masks is None) == (expected.masks is None)
     assert (found.keypoints is None) == (expected.keypoints is None)

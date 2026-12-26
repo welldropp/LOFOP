@@ -14,6 +14,7 @@ decoding uses OpenCV when it is installed and is the only optional piece.
 from __future__ import annotations
 
 import glob
+import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,17 @@ IMAGE_SUFFIXES = frozenset(
 )
 VIDEO_SUFFIXES = frozenset({".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg"})
 _STREAM_PREFIXES = ("rtsp://", "rtmp://", "http://", "https://")
+#: Scheme, host with login, and the rest of an address. Also of one that LOFOP cannot
+#: open, because the error repeats it. ``C:/photos`` and ``//server/share`` are paths.
+_ADDRESS = re.compile(
+    r"""(
+        [^/\\:]*://                        # rtsp://, also with a typing mistake: p://
+        | [a-z][a-z0-9+.-]+:[/\\]+         # rtsp:/, because pathlib drops a slash
+        | (?![a-z]:[/\\][^:]*\Z)           # no scheme, but user:password@: not C:/me@home
+          [/\\]*(?=[^/\\:]*:.*@)
+    )([^/\\?#]*)(.*)""",
+    re.IGNORECASE | re.DOTALL | re.VERBOSE,
+)
 
 
 def iter_sources(source: Any, *, vid_stride: int = 1) -> Iterator[tuple[Any, str | None]]:
@@ -88,10 +100,34 @@ def _is_single_image(source: Any) -> bool:
     return getattr(source, "ndim", None) in (2, 3)
 
 
+def _without_secrets(source: str) -> str:
+    """``source`` for messages and file names, without anything that may be secret.
+
+    Paths come back unchanged. Of an address, the host and the path up to the first
+    ``?``, ``#`` or ``name=value`` remain: cameras take the login before an ``@``
+    (``rtsp://user:password@camera/live``) or in the path
+    (``rtsp://camera/user=admin&password=...``), and services take a token after ``?``.
+
+    An ``@`` behind the host is either part of a query or the end of a password with
+    an unescaped ``/``, ``?`` or ``#``. Which one cannot be known, and each reading
+    would show the secret of the other, so then nothing of the address is shown.
+    """
+    match = _ADDRESS.match(source)
+    if match is None:
+        return source
+    scheme, host, rest = match.groups()
+    if "@" in rest:
+        return f"{scheme}***"
+    path = re.split(r"[?#]|[/\\][^/\\?#]*(?:=|%3D)", rest, flags=re.IGNORECASE)[0]
+    return scheme + host.rpartition("@")[2] + path
+
+
 def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, str | None]]:
     text = str(source)
     if text.startswith(_STREAM_PREFIXES):
-        yield from _iter_video(text, text.rsplit("/", 1)[-1] or "stream", vid_stride)
+        address = _without_secrets(text).split("://", 1)[1]
+        name = address.partition("/")[2].rsplit("/", 1)[-1]
+        yield from _iter_video(text, name or "stream", vid_stride)
         return
     if text.isdigit() and not Path(source).exists():  # "0": a camera index, as on the CLI
         yield from _iter_video(int(text), f"camera{text}", vid_stride)
@@ -100,7 +136,9 @@ def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, s
     if not path.exists() and any(char in text for char in "*?["):
         matches = sorted(Path(p) for p in glob.glob(text) if Path(p).is_file())
         if not matches:
-            raise LofopError("No files match the pattern", context={"pattern": text})
+            raise LofopError(
+                "No files match the pattern", context={"pattern": _without_secrets(text)}
+            )
         for match in matches:
             yield from _iter_path(match, vid_stride)
         return
@@ -115,7 +153,7 @@ def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, s
             yield from _iter_path(file, vid_stride)
         return
     if not path.is_file():
-        raise LofopError("Source not found", context={"path": text})
+        raise LofopError("Source not found", context={"path": _without_secrets(text)})
     if path.suffix.lower() in VIDEO_SUFFIXES:
         yield from _iter_video(str(path), path.stem, vid_stride)
         return
@@ -124,17 +162,18 @@ def _iter_path(source: str | Path, vid_stride: int = 1) -> Iterator[tuple[Any, s
 
 def _iter_video(target: str | int, stem: str, stride: int = 1) -> Iterator[tuple[Any, str]]:
     """Decode every ``stride``-th frame with OpenCV, as RGB uint8 arrays."""
+    shown = _without_secrets(str(target))
     try:
         import cv2
     except ModuleNotFoundError as exc:
         raise LofopError(
             "Reading video files, streams or cameras needs OpenCV: "
             "pip install opencv-python-headless (or pass decoded frames instead)",
-            context={"source": str(target)},
+            context={"source": shown},
         ) from exc
     capture = cv2.VideoCapture(target)
     if not capture.isOpened():
-        raise LofopError("Cannot open video source", context={"source": str(target)})
+        raise LofopError("Cannot open video source", context={"source": shown})
     try:
         index = 0
         while True:

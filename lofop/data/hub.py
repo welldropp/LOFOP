@@ -27,6 +27,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import shutil
 import tarfile
 import time
@@ -130,6 +131,20 @@ class DatasetSpec:
     auto_download: bool = False
     options: dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        # A description can come from anywhere: nothing it names may land outside
+        # the datasets directory.
+        _inside(self.name, "name")
+        for item in self.files:
+            _inside(item.path, "files.path")
+            _inside(item.extract_to, "files.extract_to")
+            if item.skip_if_exists:
+                _inside(item.skip_if_exists, "files.skip_if_exists")
+        for entry in self.splits.values():
+            for key in ("annotations", "images"):
+                if key in entry:
+                    _inside(entry[key], f"splits.{key}")
+
     @classmethod
     def from_mapping(cls, data: dict[str, Any]) -> DatasetSpec:
         """Build a spec from a parsed dataset YAML."""
@@ -168,6 +183,22 @@ class DatasetSpec:
     def url(self, file: DatasetFile, mirror: str | None = None) -> str:
         """Download URL of ``file``, from ``mirror`` instead of ``base_url`` if given."""
         return _join_url(mirror or self.base_url, file.path)
+
+
+def _inside(value: Any, what: str) -> str:
+    """``value`` as a relative path that stays in its directory.
+
+    Raises:
+        DataError: It is absolute, names a drive, or climbs out with ``..``
+            (also percent-encoded, since file paths become part of a URL).
+    """
+    text = str(value)
+    for form in (text, urllib.parse.unquote(text)):
+        path = PurePosixPath(form.replace("\\", "/"))
+        if path.is_absolute() or ".." in path.parts or re.match("[A-Za-z]:", form):
+            raise DataError(f"Unsafe path in {what}: it must stay inside the dataset directory",
+                            context={what: text})
+    return text
 
 
 def _expand_files(entries: list[dict[str, Any]]) -> Iterator[DatasetFile]:
@@ -492,7 +523,12 @@ def download_file(
     """
     path = Path(path)
     if path.is_file():
-        return path
+        try:
+            _verify(path, md5=md5, sha256=sha256, url=url)
+        except DataError:
+            logger.warning("%s does not match its published checksum; downloading it again", path)
+        else:
+            return path
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
     label = label or PurePosixPath(urllib.parse.urlsplit(url).path).name
@@ -530,15 +566,17 @@ class _SameHostAuth(urllib.request.HTTPRedirectHandler):
 
     Model hubs answer a download with a redirect to signed storage URLs; the
     token must not travel there (it leaks, and the storage rejects a second
-    credential).
+    credential). Nor may it travel unencrypted: a redirect from ``https`` to
+    ``http`` drops it even on the same host.
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and (
-            urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc
-        ):
-            new.remove_header("Authorization")
+        if new is not None:
+            old_url, new_url = (urllib.parse.urlsplit(url) for url in (req.full_url, newurl))
+            downgraded = old_url.scheme == "https" and new_url.scheme != "https"
+            if new_url.netloc != old_url.netloc or downgraded:
+                new.remove_header("Authorization")
         return new
 
 
@@ -817,11 +855,25 @@ class _BuildContext:
         return local
 
     def image_url(self, url: str) -> str:
-        """``url`` re-pointed at the mirror, when one is set."""
-        if not self.mirror:
-            return url
+        """Where to fetch the image an annotation file lists as ``url``.
+
+        Addresses under the dataset's ``base_url``, or under the subset's
+        ``image_urls`` (the prefix the annotation file was published with),
+        come from the mirror when one is set, else from ``base_url``.
+
+        Raises:
+            DataError: Not an ``http(s)`` address: an annotation file must not
+                make LOFOP copy local files into a dataset.
+        """
         base = self.spec.base_url.rstrip("/") + "/"
-        return _join_url(self.mirror, url[len(base):]) if url.startswith(base) else url
+        published = (self.spec.options.get("subset") or {}).get("image_urls")
+        for prefix in filter(None, (base, published)):
+            if url.startswith(prefix):
+                return _join_url(self.mirror or base, url[len(prefix):])
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise DataError("The annotation file lists an image that is not on the web",
+                            context={"dataset": self.spec.name, "url": url})
+        return url
 
 
 Builder = Callable[[_BuildContext, tuple[str, ...]], dict[str, SplitFiles]]
@@ -882,6 +934,8 @@ def _build_coco_subset(context: _BuildContext, splits: tuple[str, ...]) -> dict[
     result = {split: _split_files(context, split) for split in splits}
     for files in result.values():
         files.images.mkdir(parents=True, exist_ok=True)
+        for image in images:  # before anything is written: these become file names
+            _inside(image["file_name"], "file_name")
         for position, image in enumerate(images, 1):
             url = image.get("coco_url") or _join_url(
                 context.spec.base_url, f"train2017/{image['file_name']}")

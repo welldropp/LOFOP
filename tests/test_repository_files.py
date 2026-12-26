@@ -64,3 +64,30 @@ def test_the_licence_is_the_complete_standard_text():
 def test_the_security_policy_covers_the_current_major_version():
     text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
     assert f"`{__version__.split('.')[0]}.x`" in text and "pre-1.0" not in text
+
+
+def test_workflows_run_only_pinned_actions():
+    # A tag can be moved to other code; a commit cannot.
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        for job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].values():
+            for step in job["steps"]:
+                if "uses" in step:
+                    assert re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
+                    if step["uses"].startswith("actions/checkout@"):
+                        assert step["with"]["persist-credentials"] is False
+
+
+def test_a_release_waits_for_the_tests():
+    path = ROOT / ".github/workflows/release.yml"
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    assert set(jobs["publish"]["needs"]) == {"test", "build"}
+    assert any("pytest" in step.get("run", "") for step in jobs["test"]["steps"])
+
+
+def test_arch_package_files_agree_and_verify_their_source():
+    build = (ROOT / "packaging/aur/PKGBUILD").read_text(encoding="utf-8")
+    info = (ROOT / "packaging/aur/.SRCINFO").read_text(encoding="utf-8")
+    version = re.search(r"(?m)^pkgver=(\S+)", build).group(1)
+    checksum = re.search(r"sha256sums=\('([0-9a-f]{64})'\)", build).group(1)
+    assert f"pkgver = {version}\n" in info and f"lofop-{version}.tar.gz" in info
+    assert f"sha256sums = {checksum}\n" in info

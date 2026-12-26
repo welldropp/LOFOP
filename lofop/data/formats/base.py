@@ -12,8 +12,11 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
 
+from PIL import Image
+
 from lofop.core.logging import get_logger
 from lofop.data.dataset import BoxAnnotation, Dataset
+from lofop.data.orientation import open_file
 from lofop.registries import HUB
 
 logger = get_logger(__name__)
@@ -35,6 +38,24 @@ def objects_only(dataset: Dataset, format_name: str) -> dict[int, list[BoxAnnota
         logger.warning("Left out %d crowd region(s) of %r: %s has no mark for them, and they are "
                        "not single objects", dropped, dataset.name, format_name)
     return kept
+
+
+def copy_image(source: Path, target: Path) -> None:
+    """Copy an image into an exported dataset, unless ``target`` exists.
+
+    Annotation files name images by path, and one from elsewhere can name any
+    file of this computer. Only a file that opens as an image is copied, so an
+    exported dataset never carries a password or key file along.
+    """
+    if not source.is_file() or target.exists():
+        return
+    try:
+        with open_file(source):
+            pass
+    except (OSError, Image.DecompressionBombError):
+        logger.warning("Did not copy %s: it is not an image", source)
+        return
+    target.write_bytes(source.read_bytes())
 
 
 class DatasetAdapter(ABC):

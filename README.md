@@ -9,7 +9,7 @@
 **LOFOP-Detect**: an independent implementation that combines published methods, which are
 [credited below](#published-methods).
 
-> **Status:** this is version **1.3.3**; [PyPI](https://pypi.org/project/lofop/) shows the latest
+> **Status:** this is version **1.3.4**; [PyPI](https://pypi.org/project/lofop/) shows the latest
 > published release (`pip install lofop`).
 > **There are no pretrained weights for the native models yet**, so `pretrained=True` does not work
 > for them and they have no COCO accuracy result: [details](#pretrained-weights).
@@ -29,6 +29,25 @@
 📖 **New here?** Read the [Operator's Manual](MANUAL.md) for installing, training, exporting
 and troubleshooting — or the **[SDK Book](SDK_BOOK.md)** for the complete Python API, from
 your first detection through tracking, NMS-free models, deployment and extending LOFOP.
+
+## What's new in 1.3.4
+
+> **A security release: update as soon as you can.** Version 1.3.3 and older are affected.
+> [`SECURITY.md`](SECURITY.md) lists what LOFOP checks and what you must still trust.
+
+- **Dataset downloads** are checked against known checksums and cannot write outside the dataset
+  folder. Before, a manipulated `coco128` download could overwrite any file of the user.
+- **Safe minimum versions**: PyTorch 2.10, transformers 5.10, Pillow 13 and others. Older ones have
+  known holes, some of which let a model file run code.
+- **Damaged ONNX models** are refused by the C++ SDK and `lofop.runtime` instead of read out of bounds.
+- **Tokens and camera passwords** no longer appear in error messages and file names.
+- **The check after an ONNX export refuses NaN**, and a resumed training run keeps its best model.
+
+**After the update:** run `build_native()` once if you use the compiled ops, and export ONNX models
+again that you made with onnxscript before 0.5.7.
+
+**On an Intel Mac, `pip` keeps installing the affected 1.3.3 without an error**, because PyTorch 2.10
+has no packages for it. `lofop version` shows what you have.
 
 ## What's new in 1.3.3
 
@@ -285,7 +304,7 @@ with small random models (`tests/models/test_capabilities.py`, `test_pipelines.p
 | **docTR** (`doctr-*`) | — | ✓ | ✓ | — | onnx, openvino | — | — | — | ✓ | — [10] |
 | **TrOCR** (`trocr-*`) | ✓ | ✓ | ✓ [11] | — | — | ✓ | — | — | — | — |
 
-[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place.<br>
+[1] `torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` takes its place; for D-FINE it fails on PyTorch 2.10 and is tested from 2.14 on.<br>
 [2] `torchrun --nproc_per_node=<GPUs> train.py`.<br>
 [3] From a segmentation or pose model the C++ SDK reads the boxes only.<br>
 [4] The C++ SDK refuses the file with a clear error: these models stretch the image, which it does not do. Use `LOFOP("model.onnx")` in Python.<br>
@@ -484,7 +503,8 @@ From a source checkout instead:
 pip install -e ".[dev]"          # framework + dev tools (pytest, ruff, build, twine)
 ```
 
-Requires Python 3.10+. The core, data, runtime and ops layers stay torch-free
+Requires Python 3.10+; use 3.11 or newer for pictures from strangers
+([why](SECURITY.md#minimum-versions)). The core, data, runtime and ops layers stay torch-free
 at import, so an inference host can run exported models without loading
 PyTorch. Maintainer release steps live in [`docs/packaging.md`](docs/packaging.md).
 

@@ -39,8 +39,8 @@ It uses **PyPI Trusted Publishing (OIDC)** — no API token is stored in the rep
 ```bash
 # 1. Bump the version (see "Version bumping" below), commit, merge to the default branch.
 # 2. Tag and push:
-git tag v1.3.3      # match the version in pyproject.toml
-git push origin v1.3.3
+git tag v1.3.4      # match the version in pyproject.toml
+git push origin v1.3.4
 ```
 
 The workflow builds, checks, and publishes. `pip install lofop` serves it within a minute.
@@ -66,7 +66,7 @@ makepkg -si                                 # optional: build+install locally to
 # Push to the AUR (requires an AUR account + registered SSH key):
 git clone ssh://aur@aur.archlinux.org/lofop.git aur-lofop
 cp PKGBUILD .SRCINFO aur-lofop/
-cd aur-lofop && git commit -am "lofop 1.3.3" && git push
+cd aur-lofop && git commit -am "lofop 1.3.4" && git push
 ```
 
 After that, `yay -S lofop` (or any AUR helper) installs it. Optional features map to AUR

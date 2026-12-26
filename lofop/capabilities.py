@@ -54,7 +54,7 @@ _TORCHRUN = "`torchrun --nproc_per_node=<GPUs> train.py`."
 _STRETCHED = ("The C++ SDK refuses the file with a clear error: these models stretch the image, "
               "which it does not do. Use `LOFOP(\"model.onnx\")` in Python.")
 _TORCHSCRIPT = ("`torchscript` needs PyTorch 2.15 or older; 2.16 removed it. `torch_export` "
-                "takes its place.")
+                "takes its place; for D-FINE it fails on PyTorch 2.10 and is tested from 2.14 on.")
 _OCR_CPP = "Run OCR exports with `LOFOP(\"model.onnx\")` in Python."
 
 FAMILIES: tuple[Family, ...] = (

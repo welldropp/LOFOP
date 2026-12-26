@@ -35,6 +35,7 @@ import contextlib
 import copy
 import json
 import logging
+import math
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
@@ -536,9 +537,15 @@ def _write_metadata(path: Path, metadata: dict[str, Any]) -> None:
 
 def scaled_difference(want: Tensor, got: Tensor, scale: float = 1.0) -> Tensor:
     """Largest ``|want - got| / max(scale, |want|)``: absolute (in units of
-    ``scale``) up to that magnitude, relative above it."""
+    ``scale``) up to that magnitude, relative above it.
+
+    Infinite where only one side is NaN or infinite. A NaN difference would pass
+    every ``difference > tolerance`` check.
+    """
     want, got = want.float(), got.float()
-    return ((want - got).abs() / want.abs().clamp(min=scale)).max()
+    ratio = (want - got).abs() / want.abs().clamp(min=scale)
+    same = (want == got) | (want.isnan() & got.isnan())
+    return ratio.masked_fill(same, 0.0).nan_to_num(nan=math.inf, posinf=math.inf).max()
 
 
 def verify_onnx(
