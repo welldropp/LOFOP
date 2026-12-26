@@ -1,6 +1,6 @@
 pkgbase = lofop
 	pkgdesc = LOFOP: a modular, enterprise-grade computer vision framework
-	pkgver = 1.3.3
+	pkgver = 1.3.4
 	pkgrel = 1
 	url = https://github.com/tedo001/LOFOP
 	arch = any
@@ -19,7 +19,7 @@ pkgbase = lofop
 	optdepends = python-onnxruntime: ONNX export verification and inference
 	optdepends = python-opencv: videos, cameras and live windows
 	optdepends = gcc: build the native C++ ops fast path
-	source = https://files.pythonhosted.org/packages/source/l/lofop/lofop-1.3.3.tar.gz
+	source = https://files.pythonhosted.org/packages/source/l/lofop/lofop-1.3.4.tar.gz
 	sha256sums = 0720d6ed8553b69b4e12389700ce6ac6239c582c5a418aef48d343daa4bd45c5
 
 pkgname = lofop

@@ -70,6 +70,9 @@ Some minimum versions in `pyproject.toml` are security fixes. Do not lower them:
 | onnx | 1.22 | known vulnerabilities in reading models |
 | opencv-python-headless | 4.8.1.78 | the bundled libwebp could be made to run code by a picture (CVE-2023-4863) |
 
+**There is no safe version for Intel Macs.** PyTorch 2.10 has no packages for them, so
+`pip install lofop` gives them LOFOP 1.3.3 without an error. `lofop version` shows what you have.
+
 **Use Python 3.11 or newer for pictures from strangers.** Python 3.10 no longer gets security
 fixes, and neither does Pillow for it: 12.3, its last release there, has about forty known
 vulnerabilities that only 13.0 fixes.
